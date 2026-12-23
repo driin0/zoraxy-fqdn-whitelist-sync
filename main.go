@@ -113,9 +113,14 @@ func main() {
 	// written, so Zoraxy's GET fails and it logs "termination request failed.
 	// Force shutting down" — a worse outcome than today, and one the SDK already
 	// avoids by owning the exit after the response.
+	//
+	// The SDK registers the handler on a mux of its own, behind a guard that
+	// refuses the requests of a browser: see guardTerminate.
+	termMux := http.NewServeMux()
 	uiRouter.RegisterTerminateHandler(func() {
 		fmt.Println("FQDN Whitelist Sync terminating")
-	}, nil)
+	}, termMux)
+	http.Handle(UI_PATH+"/term", guardTerminate(termMux))
 
 	// That alone is not enough: on POSIX, Zoraxy sends SIGTERM immediately after
 	// the GET returns, without waiting (see StopPlugin in
@@ -143,6 +148,27 @@ func main() {
 	addr := fmt.Sprintf("127.0.0.1:%d", runtimeCfg.Port)
 	fmt.Printf("FQDN Whitelist Sync running on %s\n", addr)
 	os.Exit(serve(addr, os.Stderr))
+}
+
+// guardTerminate lets Zoraxy stop the plugin and keeps a browser from doing it.
+//
+// Zoraxy proxies everything under UI_PATH to the panel's visitors, /term
+// included, and the SDK's handler exits on any request. A link to it, opened
+// by somebody signed in to Zoraxy, would stop the plugin with exit status 0:
+// Zoraxy logs no fault, still shows it enabled, and the whitelists go stale.
+//
+// The two requests differ. Zoraxy's own goes straight to the plugin's port,
+// while its UI proxy sets X-Zoraxy-Csrf on everything it forwards, replacing
+// whatever the browser sent. Should Zoraxy ever send that header on its own
+// request too, the stop still happens: it signals or kills the process next.
+func guardTerminate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Header.Values("X-Zoraxy-Csrf")) > 0 {
+			http.Error(w, "stop the plugin from Zoraxy's plugin manager", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // serve runs the plugin's HTTP server on addr and returns the exit status

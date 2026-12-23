@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -27,5 +29,25 @@ func TestServeReportsAFailedBindAndExitsNonZero(t *testing.T) {
 	prefix := "FQDN Whitelist Sync: listen on " + addr + " failed: "
 	if got := stderr.String(); !strings.HasPrefix(got, prefix) || !strings.HasSuffix(got, "\n") || len(got) <= len(prefix)+1 {
 		t.Errorf("stderr = %q, want %q followed by the error", got, prefix)
+	}
+}
+
+// Zoraxy's UI proxy forwards /term from the panel's visitors too: only a
+// request without the header that proxy sets reaches the SDK's handler.
+func TestTerminateRefusesTheUIProxy(t *testing.T) {
+	stopped := 0
+	h := guardTerminate(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { stopped++ }))
+	for _, header := range []string{"token", ""} {
+		req := httptest.NewRequest("GET", UI_PATH+"/term", nil)
+		req.Header.Set("X-Zoraxy-Csrf", header)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden || stopped != 0 {
+			t.Fatalf("through the UI proxy (%q): status %d, stopped %d times", header, w.Code, stopped)
+		}
+	}
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", UI_PATH+"/term", nil))
+	if stopped != 1 {
+		t.Error("Zoraxy's own request did not stop the plugin")
 	}
 }
