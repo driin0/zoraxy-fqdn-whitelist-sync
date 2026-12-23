@@ -9,7 +9,7 @@ Built for the case where the people who must reach a service sit behind
 dynamic residential addresses — a DDNS name per site, and the whitelist keeps
 up on its own.
 
-![The plugin's panel in Zoraxy, on the Default rule's page. The sidebar lists the rules, the templates, the settings, and import and export; the page shows the rule's seven sources and the 29 addresses they authorise. A template, Offices, is unfolded into its two FQDNs, one of them resolving to two addresses. Below it, a laptop with both an IPv4 and an IPv6 address, another whose DDNS has fallen back to a sentinel address, reported offline and left unauthorised, a third FQDN, Cloudflare's twenty-two published ranges collapsed to a count, and a static range with a note.](docs/panel.png)
+![The plugin's panel in Zoraxy, on the Default rule's page. The sidebar lists the rules, the templates, the settings, and import and export; the page shows the rule's seven sources, the 29 addresses on its whitelist, and the two countries and the local network that Zoraxy also lets in. A template, Offices, is unfolded into its two FQDNs, one of them resolving to two addresses. Below it, a laptop with both an IPv4 and an IPv6 address, another whose DDNS has fallen back to a sentinel address, reported offline and left unauthorised, a third FQDN, Cloudflare's twenty-two published ranges collapsed to a count, and a static range with a note.](docs/panel.png)
 
 ## What it guarantees
 
@@ -652,7 +652,8 @@ flag, code, name and comment, and so is the local network when Zoraxy's "Enable
 LAN and Loopback" is on: whoever connects from there gets in without an entry,
 so removing an entry does not keep them out. The rule list shows the same after
 each name: the flags (two and `+N` from four countries on) and a network icon. The plugin
-does not manage them; the panel reads them again after every cycle. The entries
+does not manage them; the panel reads them again from Zoraxy, at the latest after
+the next cycle. The entries
 are always listed; the notes that compare them with what the plugin wants come
 from the last cycle, and when there is none to compare with a line above the
 table says why: no cycle has run yet since the plugin started, the plugin has
