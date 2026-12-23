@@ -254,7 +254,7 @@ rule page's **Attach template or provider** menu.
   limited to four: rule → T1 → T2 → T3 → T4 is the deepest accepted. A cycle
   (a template that would end up including itself) is refused, and so is
   deleting a template that a rule or another template still uses: detach it,
-  or dissolve it everywhere (see *Copy and dissolve*).
+  or unpack it everywhere (see *Copy and unpack*).
 - **Names** are unique regardless of case, at most 60 characters, without
   control characters. Renaming one changes no address.
 - **Templates are rows of the rule's sources.** A template applied to a rule
@@ -306,6 +306,30 @@ entries.
   once the new one is listed.
   When applying a template finds manual entries equal to its statics, the
   preview offers to adopt them in the same confirmation.
+- **Any manual entry the plugin could manage can be adopted directly**, with no
+  static to add first. On the rule view, **Adopt** on such an entry — or tick
+  several and use **Adopt selected** — previews the change and, once you
+  confirm, makes each entry a static of the rule itself (never of a template),
+  its note taken from the entry's comment, and then adopts it as above. The
+  confirmation is bound to the entries you previewed: if one is edited or
+  removed in Zoraxy in between, it is refused and asks you to review it again.
+  The manual entries that cannot be managed say why in the view: a wildcard or
+  anything else that is not an address or CIDR, a bare IPv6 address (it
+  authorises nobody), an entry wider than /8 (IPv4) or /32 (IPv6), one in the
+  never-authorise list, and an address another source of the rule already
+  holds ("already authorised by" that FQDN or provider).
+- **Duplicate spellings.** When the address is also listed by hand in another
+  form (`10.40.0.7` beside `10.40.0.7/32`), both plain Adopt and adopting as a
+  static remove that other manual spelling, but only after a re-read shows the
+  adopted entry carrying the plugin's marker. Adopting as a static names, in its
+  confirmation, the spellings it will remove; either outcome then says
+  "removed duplicate spelling 10.40.0.7". Plain Adopt, otherwise one click,
+  asks for confirmation when it will remove a duplicate spelling, naming each
+  one with its comment. One entry is left for the address:
+  the canonical one, which keeps its own comment behind the marker. The removed
+  spelling's comment survives only when adopting as a static, as the static's
+  note, and only if that spelling was the entry you chose to adopt; otherwise
+  it is gone with the entry.
 - **What adoption means afterwards:** the entry now follows the static. When
   nothing wants the address any more — the static removed, or the template
   that brought it detached from the rule — the plugin revokes it on the next
@@ -322,7 +346,7 @@ Both run on the sync loop, before the next cycle, so a cycle never sees half of
 one. The panel follows them and reports each entry as done, skipped (with why)
 or failed.
 
-## Copy and dissolve
+## Copy and unpack
 
 Five actions move sources around without retyping them. Each is one change,
 previewed like any other: the preview lists what would arrive, what is already
@@ -333,8 +357,8 @@ there, and what was skipped, and nothing is saved until you confirm.
 | **Add sources from another rule** | the rule's **⋯** | Copies that rule's own FQDNs, providers, statics and template references into this rule. |
 | **Add another rule's manual entries as statics** | the rule's **⋯** | Turns that rule's manual whitelist entries into statics of this rule. They stay manual there. |
 | **Save as template** | the rule's **⋯** | Makes a new template from the rule's own sources, and optionally its manual entries. The rule itself is left as it is: attach the template where you want it. |
-| **Dissolve here** | a template row's **⋯** | Replaces this rule's (or parent template's) reference to the template with the template's sources. The template stays for its other users. |
-| **Dissolve everywhere** | the template page's **⋯**, or a refused **Delete** | Dissolves the template into every rule and template that uses it, then deletes it. |
+| **Unpack here** | a template row's **⋯** | Replaces this rule's (or parent template's) reference to the template with the template's sources. The template stays for its other users. |
+| **Unpack everywhere and delete** | the template page's **⋯**, or a refused **Delete** | Unpacks the template into every rule and template that uses it, then deletes it. |
 
 - **Copying is a union.** Nothing is removed from the target: what it already
   holds stays, and a source it already has is reported as already there. The
@@ -369,7 +393,7 @@ there, and what was skipped, and nothing is saved until you confirm.
   to them as well as to the configuration's revision: if an entry of the
   source rule changes in Zoraxy in between, the change is refused with *the
   source rule's entries changed since the preview — review it again*.
-- **Dissolving changes no whitelist.** The sources move as they are, statics
+- **Unpacking changes no whitelist.** The sources move as they are, statics
   included, and the rule wants exactly the addresses it wanted before: the
   preview says *No whitelist changes*, and the next cycle adds and removes
   nothing. Entries keep their markers, since a marker names the source

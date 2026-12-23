@@ -218,7 +218,7 @@ function templateReferrerItems(id, cfgRules, templates, rules) {
 }
 
 // The dialog of a refused delete: who uses the template, each linking to its
-// page, where it can be detached; the dialog's button dissolves it instead.
+// page, where it can be detached; the dialog's button unpacks it instead.
 // The server's in-use refusal names users by id, so when the panel can list
 // them by name the list replaces it; any other refusal is shown as said.
 function renderDeleteRefusal(err, referrers) {
@@ -228,7 +228,7 @@ function renderDeleteRefusal(err, referrers) {
     return (inUse ? "" : "<p>" + tpEsc(err) + "</p>") + "<p>It is still used directly by:</p><ul>" + refs.map(r =>
         '<li><a class="refusalLink" href="' + tpEsc(tpHref({ kind: r.kind, id: r.id })) + '" data-focus="ref:' + tpEsc(r.kind + ":" + r.id) + '">' +
         tpEsc(r.name) + '</a> <span class="muted">' + (r.kind === "rule" ? "rule" : "template") + "</span></li>").join("") +
-        '</ul><p class="muted">Detach it from each of these, or dissolve it everywhere: its sources become each one\'s own ' +
+        '</ul><p class="muted">Detach it from each of these, or unpack it everywhere: its sources become each one\'s own ' +
         "and it is deleted, with no whitelist change.</p>";
 }
 
@@ -238,7 +238,7 @@ function renderDeleteRefusal(err, referrers) {
 function deleteRefusalToast(err, referrers) {
     const refs = referrers || [];
     if (refs.length === 0 || !/is still used/.test(String(err))) return String(err);
-    return "Cannot delete: still used by " + refs.map(r => r.name).join(", ") + ". Detach it from each, or dissolve it everywhere.";
+    return "Cannot delete: still used by " + refs.map(r => r.name).join(", ") + ". Detach it from each, or unpack it everywhere.";
 }
 
 // Whether the poll must leave the template's heading alone: its ⋯ is open,

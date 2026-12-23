@@ -349,8 +349,8 @@ func TestCopyRoutesRequireARevision(t *testing.T) {
 		"copy_manual":   {api.handleCopy("copy_manual"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}}},
 		"from_rule":     {api.handleTemplateFromRule, url.Values{"rule_id": {"r2"}, "name": {"Saved"}}},
 		"from_rule_man": {api.handleTemplateFromRule, url.Values{"rule_id": {"r2"}, "name": {"Saved"}, "with_manual": {"1"}}},
-		"dissolve":      {api.handleCopy("dissolve"), url.Values{"id": {tplID}, "rule_id": {"r1"}}},
-		"dissolve_all":  {api.handleCopy("dissolve_all"), url.Values{"id": {tplID}}},
+		"unpack":        {api.handleCopy("unpack"), url.Values{"id": {tplID}, "rule_id": {"r1"}}},
+		"unpack_all":    {api.handleCopy("unpack_all"), url.Values{"id": {tplID}}},
 	} {
 		rec, body := post(c.h, c.form)
 		wantRefused(t, rec, http.StatusBadRequest, api)
@@ -518,11 +518,11 @@ func TestPreviewOfCopyManualCarriesTheReport(t *testing.T) {
 	}
 }
 
-func TestPreviewOfDissolveSaysNoWhitelistChange(t *testing.T) {
+func TestPreviewOfUnpackSaysNoWhitelistChange(t *testing.T) {
 	api, store, _ := copyAPI(t, nil)
 	for _, form := range []url.Values{
-		{"op": {"dissolve"}, "id": {tplID}, "rule_id": {"r1"}},
-		{"op": {"dissolve_all"}, "id": {tplID}},
+		{"op": {"unpack"}, "id": {tplID}, "rule_id": {"r1"}},
+		{"op": {"unpack_all"}, "id": {tplID}},
 	} {
 		p := previewOf(t, api, form)
 		if !p.NoWhitelistChange {
@@ -532,22 +532,22 @@ func TestPreviewOfDissolveSaysNoWhitelistChange(t *testing.T) {
 			t.Errorf("%v: copy = %+v", form, p.Copy)
 		}
 		if p.Entries != "" {
-			t.Errorf("%v: a dissolve carries an entries fingerprint", form)
+			t.Errorf("%v: an unpack carries an entries fingerprint", form)
 		}
 	}
-	rec, body := post(api.handleCopy("dissolve"), url.Values{"id": {tplID}, "rule_id": {"r1"}, "revision": {store.Revision()}})
+	rec, body := post(api.handleCopy("unpack"), url.Values{"id": {tplID}, "rule_id": {"r1"}, "revision": {store.Revision()}})
 	wantOK(t, rec, body, api)
 	cfg := store.Snapshot()
 	if len(cfg.Rules[0].Templates) != 0 || !reflect.DeepEqual(cfg.Rules[0].FQDNs, []string{"a.example.com"}) || templateIndex(cfg, tplID) < 0 {
-		t.Errorf("after dissolve: rule %+v", cfg.Rules[0])
+		t.Errorf("after unpack: rule %+v", cfg.Rules[0])
 	}
-	rec, body = post(api.handleCopy("dissolve_all"), url.Values{"id": {"t_bbbbbbbbbb"}, "revision": {store.Revision()}})
+	rec, body = post(api.handleCopy("unpack_all"), url.Values{"id": {"t_bbbbbbbbbb"}, "revision": {store.Revision()}})
 	wantOK(t, rec, body, api)
 	if templateIndex(store.Snapshot(), "t_bbbbbbbbbb") >= 0 {
-		t.Error("dissolve_all left the template")
+		t.Error("unpack_all left the template")
 	}
 	// Not attached: refused.
-	rec, _ = post(api.handleCopy("dissolve"), url.Values{"id": {tplID}, "rule_id": {"r2"}, "revision": {store.Revision()}})
+	rec, _ = post(api.handleCopy("unpack"), url.Values{"id": {tplID}, "rule_id": {"r2"}, "revision": {store.Revision()}})
 	wantRefused(t, rec, http.StatusBadRequest, api)
 }
 
@@ -621,4 +621,360 @@ func TestTemplateFromRuleAnswersTheNewID(t *testing.T) {
 	fe.ipErr = os.ErrDeadlineExceeded
 	rec, _ = post(api.handlePreview, form)
 	wantRefused(t, rec, http.StatusBadGateway, api)
+}
+
+const ruleEntriesChanged = "the rule's entries changed since the preview — review it again"
+
+// adoptAPI has rule r1 with an FQDN and the template Office (static
+// 10.40.0.6/32) attached, a job queue, and a never-authorise list of its own.
+func adoptAPI(t *testing.T, ips []WhitelistEntry) (*APIServer, *ConfigStore, *fakeEntries) {
+	t.Helper()
+	api, store := newAPIServer(t, `{"unroutable_cidrs":["10.99.0.0/16"],
+	 "rules":[{"rule_id":"r1","fqdns":["a.example.com"],"templates":["t_aaaaaaaaaa"]}],
+	 "templates":[{"id":"t_aaaaaaaaaa","name":"Office","static":[{"cidr":"10.40.0.6/32"}]}]}`, &fakeLister{})
+	fe := &fakeEntries{ips: ips}
+	api.Entries = fe
+	api.Jobs = NewJobQueue()
+	return api, store, fe
+}
+
+func adoptForm(cidrs string) url.Values {
+	return url.Values{"op": {"adopt_manual"}, "rule_id": {"r1"}, "cidrs": {cidrs}}
+}
+
+func confirmAdopt(api *APIServer, p previewBody, cidrs string) (*httptest.ResponseRecorder, map[string]any) {
+	return post(api.handleAdoptManual, url.Values{"rule_id": {"r1"}, "cidrs": {cidrs},
+		"revision": {p.Revision}, "entries": {p.Entries}})
+}
+
+// queuedJob takes the one queued job off the queue.
+func queuedJob(t *testing.T, api *APIServer) Job {
+	t.Helper()
+	var jobs []Job
+	api.Jobs.drain(func(j Job) []JobOutcome { jobs = append(jobs, j); return nil }, nil)
+	if len(jobs) != 1 {
+		t.Fatalf("queued jobs = %+v, want one", jobs)
+	}
+	return jobs[0]
+}
+
+func TestAdoptManualAddsStaticsThenQueuesTheJob(t *testing.T) {
+	ips := []WhitelistEntry{
+		{EntryType: 1, IP: "10.40.0.9/32", Comment: "Mario &amp; Co"},
+		{EntryType: 1, IP: "10.40.0.0/24", Comment: "lan"},
+		{EntryType: 1, IP: "192.168.1.*", Comment: "wild"},
+	}
+	api, store, _ := adoptAPI(t, ips)
+	cidrs := "10.40.0.9/32,10.40.0.0/24"
+	before := store.Snapshot()
+	p := previewOf(t, api, adoptForm(cidrs))
+	if p.Entries == "" || p.Copy == nil {
+		t.Fatalf("preview = %+v, want entries and copy", p)
+	}
+	wantStatics := []StaticEntry{{CIDR: "10.40.0.0/24", Note: "lan"}, {CIDR: "10.40.0.9/32", Note: "Mario & Co"}}
+	if !reflect.DeepEqual(p.Copy.Added.Static, wantStatics) {
+		t.Errorf("preview copy adds %+v, want %+v", p.Copy.Added.Static, wantStatics)
+	}
+	if !p.NoWhitelistChange {
+		t.Error("the preview of an adoption says the whitelist changes")
+	}
+	if !reflect.DeepEqual(store.Snapshot(), before) || api.Jobs.queued() != 0 {
+		t.Fatal("a preview saved or queued something")
+	}
+
+	rec, body := confirmAdopt(api, p, cidrs)
+	wantOK(t, rec, body, api)
+	if got := store.Snapshot().Rules[0].Static; !reflect.DeepEqual(got, wantStatics) {
+		t.Errorf("r1 statics = %+v, want %+v", got, wantStatics)
+	}
+	if got := store.Snapshot().Templates[0].Static; len(got) != 1 {
+		t.Errorf("the template changed: %+v", got)
+	}
+	id, _ := body["job"].(string)
+	if st, ok := api.Jobs.Status(id); !ok || st.Kind != "adopt" || st.State != "queued" {
+		t.Fatalf("job %q: %+v, %v", id, st, ok)
+	}
+	job := queuedJob(t, api)
+	if job.Kind != JobAdopt || job.RuleID != "r1" || strings.Join(job.CIDRs, ",") != "10.40.0.0/24,10.40.0.9/32" {
+		t.Fatalf("queued job = %+v", job)
+	}
+
+	// The job, on the saved config, takes both entries and leaves the
+	// wildcard alone.
+	c := newFakeClient()
+	c.entries["r1"] = append([]WhitelistEntry(nil), ips...)
+	out := RunAdopt(c, store.Snapshot(), job)
+	wantOutcome(t, out, "10.40.0.9/32", OutcomeDone)
+	wantOutcome(t, out, "10.40.0.0/24", OutcomeDone)
+	for ip, comment := range map[string]string{
+		"10.40.0.9/32": "fqdn-sync:static Mario &amp; Co",
+		"10.40.0.0/24": "fqdn-sync:static lan",
+		"192.168.1.*":  "wild",
+	} {
+		if e, ok := entryOf(c, "r1", ip); !ok || e.Comment != comment {
+			t.Errorf("%s: %+v, %v, want comment %q", ip, e, ok, comment)
+		}
+	}
+
+	// Without a job queue the static is still saved (config first), and the
+	// answer says the job could not be queued.
+	api2, store2, _ := adoptAPI(t, ips)
+	api2.Jobs = nil
+	p = previewOf(t, api2, adoptForm("10.40.0.9/32"))
+	rec, body = confirmAdopt(api2, p, "10.40.0.9/32")
+	if rec.Code != http.StatusServiceUnavailable || body["error"] != errJobsUnavailable.Error() {
+		t.Fatalf("no queue: code = %d, body %s", rec.Code, rec.Body)
+	}
+	if got := store2.Snapshot().Rules[0].Static; len(got) != 1 || got[0].CIDR != "10.40.0.9/32" {
+		t.Errorf("no queue: statics = %+v, want the save kept", got)
+	}
+}
+
+// Review Focus 1: the entry is edited, deleted or adopted by someone else
+// between preview and confirm: 409, nothing saved, nothing queued. Changed
+// after the save, the job skips it and the static stays.
+func TestAdoptManualRefusesWhenTheEntriesChanged(t *testing.T) {
+	orig := []WhitelistEntry{
+		{EntryType: 1, IP: "10.40.0.9/32", Comment: "Mario"},
+		{EntryType: 1, IP: "10.40.0.10/32", Comment: "Luigi"},
+	}
+	api, store, fe := adoptAPI(t, append([]WhitelistEntry(nil), orig...))
+	cidrs := "10.40.0.9/32"
+	p := previewOf(t, api, adoptForm(cidrs))
+	rev := store.Revision()
+
+	for name, ips := range map[string][]WhitelistEntry{
+		"edited":  {{EntryType: 1, IP: "10.40.0.9/32", Comment: "Mario Rossi"}, orig[1]},
+		"deleted": {orig[1]},
+		"adopted": {{EntryType: 1, IP: "10.40.0.9/32", Comment: "fqdn-sync:static Mario"}, orig[1]},
+	} {
+		fe.ips = ips
+		rec, body := confirmAdopt(api, p, cidrs)
+		wantRefused(t, rec, http.StatusConflict, api)
+		if body["error"] != ruleEntriesChanged {
+			t.Errorf("%s: error = %v", name, body["error"])
+		}
+	}
+	fe.ips = append([]WhitelistEntry(nil), orig...)
+	// Another entry of the rule changing does not matter: the binding is to
+	// the chosen ones.
+	fe.ips[1].Comment = "Luigi Verdi"
+	// No fingerprint, or another one.
+	for _, entries := range []string{"", "0000"} {
+		rec, body := post(api.handleAdoptManual, url.Values{"rule_id": {"r1"}, "cidrs": {cidrs},
+			"revision": {p.Revision}, "entries": {entries}})
+		wantRefused(t, rec, http.StatusConflict, api)
+		if body["error"] != ruleEntriesChanged {
+			t.Errorf("entries %q: error = %v", entries, body["error"])
+		}
+	}
+	// No revision.
+	rec, body := post(api.handleAdoptManual, url.Values{"rule_id": {"r1"}, "cidrs": {cidrs}, "entries": {p.Entries}})
+	wantRefused(t, rec, http.StatusBadRequest, api)
+	if s, _ := body["error"].(string); !strings.Contains(s, "revision") {
+		t.Errorf("no revision: error = %q", s)
+	}
+	// A listing failure is a bad gateway.
+	fe.ipErr = os.ErrDeadlineExceeded
+	rec, _ = confirmAdopt(api, p, cidrs)
+	wantRefused(t, rec, http.StatusBadGateway, api)
+	fe.ipErr = nil
+	if store.Revision() != rev || len(store.Snapshot().Rules[0].Static) != 0 || api.Jobs.queued() != 0 {
+		t.Fatal("a refused confirmation saved or queued")
+	}
+
+	// The right entries under a configuration that moved: the stale message.
+	if err := store.SetInterval(MinIntervalSeconds + 7); err != nil {
+		t.Fatal(err)
+	}
+	rec, body = confirmAdopt(api, p, cidrs)
+	wantRefused(t, rec, http.StatusConflict, api)
+	if body["error"] != staleMessage {
+		t.Errorf("stale: error = %v", body["error"])
+	}
+	if len(store.Snapshot().Rules[0].Static) != 0 || api.Jobs.queued() != 0 {
+		t.Fatal("a stale confirmation saved or queued")
+	}
+
+	// Saved, then the entry is deleted before the job runs: the job skips it
+	// and says why; the static stays.
+	p = previewOf(t, api, adoptForm(cidrs))
+	rec, body = confirmAdopt(api, p, cidrs)
+	wantOK(t, rec, body, api)
+	job := queuedJob(t, api)
+	c := newFakeClient()
+	c.entries["r1"] = []WhitelistEntry{fe.ips[1]}
+	o := wantOutcome(t, RunAdopt(c, store.Snapshot(), job), "10.40.0.9/32", OutcomeSkipped)
+	if o.Detail != "no manual entry for this address any more" {
+		t.Errorf("detail = %q", o.Detail)
+	}
+	if got := store.Snapshot().Rules[0].Static; len(got) != 1 || got[0].CIDR != "10.40.0.9/32" {
+		t.Errorf("statics = %+v, want the static kept", got)
+	}
+}
+
+// Review Focus 3: a request naming an entry that cannot become a static is
+// refused whole, with its reason, and nothing is saved. The Op re-checks on
+// the config it runs on.
+func TestAdoptManualRefusesANonCandidate(t *testing.T) {
+	api, store, _ := adoptAPI(t, []WhitelistEntry{
+		{EntryType: 1, IP: "10.40.0.9/32", Comment: "Mario"},
+		{EntryType: 1, IP: "192.168.1.*", Comment: "wild"},
+		{EntryType: 1, IP: "10.40.0.6/32", Comment: "template static"},
+		{EntryType: 1, IP: "10.40.0.7/32", Comment: "fqdn-sync:static"},
+		{EntryType: 1, IP: "10.40.0.12", Comment: "by hand"},
+		{EntryType: 1, IP: "10.40.0.12/32", Comment: "fqdn-sync:a.example.com"},
+	})
+	rev := store.Revision()
+	for cidrs, wantErr := range map[string]string{
+		"10.40.0.9/32,192.168.1.*":  "192.168.1.*: not an address or CIDR",
+		"10.40.0.9/32,10.40.0.6/32": "10.40.0.6/32 is already a static of this rule",
+		"10.40.0.9/32,10.40.0.7/32": "10.40.0.7/32 is managed by the plugin",
+		"10.40.0.9/32,10.40.0.8/32": "10.40.0.8/32 is not an entry of this rule",
+		"10.40.0.9/32,10.40.0.12":   "10.40.0.12: already authorised by a.example.com",
+		"":                          "cidrs is required",
+	} {
+		rec, body := post(api.handlePreview, adoptForm(cidrs))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("preview %q: code = %d, body %s", cidrs, rec.Code, rec.Body)
+			continue
+		}
+		if s, _ := body["error"].(string); !strings.Contains(s, wantErr) {
+			t.Errorf("preview %q: error = %q, want it to contain %q", cidrs, s, wantErr)
+		}
+	}
+	// A direct confirmation that includes it: refused, nothing saved or
+	// queued.
+	good := previewOf(t, api, adoptForm("10.40.0.9/32"))
+	rec, _ := confirmAdopt(api, good, "10.40.0.9/32,192.168.1.*")
+	wantRefused(t, rec, http.StatusConflict, api)
+	if store.Revision() != rev || len(store.Snapshot().Rules[0].Static) != 0 || api.Jobs.queued() != 0 {
+		t.Fatal("a refused request saved or queued")
+	}
+
+	// The Op itself, on a config where the entry stopped being a candidate:
+	// already a static (own or through a template), too wide, never-authorise.
+	for name, chosen := range map[string]StaticEntry{
+		"template": {CIDR: "10.40.0.6/32"},
+		"wide":     {CIDR: "10.0.0.0/7"},
+		"never":    {CIDR: "10.99.0.1/32"},
+	} {
+		err := store.Apply(OpAdoptAsStatic("r1", []StaticEntry{{CIDR: "10.40.0.9/32"}, chosen}), "")
+		want := chosen.CIDR + " is no longer a manual entry that can become a static"
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: err = %v, want %q", name, err, want)
+		}
+	}
+	if err := store.Apply(addStaticOp("r1", "10.40.0.11/32"), ""); err != nil {
+		t.Fatal(err)
+	}
+	err := store.Apply(OpAdoptAsStatic("r1", []StaticEntry{{CIDR: "10.40.0.11/32"}}), "")
+	if err == nil || err.Error() != "10.40.0.11/32 is no longer a manual entry that can become a static" {
+		t.Errorf("own static: err = %v", err)
+	}
+	if got := store.Snapshot().Rules[0].Static; len(got) != 1 {
+		t.Errorf("a refused Op saved: %+v", got)
+	}
+}
+
+// addStaticOp adds a static with no note to a rule.
+func addStaticOp(ruleID, cidr string) Op {
+	op, _ := OpAddStatic(Target{Rule: ruleID}, cidr, "")
+	return op
+}
+
+// Review Focus 4: one address stored in two spellings with different
+// comments is one static, whose note follows the sort (the bare form
+// sorts first); the job is queued once, for the canonical form.
+func TestAdoptManualTwoSpellings(t *testing.T) {
+	ips := []WhitelistEntry{
+		{EntryType: 1, IP: "10.40.0.9/32", Comment: "second"},
+		{EntryType: 1, IP: "10.40.0.9", Comment: "first"},
+	}
+	api, store, _ := adoptAPI(t, ips)
+	cidrs := "10.40.0.9/32,10.40.0.9"
+	p := previewOf(t, api, adoptForm(cidrs))
+	want := []StaticEntry{{CIDR: "10.40.0.9/32", Note: "first"}}
+	if !reflect.DeepEqual(p.Copy.Added.Static, want) {
+		t.Errorf("preview adds %+v, want %+v", p.Copy.Added.Static, want)
+	}
+	rec, body := confirmAdopt(api, p, cidrs)
+	wantOK(t, rec, body, api)
+	if got := store.Snapshot().Rules[0].Static; !reflect.DeepEqual(got, want) {
+		t.Errorf("statics = %+v, want %+v", got, want)
+	}
+	job := queuedJob(t, api)
+	if strings.Join(job.CIDRs, ",") != "10.40.0.9/32" {
+		t.Errorf("job cidrs = %v", job.CIDRs)
+	}
+	c := newFakeClient()
+	c.entries["r1"] = append([]WhitelistEntry(nil), ips...)
+	wantOutcome(t, RunAdopt(c, store.Snapshot(), job), "10.40.0.9/32", OutcomeDone)
+	if e, _ := entryOf(c, "r1", "10.40.0.9/32"); e.Comment != "fqdn-sync:static second" {
+		t.Errorf("canonical key comment = %q", e.Comment)
+	}
+	// The other spelling goes once the canonical key is listed as the
+	// plugin's: both forms end as one plugin-owned entry.
+	if _, ok := entryOf(c, "r1", "10.40.0.9"); ok {
+		t.Error("the bare spelling is still listed")
+	}
+	if n := len(c.entries["r1"]); n != 1 {
+		t.Errorf("entries = %+v, want one", c.entries["r1"])
+	}
+}
+
+// Review Focus 2: a hostile or long comment becomes a clean note, cut to the
+// limit; Zoraxy's comment keeps the stored text after the marker.
+func TestAdoptManualNoteFromComment(t *testing.T) {
+	hostile := "&lt;img src=x onerror=alert(1)&gt;\tMario &amp; Co"
+	long := strings.Repeat("y", 300)
+	ips := []WhitelistEntry{
+		{EntryType: 1, IP: "10.40.0.9/32", Comment: hostile},
+		{EntryType: 1, IP: "10.40.0.10/32", Comment: long},
+	}
+	api, store, _ := adoptAPI(t, ips)
+	cidrs := "10.40.0.9/32,10.40.0.10/32"
+	p := previewOf(t, api, adoptForm(cidrs))
+	cut := strings.Repeat("y", MaxStaticNoteChars-1) + "…"
+	want := []StaticEntry{
+		{CIDR: "10.40.0.9/32", Note: "<img src=x onerror=alert(1)> Mario & Co"},
+		{CIDR: "10.40.0.10/32", Note: cut},
+	}
+	if !reflect.DeepEqual(p.Copy.Added.Static, want) {
+		t.Errorf("preview adds %+v, want %+v", p.Copy.Added.Static, want)
+	}
+	if !reflect.DeepEqual(p.Copy.ShortenedNotes, []string{"10.40.0.10/32"}) {
+		t.Errorf("shortened = %v", p.Copy.ShortenedNotes)
+	}
+	rec, body := confirmAdopt(api, p, cidrs)
+	wantOK(t, rec, body, api)
+	if got := store.Snapshot().Rules[0].Static; !reflect.DeepEqual(got, want) {
+		t.Errorf("statics = %+v", got)
+	}
+	c := newFakeClient()
+	c.entries["r1"] = append([]WhitelistEntry(nil), ips...)
+	RunAdopt(c, store.Snapshot(), queuedJob(t, api))
+	for ip, stored := range map[string]string{"10.40.0.9/32": hostile, "10.40.0.10/32": long} {
+		if e, _ := entryOf(c, "r1", ip); e.Comment != "fqdn-sync:static "+stored {
+			t.Errorf("%s: comment = %q", ip, e.Comment)
+		}
+	}
+}
+
+// Adopt as static queues the job with the chosen stored forms in Keep, in
+// the order asked, so the job keeps the spelling the dialog said it would.
+func TestAdoptManualQueuesTheChosenSpellings(t *testing.T) {
+	ips := []WhitelistEntry{
+		{EntryType: 1, IP: "2001:DB8::7/128", Comment: "upper"},
+		{EntryType: 1, IP: "2001:db8:0::7/128", Comment: "long"},
+	}
+	api, _, _ := adoptAPI(t, ips)
+	cidrs := "2001:db8:0::7/128"
+	p := previewOf(t, api, adoptForm(cidrs))
+	rec, body := confirmAdopt(api, p, cidrs)
+	wantOK(t, rec, body, api)
+	job := queuedJob(t, api)
+	if strings.Join(job.CIDRs, ",") != "2001:db8::7/128" || strings.Join(job.Keep, ",") != "2001:db8:0::7/128" {
+		t.Errorf("queued job = %+v", job)
+	}
 }

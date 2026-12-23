@@ -14,6 +14,13 @@ let navIdleOpen = false;
 // Which list the compact sidebar of a narrow frame has open: "rules",
 // "templates" or null. A route change closes it.
 let navOpen = null;
+// The id last shown per kind in this panel session ({rule, template}), kept
+// in memory only: the compact switcher reopens the section it names there.
+const lastVisited = {};
+// The route a switcher tap is heading for, and the list to keep open once it
+// lands ({href, which}); consumed by the hashchange that follows, so a tap the
+// leave-settings guard holds back does not leave it behind.
+let navKeepOpen = null;
 // The footer text last drawn: the countdown ticks every second, and an
 // unchanged text leaves the DOM alone.
 let navFooterDrawn = null;
@@ -44,6 +51,7 @@ function syncRoute() {
     if (!route) return false;
     const changed = !currentRoute || routeHref(route) !== routeHref(currentRoute);
     currentRoute = route;
+    if ((route.kind === "rule" || route.kind === "template") && route.id !== null) lastVisited[route.kind] = route.id;
     renamingTemplate = renamingAfterRoute(renamingTemplate, route);
     if (route.kind === "rule") {
         currentRule = route.id;
@@ -55,11 +63,13 @@ function syncRoute() {
     }
     // One page at a time: the settings page, Import / export, or the main page with the parts
     // of a rule's page or of a template's (the add box is common to both).
-    $("#pageMain").toggle(route.kind === "rule" || route.kind === "template");
+    const empty = (route.kind === "rule" || route.kind === "template") && route.id === null;
+    $("#pageMain").toggle(!empty && (route.kind === "rule" || route.kind === "template"));
+    $("#pageEmpty").toggle(empty).text(route.kind === "template" ? "No templates yet" : "No rules yet");
     $("#pageSettings").toggle(route.kind === "settings");
     $("#pageIO").toggle(route.kind === "io");
-    $(".ruleOnly").toggle(route.kind === "rule");
-    $(".templateOnly").toggle(route.kind === "template");
+    $(".ruleOnly").toggle(route.kind === "rule" && !empty);
+    $(".templateOnly").toggle(route.kind === "template" && !empty);
     return changed;
 }
 
@@ -117,8 +127,13 @@ function startRouter() {
     // A change the page refuses to follow yet (the settings page asking about
     // unsaved changes, app.js routeChangeAllowed) is left to it.
     window.addEventListener("hashchange", function () {
-        if (!routeChangeAllowed()) return;
+        // Refused (the settings page asking, or waiting for a save): the tap
+        // that set navKeepOpen goes nowhere, and must not open a list on a
+        // later navigation to the same target.
+        if (!routeChangeAllowed()) { navKeepOpen = null; return; }
         navOpen = null;
+        if (navKeepOpen && navKeepOpen.href === location.hash) navOpen = navKeepOpen.which;
+        navKeepOpen = null;
         syncRoute();
         renderCurrent();
     });
@@ -133,6 +148,14 @@ function startRouter() {
     $("#navSwitchRules, #navSwitchTemplates").on("click", function (ev) {
         ev.preventDefault();
         const which = this.id === "navSwitchRules" ? "rules" : "templates";
+        const target = switcherTarget(which, lastVisited, { model: navModel(), route: currentRoute });
+        if (!target.listOnly) {
+            // The hashchange opens the page (behind the leave-settings guard)
+            // and keeps this list expanded above it.
+            navKeepOpen = { href: routeHref(target), which: which };
+            navigateTo(target);
+            return;
+        }
         navOpen = navOpen === which ? null : which;
         applyNavOpen();
     });

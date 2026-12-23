@@ -95,7 +95,7 @@ function renderPreview(p, opts) {
 
 // --- the copy report ----------------------------------------------------------
 //
-// What a copy, a save as template or a dissolve does to the config
+// What a copy, a save as template or an unpack does to the config
 // (api/preview's copy, a CopyReport), in this order: what will be added, by
 // kind; what is already there; the statics whose two notes differ, where the
 // target's note is kept; what was skipped, with its reason; the notes cut to
@@ -129,12 +129,14 @@ const COPY_WORDS = {
     copy_sources: { added: "Sources to add", none: "<b>Nothing to add.</b> Every source of that rule is already here.", present: "Already here" },
     copy_manual: { added: "Statics to add", none: "<b>Nothing to add.</b> Every manual entry of that rule is already here, or was skipped.", present: "Already here" },
     template_from_rule: { added: "Saved in the template", none: "<b>Nothing to save.</b> The rule has no sources, and none of its manual entries could be taken.", present: "Already there" },
-    dissolve: { added: "Moving here", none: "<b>Nothing to move.</b> Every source of the template is already here: only the reference goes.", present: "Already here" },
-    dissolve_all: { added: "Moving to its users", none: "<b>Nothing to move.</b> Every user already holds its sources: only the references go.", present: "Already there" },
+    unpack: { added: "Moving here", none: "<b>Nothing to move.</b> Every source of the template is already here: only the reference goes.", present: "Already here" },
+    adopt_manual: { added: "Statics to add", none: "<b>Nothing to add.</b> None of the chosen entries can become a static.", present: "Already statics",
+        nonePresent: "<b>Nothing to add.</b> The chosen entries are already statics of this rule: adopt them with Adopt." },
+    unpack_all: { added: "Moving to its users", none: "<b>Nothing to move.</b> Every user already holds its sources: only the references go.", present: "Already there" },
 };
 const COPY_WORDS_DEFAULT = { added: "Will be added", none: "<b>Nothing to add.</b> Everything it holds is already there, or was skipped.", present: "Already there" };
 
-// Dissolve everywhere reports each user's outcome in one list, so the same
+// Unpack everywhere reports each user's outcome in one list, so the same
 // source appears once per user: drawn once, with how many users get it.
 function collapseItems(items) {
     const out = [];
@@ -152,7 +154,7 @@ function collapseItems(items) {
 function renderCopyReport(report, opts) {
     if (!report) return "";
     const words = COPY_WORDS[(opts && opts.op) || ""] || COPY_WORDS_DEFAULT;
-    const perUser = !!(opts && opts.op === "dissolve_all");
+    const perUser = !!(opts && opts.op === "unpack_all");
     let added = copySetItems(report.added, opts);
     let present = copySetItems(report.already_present, opts);
     if (perUser) { added = collapseItems(added); present = collapseItems(present); }
@@ -162,7 +164,9 @@ function renderCopyReport(report, opts) {
     let html = '<div class="copyReport">';
     html += added.length > 0
         ? "<div><b>" + words.added + " (" + added.length + ")</b></div>" + copyItemsList(added)
-        : "<p>" + words.none + "</p>";
+        // Nothing added because everything is there already is not the
+        // same as nothing that could be added (nonePresent, when an op has it).
+        : "<p>" + (present.length > 0 && words.nonePresent ? words.nonePresent : words.none) + "</p>";
     if (present.length > 0) {
         html += '<div class="muted">' + words.present + " (" + present.length + ")</div>" + copyItemsList(present);
     }
@@ -187,6 +191,59 @@ function skippedHTML(skipped) {
 function shortenedHTML(shortened) {
     if (!shortened || shortened.length === 0) return "";
     return '<div class="muted">Notes shortened (' + shortened.length + ") — cut to 200 characters:</div>" + addrList(shortened);
+}
+
+// --- adopting manual entries as statics (api/adopt-manual) ------------------
+
+// The dialog's headline, plain text: openDialog sets the title with .text().
+function adoptManualTitle(n, ruleName) {
+    return n === 1
+        ? "Adopt 1 entry as a static of «" + ruleName + "»"
+        : "Adopt " + n + " entries as statics of «" + ruleName + "»";
+}
+
+// The dialog's body for an adopt_manual preview: the statics to add with their
+// notes, then what happens to the whitelist. The addresses are already
+// authorised, so the expected answer is no whitelist change; any other
+// answer is drawn whole, so the operator reads what would change.
+// opts.duplicates ({ip, comment}, entries.js adoptDuplicateSpellings) are the
+// other manual spellings the adopt job removes: the address stays
+// authorised, but those entries go, so the sentence says so and lists them.
+function renderAdoptManual(p, opts) {
+    let html = renderCopyReport(p && p.copy, Object.assign({}, opts, { op: "adopt_manual" }));
+    const dupes = (opts && opts.duplicates) || [];
+    const dupesHTML = duplicateSpellingsHTML(dupes);
+    if (!(p && p.no_whitelist_change)) {
+        return html + dupesHTML + renderPreview(Object.assign({}, p, { copy: null }), opts);
+    }
+    html += dupes.length === 0
+        ? "<p><b>No whitelist changes:</b> the addresses are already authorised; from now on they belong to the plugin.</p>"
+        : "<p><b>No address loses its authorisation:</b> the addresses are already authorised; from now on they belong to the plugin.</p>" + dupesHTML;
+    const due = [];
+    ((p && p.rules) || []).forEach(r => (r.pending_removals || []).forEach(c => due.push(c + " — " + previewRuleName(r.rule_id, opts))));
+    if (due.length > 0) {
+        html += '<div class="graceNote">Removals ' + escPrev(PENDING_TEXT) + ":</div>" + addrList(due);
+    }
+    return html;
+}
+
+// The duplicate spellings an adoption removes ({ip, comment}, entries.js
+// adoptDuplicateSpellings), each with its comment: "" when there are none.
+function duplicateSpellingsHTML(dupes) {
+    if (!dupes || dupes.length === 0) return "";
+    return "<div>Duplicate spellings removed once the adopted entry is listed as the plugin's (" + dupes.length + "):</div><ul>" +
+        dupes.map(d => "<li>" + escPrev(d.ip) + (d.comment ? ' <span class="muted">“' + escPrev(d.comment) + "”</span>" : "") + "</li>").join("") +
+        "</ul>";
+}
+
+// Plain Adopt of cidr, an address already a static, goes straight to the job
+// unless the job will also remove other manual spellings of it (dupes, from
+// adoptDuplicateSpellings): then it asks first, since those entries and their
+// comments go for good. null means no dialog.
+function plainAdoptDialog(cidr, dupes) {
+    if (!dupes || dupes.length === 0) return null;
+    return "<p>Adopting <b>" + escPrev(cidr) + "</b> also deletes the other spellings of the same address below, with their comments. " +
+        "<b>The address stays authorised:</b> the adopted entry, now the plugin's, covers it.</p>" + duplicateSpellingsHTML(dupes);
 }
 
 const RESULT_ICONS = { done: "green check circle", skipped: "grey minus circle", failed: "red times circle" };
@@ -229,7 +286,7 @@ function renderRollbackConfirm() {
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-        renderPreview, renderCopyReport, renderJobOutcomes, renderRollbackConfirm,
+        renderPreview, renderCopyReport, renderJobOutcomes, renderRollbackConfirm, adoptManualTitle, renderAdoptManual, plainAdoptDialog,
         copySetItems, noteConflictsHTML, skippedHTML, shortenedHTML,
     };
 }

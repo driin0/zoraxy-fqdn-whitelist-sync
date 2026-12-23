@@ -148,6 +148,11 @@ func (a *APIServer) handleEntries(w http.ResponseWriter, r *http.Request) {
 	if statics, err := adoptableStatics(cfg, ruleID); err == nil {
 		MarkAdoptable(&view, statics)
 	}
+	// Adopt-as-static follows the same conversion as copying manual entries;
+	// with an invalid unroutable_cidrs nothing is offered either.
+	if u, err := NewUnroutableSet(cfg.UnroutableCIDRs); err == nil {
+		MarkStaticCandidates(&view, ips, u, effectiveStaticKeys(cfg, ruleID))
+	}
 	// Before any cycle a rule without sources is not yet "never analysed": an
 	// empty rule in the config is reconciled like any other.
 	if lastRun.IsZero() && view.State == StateNoSources {

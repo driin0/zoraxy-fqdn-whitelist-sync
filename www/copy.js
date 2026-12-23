@@ -1,6 +1,6 @@
 // FQDN Whitelist Sync — the rule's ⋯ and the dialogs behind it: add sources
 // from another rule, add another rule's manual entries as statics, save a rule
-// as a template, dissolve a template here or everywhere.
+// as a template, unpack a template here or everywhere.
 //
 // Pure functions, like sources.js: they return plain data or HTML strings, so
 // node can run them from the Go tests. Rule names and ids go through esc().
@@ -111,36 +111,36 @@ function copyConfirmParams(params, preview) {
     return out;
 }
 
-// Dissolve here: the template's sources become the target's own (a rule,
+// Unpack here: the template's sources become the target's own (a rule,
 // {rule_id}, or a parent template, {template_id}), and the target stops
 // referencing it.
-function dissolveRequest(tplId, tplName, target, targetName) {
+function unpackRequest(tplId, tplName, target, targetName) {
     return {
-        op: "dissolve", params: Object.assign({}, target, { id: tplId }), endpoint: "./api/template/dissolve",
-        title: "Dissolve " + tplName + " into " + targetName,
+        op: "unpack", params: Object.assign({}, target, { id: tplId }), endpoint: "./api/template/unpack",
+        title: "Unpack «" + tplName + "» into «" + targetName + "»",
     };
 }
 
-// Dissolve everywhere: into every rule and template that uses it, then delete.
-function dissolveAllRequest(tpl) {
+// Unpack everywhere: into every rule and template that uses it, then delete.
+function unpackAllRequest(tpl) {
     return {
-        op: "dissolve_all", params: { id: tpl.id }, endpoint: "./api/template/dissolve-all",
-        title: "Dissolve " + tpl.name + " everywhere",
+        op: "unpack_all", params: { id: tpl.id }, endpoint: "./api/template/unpack-all",
+        title: "Unpack " + tpl.name + " everywhere",
     };
 }
 
 // A preview's Confirm says what it does when the title alone would not.
 function previewConfirmLabel(op) {
-    if (op === "dissolve") return "Dissolve here";
-    if (op === "dissolve_all") return "Dissolve everywhere";
+    if (op === "unpack") return "Unpack here";
+    if (op === "unpack_all") return "Unpack everywhere and delete";
     return "Confirm";
 }
 
-// The line above a dissolve's preview: what happens to the template.
-// targetName is where Dissolve here moves its sources (a rule's or a parent
+// The line above an unpack's preview: what happens to the template.
+// targetName is where Unpack here moves its sources (a rule's or a parent
 // template's name).
-function dissolveIntro(op, targetName) {
-    if (op === "dissolve_all") {
+function unpackIntro(op, targetName) {
+    if (op === "unpack_all") {
         return "<p>Its sources become the own sources of every rule and template that uses it, and the template is deleted.</p>";
     }
     const t = targetName ? "<b>" + cpEsc(targetName) + "</b>" : "this page";
@@ -151,6 +151,6 @@ function dissolveIntro(op, targetName) {
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         COPY_OPS, ruleMenuHTML, copyPickerChoices, copyDialogHTML, copyParams, copyConfirmable, copyConfirmParams,
-        dissolveRequest, dissolveAllRequest, previewConfirmLabel, dissolveIntro,
+        unpackRequest, unpackAllRequest, previewConfirmLabel, unpackIntro,
     };
 }

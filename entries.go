@@ -27,6 +27,12 @@ type EntryView struct {
 	// MarkAdoptable). Not WantedBy == "static": Desired keeps the first
 	// provenance, so a static on an FQDN's address reads as the FQDN's.
 	Adoptable bool `json:"adoptable"`
+	// StaticCandidate says the manual entry can be adopted as a new static
+	// of the rule (see MarkStaticCandidates); NotCandidate is why a manual
+	// entry cannot become one. Both are false/"" for a managed entry and for
+	// one already a static, which Adoptable covers.
+	StaticCandidate bool   `json:"static_candidate"`
+	NotCandidate    string `json:"not_candidate"`
 }
 
 // Finding is one observation about an entry. Code is one of manual_duplicate,
@@ -190,7 +196,13 @@ func AnalyseRuleVia(ruleID string, ips, countries []WhitelistEntry, res *Reconci
 		if c := a.prefix.Addr().Compare(b.prefix.Addr()); c != 0 {
 			return c < 0
 		}
-		return a.prefix.Bits() < b.prefix.Bits()
+		if a.prefix.Bits() != b.prefix.Bits() {
+			return a.prefix.Bits() < b.prefix.Bits()
+		}
+		// Two spellings of one address (10.40.0.7 and 10.40.0.7/32) tie on
+		// the prefix; Zoraxy lists them in map order, so without this the two
+		// rows swap between polls, under the operator's Adopt.
+		return a.view.IP < b.view.IP
 	})
 	for _, pv := range all {
 		view.Entries = append(view.Entries, pv.view)
@@ -217,6 +229,98 @@ func MarkAdoptable(view *RuleView, statics map[string]bool) {
 		e := &view.Entries[i]
 		e.Adoptable = !e.Managed && e.Canonical != "" && statics[e.Canonical] &&
 			zoraxyCanMatch(e.IP) && !markedKey[e.Canonical]
+	}
+}
+
+// bareIPv6EntryReason is why the rule view cannot adopt a bare IPv6 manual
+// entry: the copy flow's words (bareIPv6CopyReason) are about a source rule.
+const bareIPv6EntryReason = "a bare IPv6 address authorises nobody in Zoraxy: add it with a prefix (/128) to manage it"
+
+// candidacy is what adopt-as-static makes of one stored manual entry: a
+// candidate, already a static of the rule (neither flag nor reason), or the
+// reason it cannot be one.
+type candidacy struct {
+	canonical string
+	candidate bool
+	static    bool
+	reason    string
+}
+
+// staticCandidacy classifies the manual entries of a rule's listing, keyed by
+// their stored form; managed entries are absent. The policy is manualAsStatics's:
+// an entry it skips carries its reason. One it converts is a candidate unless
+// its canonical form is in statics, the rule's effective statics, or its
+// canonical key is listed marked by an owner: the adopt job never rewrites a
+// marked key, so it could not take the entry ("already authorised by <owner>").
+func staticCandidacy(entries []WhitelistEntry, u *UnroutableSet, statics map[string]bool) map[string]candidacy {
+	_, skipped, _ := manualAsStatics(entries, u)
+	reasons := map[string]string{}
+	for _, sk := range skipped {
+		reasons[sk.Entry] = sk.Reason
+	}
+	ownerOfKey := map[string]string{}
+	for _, e := range entries {
+		if owner, _, managed := parseMarker(e.Comment); managed {
+			ownerOfKey[e.IP] = owner
+		}
+	}
+	out := map[string]candidacy{}
+	for _, e := range entries {
+		if _, _, managed := parseMarker(e.Comment); managed {
+			continue
+		}
+		trimmed := strings.TrimSpace(e.IP)
+		if reason, ok := reasons[trimmed]; ok {
+			if reason == bareIPv6CopyReason {
+				reason = bareIPv6EntryReason
+			}
+			out[e.IP] = candidacy{reason: reason}
+			continue
+		}
+		c := canonicalEntry(trimmed)
+		if owner, marked := ownerOfKey[c]; marked && !statics[c] {
+			reason := "already authorised by " + owner
+			if owner == ReservedOwner {
+				reason = "already the plugin's (static, pending removal)"
+			}
+			out[e.IP] = candidacy{canonical: c, reason: reason}
+			continue
+		}
+		out[e.IP] = candidacy{canonical: c, static: statics[c], candidate: !statics[c]}
+	}
+	return out
+}
+
+// effectiveStaticKeys are the canonical forms of every static rule has, its
+// own and those reached through templates; one that does not canonicalise is
+// left out.
+func effectiveStaticKeys(cfg *Config, ruleID string) map[string]bool {
+	var rule RuleConfig
+	for _, rc := range cfg.Rules {
+		if rc.RuleID == ruleID {
+			rule = rc
+			break
+		}
+	}
+	eff, _, _ := Flatten(cfg, rule)
+	out := map[string]bool{}
+	for _, e := range eff.Static {
+		if p, ok := canonicalPrefix(strings.TrimSpace(e.CIDR)); ok {
+			out[p.String()] = true
+		}
+	}
+	return out
+}
+
+// MarkStaticCandidates sets StaticCandidate and NotCandidate on the manual
+// entries of view, from the listing ips it was built on (see staticCandidacy).
+func MarkStaticCandidates(view *RuleView, ips []WhitelistEntry, u *UnroutableSet, statics map[string]bool) {
+	marks := staticCandidacy(ips, u, statics)
+	for i := range view.Entries {
+		e := &view.Entries[i]
+		if m, ok := marks[e.IP]; ok && !e.Managed {
+			e.StaticCandidate, e.NotCandidate = m.candidate, m.reason
+		}
 	}
 }
 

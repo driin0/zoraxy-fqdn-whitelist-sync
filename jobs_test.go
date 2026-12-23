@@ -905,3 +905,214 @@ func TestPrepareRollbackWaitsForTheFirstResult(t *testing.T) {
 		t.Errorf("rollback state = %q, want done", st.State)
 	}
 }
+
+// relistFails answers the first listing and fails every one after it.
+type relistFails struct {
+	*fakeClient
+	lists int
+}
+
+func (r *relistFails) ListWhitelistIP(ruleID string) ([]WhitelistEntry, error) {
+	r.lists++
+	if r.lists > 1 {
+		return nil, errString("listing refused")
+	}
+	return r.fakeClient.ListWhitelistIP(ruleID)
+}
+
+// Two manual spellings of one address: the canonical key is adopted, and the
+// other spelling is removed only once a re-read shows the key marked.
+func TestAdoptRemovesADuplicateSpellingOnceTheCanonicalKeyIsMarked(t *testing.T) {
+	two := func() *fakeClient {
+		c := newFakeClient()
+		c.entries["r1"] = []WhitelistEntry{
+			{EntryType: 1, IP: "203.0.114.7", Comment: "bare"},
+			{EntryType: 1, IP: "203.0.114.7/32", Comment: "canonical"},
+		}
+		return c
+	}
+	c := two()
+	o := wantOutcome(t, RunAdopt(c, jobCfg("203.0.114.7/32"), adoptJob("203.0.114.7/32")), "203.0.114.7/32", OutcomeDone)
+	if !strings.Contains(o.Detail, "removed duplicate spelling 203.0.114.7") {
+		t.Errorf("detail = %q", o.Detail)
+	}
+	if e, ok := entryOf(c, "r1", "203.0.114.7/32"); !ok || e.Comment != "fqdn-sync:static canonical" {
+		t.Errorf("canonical entry = %+v, %v", e, ok)
+	}
+	if _, ok := entryOf(c, "r1", "203.0.114.7"); ok || len(c.removed) != 1 {
+		t.Errorf("bare spelling still listed, removed %v", c.removed)
+	}
+
+	// The re-read fails: both spellings stay.
+	c = two()
+	RunAdopt(&relistFails{fakeClient: c}, jobCfg("203.0.114.7/32"), adoptJob("203.0.114.7/32"))
+	if len(c.removed) != 0 {
+		t.Errorf("removed %v although the re-read failed", c.removed)
+	}
+	if e, ok := entryOf(c, "r1", "203.0.114.7"); !ok || e.Comment != "bare" {
+		t.Errorf("bare spelling = %+v, %v", e, ok)
+	}
+
+	// The re-read does not show the marker: nothing removed.
+	c = two()
+	RunAdopt(droppingAdds{c}, jobCfg("203.0.114.7/32"), adoptJob("203.0.114.7/32"))
+	if len(c.removed) != 0 {
+		t.Errorf("removed %v although the canonical key was never marked", c.removed)
+	}
+}
+
+// markOnAdd marks ip with another owner's marker as the adopt write lands, as
+// a concurrent writer would between the job's first listing and its re-read.
+type markOnAdd struct {
+	*fakeClient
+	ip string
+}
+
+func (m markOnAdd) AddWhitelistIP(ruleID, ip, comment string) error {
+	if err := m.fakeClient.AddWhitelistIP(ruleID, ip, comment); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.entries[ruleID] {
+		if m.entries[ruleID][i].IP == m.ip {
+			m.entries[ruleID][i].Comment = "fqdn-sync:other.example.com"
+		}
+	}
+	return nil
+}
+
+// ignoringRemoves accepts every remove and changes nothing.
+type ignoringRemoves struct{ *fakeClient }
+
+func (ignoringRemoves) RemoveWhitelistIP(string, string) error { return nil }
+
+// The spellings to remove are taken from the re-read, and the report from
+// the listing after the writes.
+func TestAdoptDuplicateSpellingsFollowTheListings(t *testing.T) {
+	two := func() *fakeClient {
+		c := newFakeClient()
+		c.entries["r1"] = []WhitelistEntry{
+			{EntryType: 1, IP: "203.0.114.7", Comment: "bare"},
+			{EntryType: 1, IP: "203.0.114.7/32", Comment: "canonical"},
+		}
+		return c
+	}
+	// Marked by someone else since the job's first listing: kept, and said.
+	c := two()
+	o := wantOutcome(t, RunAdopt(markOnAdd{c, "203.0.114.7"}, jobCfg("203.0.114.7/32"), adoptJob("203.0.114.7/32")), "203.0.114.7/32", OutcomeDone)
+	if len(c.removed) != 0 {
+		t.Errorf("removed %v although the spelling is no longer manual", c.removed)
+	}
+	if !strings.Contains(o.Detail, "the duplicate spelling 203.0.114.7 was kept: it is no longer a manual entry") {
+		t.Errorf("detail = %q", o.Detail)
+	}
+
+	// The remove is accepted and changes nothing: the outcome says so.
+	c = two()
+	o = wantOutcome(t, RunAdopt(ignoringRemoves{c}, jobCfg("203.0.114.7/32"), adoptJob("203.0.114.7/32")), "203.0.114.7/32", OutcomeDone)
+	if !strings.Contains(o.Detail, "the duplicate spelling 203.0.114.7 is still listed") || strings.Contains(o.Detail, "removed duplicate") {
+		t.Errorf("detail = %q", o.Detail)
+	}
+}
+
+// listFailsAfter answers the first ok listings and fails every one after it.
+type listFailsAfter struct {
+	*fakeClient
+	ok, lists int
+}
+
+func (l *listFailsAfter) ListWhitelistIP(ruleID string) ([]WhitelistEntry, error) {
+	l.lists++
+	if l.lists > l.ok {
+		return nil, errString("listing refused")
+	}
+	return l.fakeClient.ListWhitelistIP(ruleID)
+}
+
+// The listing after the writes fails: the outcome is failed, and it still
+// names the duplicate spelling whose remove was sent, so a deletion is never
+// left out of the report.
+func TestAdoptReportsASentDuplicateRemovalWhenTheFinalListingFails(t *testing.T) {
+	c := newFakeClient()
+	c.entries["r1"] = []WhitelistEntry{
+		{EntryType: 1, IP: "203.0.114.7", Comment: "bare"},
+		{EntryType: 1, IP: "203.0.114.7/32", Comment: "canonical"},
+	}
+	// Listings: the job's first, the re-read before the remove, the final one.
+	out := RunAdopt(&listFailsAfter{fakeClient: c, ok: 2}, jobCfg("203.0.114.7/32"), adoptJob("203.0.114.7/32"))
+	o := wantOutcome(t, out, "203.0.114.7/32", OutcomeFailed)
+	if len(c.removed) != 1 {
+		t.Fatalf("removed %v, want the bare spelling", c.removed)
+	}
+	if !strings.Contains(o.Detail, "re-listing the rule failed") || !strings.Contains(o.Detail, "removing duplicate spelling 203.0.114.7 was sent") {
+		t.Errorf("detail = %q", o.Detail)
+	}
+}
+
+// The canonical key is not listed and two other spellings are: the job keeps
+// the spelling the operator chose (Job.Keep), whatever order Zoraxy lists
+// them in, and removes the other. With nothing chosen it keeps the first.
+func TestAdoptKeepsTheChosenSpelling(t *testing.T) {
+	const canonical = "2001:db8::7/128"
+	upper := WhitelistEntry{EntryType: 1, IP: "2001:DB8::7/128", Comment: "upper"}
+	long := WhitelistEntry{EntryType: 1, IP: "2001:db8:0::7/128", Comment: "long"}
+	for _, order := range [][]WhitelistEntry{{upper, long}, {long, upper}} {
+		for _, chosen := range []WhitelistEntry{upper, long} {
+			c := newFakeClient()
+			c.entries["r1"] = append([]WhitelistEntry(nil), order...)
+			job := adoptJob(canonical)
+			job.Keep = []string{chosen.IP}
+			o := wantOutcome(t, RunAdopt(c, jobCfg(canonical), job), canonical, OutcomeDone)
+			if e, ok := entryOf(c, "r1", canonical); !ok || e.Comment != "fqdn-sync:static "+chosen.Comment {
+				t.Errorf("order %s,%s chosen %s: canonical entry = %+v, %v (%s)", order[0].IP, order[1].IP, chosen.IP, e, ok, o.Detail)
+			}
+			if len(c.entries["r1"]) != 1 {
+				t.Errorf("order %s,%s chosen %s: left %+v", order[0].IP, order[1].IP, chosen.IP, c.entries["r1"])
+			}
+		}
+		c := newFakeClient()
+		c.entries["r1"] = append([]WhitelistEntry(nil), order...)
+		wantOutcome(t, RunAdopt(c, jobCfg(canonical), adoptJob(canonical)), canonical, OutcomeDone)
+		if e, _ := entryOf(c, "r1", canonical); e.Comment != "fqdn-sync:static "+order[0].Comment {
+			t.Errorf("nothing chosen, order %s first: canonical entry comment %q", order[0].IP, e.Comment)
+		}
+	}
+}
+
+// Plain Adopt names the stored spelling clicked in keep; the job carries it
+// exactly, spaces included, split on commas only.
+func TestAdoptCarriesTheClickedSpelling(t *testing.T) {
+	api, _ := newAPIServer(t, `{"rules":[{"rule_id":"r1","static":[{"cidr":"2001:db8::7/128"}]}]}`, &fakeLister{})
+	api.Jobs = NewJobQueue()
+	rec, body := post(api.handleAdopt, url.Values{"rule_id": {"r1"}, "cidrs": {"2001:db8::7/128"}, "keep": {"2001:DB8::7/128, 2001:db8:0::7/128"}})
+	wantOK(t, rec, body, api)
+	var job Job
+	api.Jobs.drain(func(j Job) []JobOutcome { job = j; return nil }, nil)
+	if strings.Join(job.Keep, "|") != "2001:DB8::7/128| 2001:db8:0::7/128" {
+		t.Errorf("keep = %q", job.Keep)
+	}
+}
+
+// A whitespace-padded stored spelling is not a form Zoraxy or the view reads
+// as the address (canonical "", not adoptable), so the dialog never names it:
+// the job must never delete it either, whether the adoption is plain Adopt
+// or adopt-as-static (which queues the same job with the chosen entry).
+func TestAdoptNeverRemovesAPaddedSpelling(t *testing.T) {
+	for _, keep := range [][]string{{"10.40.0.7/32"}, nil} {
+		c := newFakeClient()
+		c.entries["r1"] = []WhitelistEntry{
+			{EntryType: 1, IP: " 10.40.0.7", Comment: "padded"},
+			{EntryType: 1, IP: "10.40.0.7/32", Comment: "canonical"},
+		}
+		job := adoptJob("10.40.0.7/32")
+		job.Keep = keep
+		o := wantOutcome(t, RunAdopt(c, jobCfg("10.40.0.7/32"), job), "10.40.0.7/32", OutcomeDone)
+		if strings.Contains(o.Detail, "duplicate") || len(c.removed) != 0 {
+			t.Errorf("keep %v: detail %q, removed %v", keep, o.Detail, c.removed)
+		}
+		if e, ok := entryOf(c, "r1", " 10.40.0.7"); !ok || e.Comment != "padded" {
+			t.Errorf("keep %v: padded entry = %+v, %v", keep, e, ok)
+		}
+	}
+}

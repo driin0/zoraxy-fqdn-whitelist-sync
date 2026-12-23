@@ -103,7 +103,7 @@ type RuleDiff struct {
 
 // Preview is what a change would do, bound to the revision it was computed
 // against: confirm it with Apply(op, Revision). Copy is what a copy, save as
-// template or dissolve would do to the config; Entries is the fingerprint of
+// template or unpack would do to the config; Entries is the fingerprint of
 // the manual entries such a change was built from, which the confirmation
 // must send back.
 type Preview struct {

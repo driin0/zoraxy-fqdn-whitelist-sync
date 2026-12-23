@@ -144,6 +144,10 @@
         body .ui.table .entryNotes { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.8em; }
         body .ui.table .entryNotes > .entryActions { flex: 0 0 auto; }
         body .ui.table .entryNotes > .entryActions > .ui.button { margin: 0; }
+        /* Adopt selected sits above the table; a candidate's box sits in its label with the address, so a click on the text toggles it. */
+        #entriesBody .adoptSelectedBar { margin: 0.5em 0; }
+        #entriesBody label.adoptPickLabel { cursor: pointer; white-space: nowrap; }
+        #entriesBody label.adoptPickLabel > input.adoptPick { margin: 0 0.3em 0 0; vertical-align: middle; }
         body .ui.table.entriesTable td { vertical-align: top; }
         /* A row to review: an amber tint under the theme's own ink, which
            darktheme.css forces to white in a table cell. The tint is
@@ -492,6 +496,7 @@
                 <div class="ui message" id="syncStatusMsg" style="display:none;"></div>
 
                 <!-- A rule's or a template's page: router.js shows one page at a time. -->
+                <p id="pageEmpty" class="muted" style="display:none;"></p>
                 <div id="pageMain">
                     <!-- "Access rule" or "Template", the name and the summary line,
                          drawn by rulepage.js or templatepage.js (a template's adds

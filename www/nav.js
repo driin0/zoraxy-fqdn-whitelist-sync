@@ -11,6 +11,9 @@
 //   #rule/<id>             a rule's page
 //   #rule/<id>/whitelist   the same page, on its effective-whitelist tab
 //   #template/<id>         a template's page
+//   #rule, #template       the empty state of a section with nothing in it
+//                          (id null): the page reads "No rules yet" /
+//                          "No templates yet"
 //   #settings              the settings page
 //   #io                    the Import / export page
 
@@ -161,6 +164,8 @@ function parseRoute(hash) {
     const h = String(hash || "").replace(/^#/, "");
     if (h === "settings") return { kind: "settings" };
     if (h === "io") return { kind: "io" };
+    if (h === "rule") return { kind: "rule", id: null, tab: null };
+    if (h === "template") return { kind: "template", id: null };
     const parts = h.split("/");
     if (parts[0] === "rule" && (parts.length === 2 || (parts.length === 3 && parts[2] === "whitelist")) && parts[1] !== "") {
         const id = decodeId(parts[1]);
@@ -176,7 +181,8 @@ function parseRoute(hash) {
 function routeHref(route) {
     if (!route || route.kind === "settings") return "#settings";
     if (route.kind === "io") return "#io";
-    if (route.kind === "template") return "#template/" + encodeURIComponent(route.id);
+    if (route.kind === "template") return route.id === null ? "#template" : "#template/" + encodeURIComponent(route.id);
+    if (route.id === null) return "#rule";
     return "#rule/" + encodeURIComponent(route.id) + (route.tab ? "/" + route.tab : "");
 }
 
@@ -187,10 +193,40 @@ function resolveRoute(route, model) {
     const idle = (model && model.idle) || [];
     const templates = (model && model.templates) || [];
     if (route && (route.kind === "settings" || route.kind === "io")) return route;
-    if (route && route.kind === "rule" && rules.concat(idle).some(r => r.id === route.id)) return route;
-    if (route && route.kind === "template" && templates.some(t => t.id === route.id)) return route;
+    // The empty-state route holds only while its section is empty.
+    if (route && route.kind === "rule" && route.id === null && !(rules[0] || idle[0])) return route;
+    if (route && route.kind === "template" && route.id === null && templates.length === 0) return route;
+    if (route && route.kind === "template" && route.id === null) return { kind: "template", id: templates[0].id };
+    if (route && route.kind === "rule" && route.id !== null && rules.concat(idle).some(r => r.id === route.id)) return route;
+    if (route && route.kind === "template" && route.id !== null && templates.some(t => t.id === route.id)) return route;
     const first = rules[0] || idle[0];
     return first ? { kind: "rule", id: first.id, tab: null } : { kind: "settings" };
+}
+
+// What a tap on the compact switcher does. section is "rules", "templates",
+// "settings" or "io"; lastVisited holds the id last shown per kind
+// ({rule, template}); state is {model, route}: the sidebar model and the page
+// on screen. Returns the route to open, or {listOnly:true} when the section is
+// already the one open. A section with nothing in it routes to its empty
+// state ({kind, id:null}): the page reads "No templates yet" / "No rules yet".
+function switcherTarget(section, lastVisited, state) {
+    const model = (state && state.model) || {};
+    const cur = state && state.route;
+    const last = lastVisited || {};
+    if (section === "settings") return { kind: "settings" };
+    if (section === "io") return { kind: "io" };
+    if (section === "rules") {
+        if (cur && cur.kind === "rule") return { listOnly: true };
+        const r = resolveRoute({ kind: "rule", id: last.rule }, model);
+        return { kind: "rule", id: r.kind === "rule" ? r.id : null, tab: null };
+    }
+    if (section === "templates") {
+        if (cur && cur.kind === "template") return { listOnly: true };
+        const templates = model.templates || [];
+        const t = templates.find(x => x.id === last.template) || templates[0];
+        return { kind: "template", id: t ? t.id : null };
+    }
+    return { listOnly: true };
 }
 
 // --- the sidebar model --------------------------------------------------------
@@ -321,20 +357,22 @@ function renderTemplateItems(model, route) {
 
 // The page shown, for the compact sidebar of a narrow frame: what kind of
 // page, and its name with the mark the full sidebar gives it (a rule's dot, a
-// template's icon). Empty until the route is known.
+// template's icon). An empty section's page is named by its section: the
+// page and the list item already say it has nothing in it. Empty until the
+// route is known.
 function renderNavCurrent(model, route) {
     if (!route) return "";
     let kicker, lead, name;
     if (route.kind === "rule") {
         const r = [].concat((model && model.rules) || [], (model && model.idle) || []).find(x => x.id === route.id);
-        kicker = "Access rule";
+        kicker = route.id === null ? "Section" : "Access rule";
         lead = r && r.dot && !((model && model.idle) || []).includes(r) ? dotHTML(r.dot) : "";
-        name = r ? r.name : route.id;
+        name = route.id === null ? "Access rules" : r ? r.name : route.id;
     } else if (route.kind === "template") {
         const t = ((model && model.templates) || []).find(x => x.id === route.id);
-        kicker = "Template";
+        kicker = route.id === null ? "Section" : "Template";
         lead = '<i class="violet clone outline icon"></i>';
-        name = t ? t.name : route.id;
+        name = route.id === null ? "Templates" : t ? t.name : route.id;
     } else if (route.kind === "io") {
         kicker = "Plugin";
         lead = '<i class="exchange icon"></i>';
@@ -351,7 +389,7 @@ function renderNavCurrent(model, route) {
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         SEVERITY, severityRank, stateLevel, worstState, errorOwner, unownedErrors, ruleDotFromResult, dotHTML,
-        parseRoute, routeHref, resolveRoute,
+        parseRoute, routeHref, resolveRoute, switcherTarget,
         sidebarModel, footerText, renderRuleItems, renderTemplateItems, renderNavCurrent,
     };
 }

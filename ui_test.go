@@ -1140,7 +1140,7 @@ const cases = [
 console.log(JSON.stringify(cases.map(entryActions)));
 console.log(renderEntries({rule_id:"r", state:"analysed", analysed:true, incomplete:false, countries:[], entries:cases.map(e => ({comment:"", owner:"", owner_kind:"", ...e}))}));`)
 	lines := strings.SplitN(out, "\n", 2)
-	want := `[{"adopt":true,"release":false},{"adopt":false,"release":false},{"adopt":false,"release":true},{"adopt":false,"release":false},{"adopt":false,"release":false},{"adopt":false,"release":false},{"adopt":true,"release":false},{"adopt":false,"release":false}]`
+	want := `[{"adopt":true,"adoptNew":false,"release":false},{"adopt":false,"adoptNew":false,"release":false},{"adopt":false,"adoptNew":false,"release":true},{"adopt":false,"adoptNew":false,"release":false},{"adopt":false,"adoptNew":false,"release":false},{"adopt":false,"adoptNew":false,"release":false},{"adopt":true,"adoptNew":false,"release":false},{"adopt":false,"adoptNew":false,"release":false}]`
 	if strings.TrimSpace(lines[0]) != want {
 		t.Errorf("actions = %s\nwant     %s", lines[0], want)
 	}
@@ -1221,7 +1221,8 @@ console.log(JSON.stringify({ shown, calls }));`)
 	}
 }
 
-// A refused adopt or release must leave its button usable.
+// A refused adopt or release must leave its button usable, and close the
+// dialog Adopt asked in when it removes a duplicate spelling.
 func TestAdoptAndReleaseButtonsComeBackAfterAFailure(t *testing.T) {
 	src := appJS(t)
 	start := strings.Index(src, `".adoptBtn, .releaseBtn"`)
@@ -1230,7 +1231,7 @@ func TestAdoptAndReleaseButtonsComeBackAfterAFailure(t *testing.T) {
 	}
 	end := strings.Index(src[start:], "\n    });")
 	handler := src[start : start+end]
-	if !regexp.MustCompile(`"Release failed",\s*\(\) => \$btn\.prop\("disabled", false\)\)`).MatchString(handler) {
+	if !regexp.MustCompile(`"Release failed",\s*\(\) => \{ \$btn\.prop\("disabled", false\); if \(ask\) closeDialog\(\); \}\)`).MatchString(handler) {
 		t.Errorf("the failure path does not re-enable the button:\n%s", handler)
 	}
 }
@@ -2155,7 +2156,7 @@ picks.forEach(p => console.log("pick " + p.join("/") + " " + JSON.stringify(S.ro
 console.log("req " + JSON.stringify([S.rowRemoveRequest("fqdn", "a.example", "r1"), S.rowRemoveRequest("provider", "cloudflare", "r1"),
   S.rowRemoveRequest("static", "10.0.0.0/24", "r1"), S.rowRemoveRequest("template", "t1", "r1")]));`)
 	for _, want := range []string{
-		"fqdn=remove", "provider=remove", "static=remove", "template=open,detach,dissolve", "missing=detach",
+		"fqdn=remove", "provider=remove", "static=remove", "template=open,detach,unpack", "missing=detach",
 		`pick remove/ {"confirm":"remove"}`, `pick confirm/remove {"run":"remove"}`, `pick cancel/remove {"close":true}`,
 		`pick detach/ {"confirm":"detach"}`, `pick confirm/detach {"run":"detach"}`, `pick open/ {"run":"open"}`,
 		`pick confirm/ {"close":true}`, `pick bogus/ {"close":true}`,
@@ -2541,7 +2542,7 @@ func TestEntriesKeepAdoptAndRelease(t *testing.T) {
 	for _, want := range []string{
 		"<th>Entry</th><th>Comes from</th><th>Notes</th>",
 		`<tr class="toReview"><td class="mono">198.51.100.1/32</td><td><span class="ui basic mini label">manual</span> <span class="muted">“LAN”</span></td>`,
-		`<div class="entryActions"><button class="ui basic mini button adoptBtn" data-cidr="198.51.100.1/32" data-focus="adopt:198.51.100.1/32"`,
+		`<div class="entryActions"><button class="ui basic mini button adoptBtn" data-cidr="198.51.100.1/32" data-ip="198.51.100.1/32" data-focus="adopt:198.51.100.1/32"`,
 		`<tr><td class="mono">203.0.113.0/24</td><td>static address <span class="muted">via Prova</span></td>`,
 		`<div class="entryActions"><button class="ui basic mini button releaseBtn" data-cidr="203.0.113.0/24" data-focus="release:203.0.113.0/24"`,
 		"Not managed by the plugin, left untouched.",
@@ -2565,15 +2566,328 @@ func TestEntriesKeepAdoptAndRelease(t *testing.T) {
 // The poll redraws the entries when their HTML changes, and the focus is put
 // back through data-focus: every focusable element the view draws needs one.
 func TestEveryFocusableInTheEntriesViewHasAFocusKey(t *testing.T) {
-	out := runEntriesModule(t, `console.log(E.renderEntries(fixture, {filter:"all"}));`)
+	out := runEntriesModule(t, `
+fixture.entries.push(mk("192.0.2.7", {static_candidate:true, comment:"NAS"}), mk("192.0.2.8", {static_candidate:true}));
+console.log(E.renderEntries(fixture, {filter:"all", selected:["192.0.2.7"]}));`)
+	for _, want := range []string{`class="adoptPick"`, "adoptNewBtn", "adoptSelectedBtn"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("the fixture no longer draws %s, so its focus key goes unchecked:\n%s", want, out)
+		}
+	}
 	tags := regexp.MustCompile(`<(a|button|summary|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`).FindAllString(out, -1)
-	if len(tags) < 6 {
+	if len(tags) < 11 {
 		t.Fatalf("found only %d focusable elements; the fixture no longer draws what it should:\n%s", len(tags), out)
 	}
 	for _, tag := range tags {
 		if !strings.Contains(tag, "data-focus=") {
 			t.Errorf("focusable element without data-focus: %s", tag)
 		}
+	}
+}
+
+// A manual entry the server marks static_candidate can be adopted in one
+// step, as a new static: it gets Adopt (adoptNewBtn, keyed by the stored
+// entry) and a box to pick it for Adopt selected. A managed entry never does,
+// whatever the flag says, and today's Adopt keeps its own button.
+func TestEntryActionsOfferAdoptOnCandidates(t *testing.T) {
+	out := runEntriesModule(t, `
+const cases = [
+  mk("192.0.2.7", {static_candidate:true}),
+  mk("192.0.2.8/32", {managed:true, owner:"static", owner_kind:"static", static_candidate:true}),
+  mk("192.0.2.9", {}),
+  mk("192.0.2.10", {static_candidate:"true"}),
+  mk("198.51.100.1/32", {adoptable:true, wanted_by:"static", ...fnd("manual_duplicate")}),
+];
+console.log(JSON.stringify(cases.map(E.entryActions)));
+console.log(E.renderEntries({rule_id:"r", state:"analysed", analysed:true, entries:cases}));`)
+	lines := strings.SplitN(out, "\n", 2)
+	want := `[{"adopt":false,"adoptNew":true,"release":false},{"adopt":false,"adoptNew":false,"release":true},{"adopt":false,"adoptNew":false,"release":false},{"adopt":false,"adoptNew":false,"release":false},{"adopt":true,"adoptNew":false,"release":false}]`
+	if strings.TrimSpace(lines[0]) != want {
+		t.Errorf("actions = %s\nwant     %s", lines[0], want)
+	}
+	view := lines[1]
+	if strings.Count(view, "adoptNewBtn") != 1 || !strings.Contains(view, `adoptNewBtn" data-ip="192.0.2.7" data-focus="adoptnew:192.0.2.7"`) {
+		t.Errorf("Adopt on the candidate wrong:\n%s", view)
+	}
+	if !regexp.MustCompile(`adoptNewBtn"[^>]*>.*Adopt</button>`).MatchString(view) {
+		t.Errorf("the candidate's button is not labelled Adopt:\n%s", view)
+	}
+	if strings.Count(view, `class="adoptPick"`) != 1 ||
+		!regexp.MustCompile(`<input type="checkbox" class="adoptPick" data-ip="192\.0\.2\.7" data-focus="pick:192\.0\.2\.7"[^>]*>`).MatchString(view) {
+		t.Errorf("the candidate's box is wrong:\n%s", view)
+	}
+	if strings.Count(view, "adoptBtn") != 1 || !strings.Contains(view, `adoptBtn" data-cidr="198.51.100.1/32"`) {
+		t.Errorf("today's Adopt changed:\n%s", view)
+	}
+	if strings.Contains(view, "adoptSelectedBtn") || strings.Contains(view, " checked") {
+		t.Errorf("nothing is selected, yet Adopt selected or a ticked box is drawn:\n%s", view)
+	}
+}
+
+// A manual entry that cannot become a static says why, in place of "Not
+// managed by the plugin, left untouched", escaped; it offers no Adopt.
+func TestNotCandidateShowsTheReason(t *testing.T) {
+	out := runEntriesModule(t, `
+console.log(E.renderEntries({rule_id:"r", state:"analysed", analysed:true, entries:[
+  mk("2001:db8::1", {not_candidate:"bare IPv6 authorises nobody <b>x</b>"}),
+]}));`)
+	if !strings.Contains(out, "Cannot be managed by the plugin: bare IPv6 authorises nobody &lt;b&gt;x&lt;/b&gt;") {
+		t.Errorf("reason missing or unescaped:\n%s", out)
+	}
+	if strings.Contains(out, "<b>x") || strings.Contains(out, "Not managed by the plugin, left untouched.") ||
+		strings.Contains(out, "adoptNewBtn") || strings.Contains(out, "adoptPick") {
+		t.Errorf("a non-candidate row is drawn as a candidate or with the generic line:\n%s", out)
+	}
+}
+
+// The selection is keyed by the stored entry and survives the poll: a new
+// view keeps the entries still candidates, ticked, in the view's order, and
+// drops those gone or no longer candidates. Adopt selected counts it.
+// app.js prunes it on every answer and clears it on a rule switch.
+func TestSelectionSurvivesAPoll(t *testing.T) {
+	out := runEntriesModule(t, `
+const v1 = {rule_id:"r", state:"analysed", analysed:true, entries:[
+  mk("192.0.2.7", {static_candidate:true}), mk("192.0.2.8", {static_candidate:true}), mk("192.0.2.9", {static_candidate:true})]};
+const v2 = {rule_id:"r", state:"analysed", analysed:true, entries:[
+  mk("192.0.2.9", {static_candidate:true}), mk("192.0.2.8/32", {managed:true, owner:"static", owner_kind:"static"}),
+  mk("192.0.2.10", {static_candidate:true})]};
+console.log("one " + E.renderEntries(v1, {selected:["192.0.2.7", "192.0.2.9"]}));
+const kept = E.adoptSelection(v2, new Set(["192.0.2.7", "192.0.2.8", "192.0.2.9", "x"]));
+console.log("kept " + JSON.stringify(kept));
+console.log("two " + E.renderEntries(v2, {selected:kept}));
+console.log("stale " + E.renderEntries(v2, {selected:["192.0.2.7", "192.0.2.8"]}));
+console.log("none " + JSON.stringify(E.adoptSelection(null, ["192.0.2.7"])));`)
+	lines := strings.Split(out, "\n")
+	ticked := func(l, ip string) bool {
+		return regexp.MustCompile(`class="adoptPick" data-ip="` + regexp.QuoteMeta(ip) + `"[^>]*\bchecked\b`).MatchString(l)
+	}
+	if !ticked(lines[0], "192.0.2.7") || !ticked(lines[0], "192.0.2.9") || ticked(lines[0], "192.0.2.8") ||
+		!strings.Contains(lines[0], "Adopt selected (2)") {
+		t.Errorf("first view:\n%s", lines[0])
+	}
+	if strings.TrimSpace(lines[1]) != `kept ["192.0.2.9"]` {
+		t.Errorf("selection after the poll = %s", lines[1])
+	}
+	if !ticked(lines[2], "192.0.2.9") || ticked(lines[2], "192.0.2.10") || !strings.Contains(lines[2], "Adopt selected (1)") {
+		t.Errorf("second view:\n%s", lines[2])
+	}
+	if strings.Contains(lines[3], "adoptSelectedBtn") {
+		t.Errorf("Adopt selected counts entries that are no longer candidates:\n%s", lines[3])
+	}
+	if strings.TrimSpace(lines[4]) != "none []" {
+		t.Errorf("no view keeps nothing: %s", lines[4])
+	}
+	app := appJS(t)
+	load := funcBody(t, app, "loadEntries")
+	if !strings.Contains(load, "adoptSelection(view, entriesSelection)") {
+		t.Errorf("loadEntries does not prune the selection with the new view:\n%s", load)
+	}
+	switchAt := strings.Index(load, "if (entriesShownFor !== rule)")
+	if switchAt < 0 || !strings.Contains(load[switchAt:switchAt+400], "entriesSelection = new Set()") {
+		t.Errorf("a rule switch does not clear the selection:\n%s", load)
+	}
+	if !strings.Contains(funcBody(t, app, "drawEntries"), "selected: entriesSelection") {
+		t.Error("drawEntries does not draw the selection")
+	}
+}
+
+// The adoption's dialog: the headline names how many and the rule, then the
+// statics to add with their notes, then the sentence that nothing changes on
+// the whitelist. Every value is escaped, and so is a job's outcome naming a
+// duplicate spelling it removed.
+func TestAdoptDialogEscapes(t *testing.T) {
+	out := runPreviewScript(t, `
+const x = "<img src=x onerror=y>";
+console.log("title " + P.adoptManualTitle(2, "R"));
+console.log("one " + P.adoptManualTitle(1, "R"));
+console.log("body " + P.renderAdoptManual({revision:"v", entries:"f", no_whitelist_change:true,
+  rules:[{rule_id:"r1", added:[], removed:[], pending_removals:[x], entries_after:3}],
+  copy:{added:{static:[{cidr:"192.0.2.7/32", note:x}, {cidr:x, note:"NAS"}]}}}, {ruleName}));
+console.log("change " + P.renderAdoptManual({revision:"v", no_whitelist_change:false,
+  rules:[{rule_id:"r1", added:[x], removed:[], entries_after:3}], copy:{added:{static:[{cidr:"192.0.2.7/32", note:""}]}}}, {ruleName}));
+console.log("job " + P.renderJobOutcomes({state:"done", outcomes:[
+  {cidr:"192.0.2.7/32", result:"done", detail:"adopted"},
+  {cidr:"192.0.2.7/32", result:"done", detail:"removed duplicate spelling " + x},
+  {cidr:x, result:"skipped", detail:x + " is still listed"}]}, {asked:["192.0.2.7/32"]}));`)
+	lines := strings.Split(out, "\n")
+	if strings.TrimSpace(lines[0]) != "title Adopt 2 entries as statics of «R»" || strings.TrimSpace(lines[1]) != "one Adopt 1 entry as a static of «R»" {
+		t.Errorf("headline:\n%s\n%s", lines[0], lines[1])
+	}
+	body := lines[2]
+	for _, want := range []string{"Statics to add (2)", "192.0.2.7/32", "&lt;img src=x onerror=y&gt;",
+		"No whitelist changes:</b> the addresses are already authorised; from now on they belong to the plugin."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Index(body, "Statics to add") > strings.Index(body, "No whitelist changes") {
+		t.Errorf("the statics must come before the sentence:\n%s", body)
+	}
+	if !strings.Contains(lines[3], "Rule &lt;one&gt;") || strings.Contains(lines[3], "No whitelist changes:") {
+		t.Errorf("a preview that changes the whitelist must say what changes:\n%s", lines[3])
+	}
+	if !strings.Contains(lines[4], "removed duplicate spelling &lt;img") || !strings.Contains(lines[4], "is still listed") {
+		t.Errorf("job outcomes:\n%s", lines[4])
+	}
+	for i, l := range lines {
+		if strings.Contains(l, "<img") || strings.Contains(l, "<one>") {
+			t.Errorf("line %d unescaped:\n%s", i, l)
+		}
+	}
+}
+
+// The wiring of the adoption: Adopt on a candidate and Adopt selected both
+// preview adopt_manual with the stored entries, confirm with Adopt through
+// api/adopt-manual with the preview's revision and entries, follow the job,
+// and close the dialog on a refusal (a 409 says the entries changed).
+func TestAdoptManualWiring(t *testing.T) {
+	app := appJS(t)
+	f := funcBody(t, app, "adoptManual")
+	for _, want := range []string{
+		`apiPost("./api/preview", { op: "adopt_manual", rule_id: rule, cidrs: ips.join(",") }`,
+		"adoptManualTitle(", "renderAdoptManual(", `"Adopt", function`,
+		`apiPost("./api/adopt-manual", { rule_id: rule, cidrs: ips.join(","), revision: preview.revision, entries: preview.entries }`,
+		"followJob(resp.job", `"Adopt failed", closeDialog)`,
+	} {
+		if !strings.Contains(f, want) {
+			t.Errorf("adoptManual lacks %s:\n%s", want, f)
+		}
+	}
+	for _, sel := range []string{`"change", ".adoptPick"`, `"click", ".adoptNewBtn"`, `"click", ".adoptSelectedBtn"`} {
+		if !strings.Contains(app, `$("#entriesBody").on(`+sel) {
+			t.Errorf("no handler for %s", sel)
+		}
+	}
+	h := app[strings.Index(app, `"click", ".adoptNewBtn"`):]
+	h = h[:strings.Index(h, "\n    });")]
+	if !strings.Contains(h, "adoptManual(") {
+		t.Errorf("Adopt on a candidate does not run the adoption:\n%s", h)
+	}
+}
+
+// While an adopt-as-static preview is in flight, Adopt and Adopt selected are
+// drawn disabled: the flag lives in app.js and every redraw passes it, so the
+// poll cannot make them clickable again; a second call returns at once, and
+// the flag drops (with a redraw) whether the preview is accepted or refused.
+func TestAdoptButtonsStayDisabledWhileThePreviewIsInFlight(t *testing.T) {
+	out := runEntriesModule(t, `
+const v = {rule_id:"r", state:"analysed", analysed:true, entries:[mk("192.0.2.7", {static_candidate:true}), mk("192.0.2.8", {static_candidate:true})]};
+console.log("busy " + E.renderEntries(v, {selected:["192.0.2.7"], busy:true}));
+console.log("idle " + E.renderEntries(v, {selected:["192.0.2.7"]}));`)
+	lines := strings.Split(out, "\n")
+	busyBtn := regexp.MustCompile(`<button[^>]*\bdisabled\b[^>]*>`)
+	if n := len(busyBtn.FindAllString(lines[0], -1)); n != 3 {
+		t.Errorf("busy: %d disabled buttons, want 3 (two Adopt, Adopt selected):\n%s", n, lines[0])
+	}
+	if busyBtn.MatchString(lines[1]) {
+		t.Errorf("idle: a button is disabled:\n%s", lines[1])
+	}
+	app := appJS(t)
+	if !strings.Contains(funcBody(t, app, "drawEntries"), "busy: adoptPreviewInFlight") {
+		t.Error("drawEntries does not pass the in-flight flag")
+	}
+	f := funcBody(t, app, "adoptManual")
+	guard, set, post := strings.Index(f, "if (adoptPreviewInFlight) return;"), strings.Index(f, "adoptPreviewInFlight = true;"), strings.Index(f, `apiPost("./api/preview"`)
+	if guard < 0 || set < 0 || post < 0 || !(guard < set && set < post) {
+		t.Errorf("adoptManual does not guard and set the flag before the preview:\n%s", f)
+	}
+	if !strings.Contains(f, "adoptPreviewInFlight = false;") || !strings.Contains(f, `"Preview failed", settled)`) {
+		t.Errorf("the flag is not dropped on both answers:\n%s", f)
+	}
+}
+
+// adoptNew and today's Adopt exclude each other: a row never shows both.
+func TestAdoptNewExcludesAdopt(t *testing.T) {
+	out := runEntriesModule(t, `
+const e = mk("198.51.100.1/32", {adoptable:true, static_candidate:true, wanted_by:"static", ...fnd("manual_duplicate")});
+console.log(JSON.stringify(E.entryActions(e)));
+console.log(E.renderEntries({rule_id:"r", state:"analysed", analysed:true, entries:[e]}));`)
+	lines := strings.SplitN(out, "\n", 2)
+	if strings.TrimSpace(lines[0]) != `{"adopt":true,"adoptNew":false,"release":false}` {
+		t.Errorf("actions = %s", lines[0])
+	}
+	if strings.Contains(lines[1], "adoptNewBtn") || strings.Contains(lines[1], "adoptPick") || !strings.Contains(lines[1], "adoptBtn") {
+		t.Errorf("the row shows both adoptions or neither:\n%s", lines[1])
+	}
+}
+
+// On a row to review, the reason an entry cannot be managed is drawn in the
+// row's ink, not the secondary grey (3.82:1 on the dark amber tint); on a
+// plain row it stays secondary.
+func TestNotCandidateReasonOnARowToReviewIsNotMuted(t *testing.T) {
+	out := runEntriesModule(t, `
+console.log(E.renderEntries({rule_id:"r", state:"analysed", analysed:true, entries:[
+  mk("2001:db8::1", {not_candidate:"bare IPv6", ...fnd("bare_ipv6")}),
+  mk("198.51.100.5", {not_candidate:"in the never-authorise list"}),
+]}));`)
+	if !strings.Contains(out, "<div>Cannot be managed by the plugin: bare IPv6</div>") {
+		t.Errorf("the reason on a row to review is muted:\n%s", out)
+	}
+	if !strings.Contains(out, `<div class="muted">Cannot be managed by the plugin: in the never-authorise list</div>`) {
+		t.Errorf("the reason on a plain row is not secondary:\n%s", out)
+	}
+}
+
+// The duplicate spellings the adopt job removes: for each address chosen,
+// every other candidate spelling but the one kept (the canonical key when
+// listed, else the first chosen). A non-candidate spelling is kept.
+func TestAdoptDuplicateSpellings(t *testing.T) {
+	out := runEntriesModule(t, `
+const v = {entries:[
+  mk("10.40.0.7", {canonical:"10.40.0.7/32", static_candidate:true, comment:"front"}),
+  mk("10.40.0.7/32", {canonical:"10.40.0.7/32", static_candidate:true, comment:"back"}),
+  mk("10.40.0.9", {canonical:"10.40.0.9/32", static_candidate:true}),
+  mk(" 10.40.0.9", {canonical:"10.40.0.9/32", static_candidate:true}),
+  mk("10.40.0.30", {canonical:"10.40.0.30/32", static_candidate:true}),
+  mk("2001:db8::1", {canonical:"2001:db8::1/128", not_candidate:"bare IPv6"}),
+  mk("2001:db8::1/128", {canonical:"2001:db8::1/128", static_candidate:true}),
+]};
+console.log(JSON.stringify(E.adoptDuplicateSpellings(v, ["10.40.0.7"])));
+console.log(JSON.stringify(E.adoptDuplicateSpellings(v, ["10.40.0.7/32"])));
+console.log(JSON.stringify(E.adoptDuplicateSpellings(v, ["10.40.0.7", "10.40.0.7/32"])));
+console.log(JSON.stringify(E.adoptDuplicateSpellings(v, [" 10.40.0.9"])));
+console.log(JSON.stringify(E.adoptDuplicateSpellings(v, ["10.40.0.30", "2001:db8::1/128"])));
+console.log(JSON.stringify(E.adoptDuplicateSpellings(null, ["10.40.0.7"])));`)
+	want := []string{
+		`[{"ip":"10.40.0.7","comment":"front"}]`,
+		`[{"ip":"10.40.0.7","comment":"front"}]`,
+		`[{"ip":"10.40.0.7","comment":"front"}]`,
+		`[{"ip":"10.40.0.9","comment":""}]`,
+		`[]`,
+		`[]`,
+	}
+	got := strings.Split(strings.TrimSpace(out), "\n")
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("duplicates =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// The dialog names the duplicate spellings the job removes, escaped, and then
+// does not claim "No whitelist changes"; with all the chosen entries already
+// statics it says so, not that none can become one.
+func TestAdoptDialogNamesDuplicatesAndAlreadyStatics(t *testing.T) {
+	out := runPreviewScript(t, `
+const x = "<img src=x onerror=y>";
+console.log("dup " + P.renderAdoptManual({revision:"v", no_whitelist_change:true, rules:[],
+  copy:{added:{static:[{cidr:"10.40.0.7/32", note:"front"}]}}}, {ruleName, duplicates:[{ip:"10.40.0.7/32", comment:x}]}));
+console.log("present " + P.renderAdoptManual({revision:"v", no_whitelist_change:true, rules:[],
+  copy:{added:{}, already_present:{static:[{cidr:"10.40.0.7/32", note:""}]}}}, {ruleName}));
+console.log("none " + P.renderAdoptManual({revision:"v", no_whitelist_change:true, rules:[], copy:{added:{}}}, {ruleName}));`)
+	lines := strings.Split(out, "\n")
+	for _, want := range []string{"Duplicate spellings removed once the adopted entry is listed as the plugin's (1):",
+		"<li>10.40.0.7/32 <span class=\"muted\">“&lt;img src=x onerror=y&gt;”</span></li>", "No address loses its authorisation:"} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("dup lacks %q:\n%s", want, lines[0])
+		}
+	}
+	if strings.Contains(lines[0], "<img") || strings.Contains(lines[0], "No whitelist changes") {
+		t.Errorf("dup unescaped or claims no change:\n%s", lines[0])
+	}
+	if !strings.Contains(lines[1], "already statics of this rule: adopt them with Adopt") || strings.Contains(lines[1], "None of the chosen entries can become a static") {
+		t.Errorf("already statics:\n%s", lines[1])
+	}
+	if !strings.Contains(lines[2], "None of the chosen entries can become a static") {
+		t.Errorf("nothing added:\n%s", lines[2])
 	}
 }
 
@@ -2871,7 +3185,7 @@ console.log("req " + JSON.stringify([P.templateRowRequest("template", "LA", tpl,
   P.templateRowRequest("static", "192.0.2.7/32", tpl, templates, available)]));
 console.log("refs " + JSON.stringify(P.templateReferrerItems("L", cfgRules, templates, rules)));`)
 	for _, want := range []string{
-		"page=rename,export,dissolve_all,delete",
+		"page=rename,export,unpack_all,delete",
 		`pick rename//false {"run":"rename"}`, `pick delete//false {"run":"delete"}`,
 		`pick remove//true {"run":"remove"}`, `pick detach//true {"run":"detach"}`,
 		`pick remove//false {"confirm":"remove"}`, `pick open//true {"run":"open"}`,
@@ -3682,7 +3996,7 @@ func TestNarrowFrameFindingsStayFixed(t *testing.T) {
 	}
 }
 
-// --- copy, save as template and dissolve from the menus ------
+// --- copy, save as template and unpack from the menus ------
 
 func runCopyScript(t *testing.T, body string) string {
 	t.Helper()
@@ -3778,24 +4092,24 @@ console.log(P.renderCopyReport(report, {}));`)
 	}
 }
 
-// A template row's ⋯ offers Dissolve here beside Open and Detach, on a rule
+// A template row's ⋯ offers Unpack here beside Open and Detach, on a rule
 // and on a parent template's page alike; a missing template can only be
 // detached. Its preview is its confirmation, so the menu asks nothing.
-func TestRowActionsOfferDissolveHere(t *testing.T) {
+func TestRowActionsOfferUnpackHere(t *testing.T) {
 	out := runCopyScript(t, `
 console.log("labels " + S.rowActions("template", false).map(a => a.label).join(","));
 console.log("missing " + S.rowActions("template", true).map(a => a.value).join(","));
-console.log("pick " + JSON.stringify([S.rowMenuPick("dissolve", null, false), S.rowMenuPick("dissolve", null, true)]));
-console.log("rule " + JSON.stringify(C.dissolveRequest("t1", "Lavoro", {rule_id:"r1"}, "Ufficio")));
-console.log("tpl " + JSON.stringify(C.dissolveRequest("t1", "Lavoro", {template_id:"p1"}, "Partner")));
-console.log("label " + C.previewConfirmLabel("dissolve") + "|" + C.previewConfirmLabel("attach"));`)
+console.log("pick " + JSON.stringify([S.rowMenuPick("unpack", null, false), S.rowMenuPick("unpack", null, true)]));
+console.log("rule " + JSON.stringify(C.unpackRequest("t1", "Lavoro", {rule_id:"r1"}, "Ufficio")));
+console.log("tpl " + JSON.stringify(C.unpackRequest("t1", "Lavoro", {template_id:"p1"}, "Partner")));
+console.log("label " + C.previewConfirmLabel("unpack") + "|" + C.previewConfirmLabel("attach"));`)
 	for _, want := range []string{
-		"labels Open,Detach,Dissolve here",
+		"labels Open,Detach,Unpack here",
 		"missing detach",
-		`pick [{"run":"dissolve"},{"run":"dissolve"}]`,
-		`rule {"op":"dissolve","params":{"rule_id":"r1","id":"t1"},"endpoint":"./api/template/dissolve","title":"Dissolve Lavoro into Ufficio"}`,
-		`tpl {"op":"dissolve","params":{"template_id":"p1","id":"t1"},"endpoint":"./api/template/dissolve","title":"Dissolve Lavoro into Partner"}`,
-		"label Dissolve here|Confirm",
+		`pick [{"run":"unpack"},{"run":"unpack"}]`,
+		`rule {"op":"unpack","params":{"rule_id":"r1","id":"t1"},"endpoint":"./api/template/unpack","title":"Unpack «Lavoro» into «Ufficio»"}`,
+		`tpl {"op":"unpack","params":{"template_id":"p1","id":"t1"},"endpoint":"./api/template/unpack","title":"Unpack «Lavoro» into «Partner»"}`,
+		"label Unpack here|Confirm",
 	} {
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("lacks %q:\n%s", want, out)
@@ -3803,19 +4117,19 @@ console.log("label " + C.previewConfirmLabel("dissolve") + "|" + C.previewConfir
 	}
 }
 
-// The template page's ⋯: Rename, Dissolve everywhere, Delete; a refused
-// Delete offers Dissolve everywhere, which opens its preview.
-func TestTemplatePageActionsOfferDissolveEverywhere(t *testing.T) {
+// The template page's ⋯: Rename, Unpack everywhere, Delete; a refused
+// Delete offers Unpack everywhere, which opens its preview.
+func TestTemplatePageActionsOfferUnpackEverywhere(t *testing.T) {
 	out := runCopyScript(t, `
 console.log("labels " + S.rowActions("templatePage", false).map(a => a.label).join(","));
-console.log("pick " + JSON.stringify(S.rowMenuPick("dissolve_all", null, true)));
-console.log("req " + JSON.stringify(C.dissolveAllRequest({id:"t1", name:"Lavoro"})));
-console.log("label " + C.previewConfirmLabel("dissolve_all"));`)
+console.log("pick " + JSON.stringify(S.rowMenuPick("unpack_all", null, true)));
+console.log("req " + JSON.stringify(C.unpackAllRequest({id:"t1", name:"Lavoro"})));
+console.log("label " + C.previewConfirmLabel("unpack_all"));`)
 	for _, want := range []string{
-		"labels Rename,Export,Dissolve everywhere,Delete",
-		`pick {"run":"dissolve_all"}`,
-		`req {"op":"dissolve_all","params":{"id":"t1"},"endpoint":"./api/template/dissolve-all","title":"Dissolve Lavoro everywhere"}`,
-		"label Dissolve everywhere",
+		"labels Rename,Export,Unpack everywhere and delete,Delete",
+		`pick {"run":"unpack_all"}`,
+		`req {"op":"unpack_all","params":{"id":"t1"},"endpoint":"./api/template/unpack-all","title":"Unpack Lavoro everywhere"}`,
+		"label Unpack everywhere and delete",
 	} {
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("lacks %q:\n%s", want, out)
@@ -3823,13 +4137,13 @@ console.log("label " + C.previewConfirmLabel("dissolve_all"));`)
 	}
 	// Wiring: the refusal's dialog has the button, and it opens the preview.
 	del := funcBody(t, appJS(t), "deleteTemplate")
-	for _, want := range []string{`"Dissolve everywhere", dissolveEverywhere,`} {
+	for _, want := range []string{`"Unpack everywhere and delete", unpackEverywhere,`} {
 		if !strings.Contains(del, want) {
 			t.Errorf("wiring: the delete refusal lacks %s:\n%s", want, del)
 		}
 	}
-	if !strings.Contains(funcBody(t, appJS(t), "dissolveEverywhere"), "dissolveAllRequest(") {
-		t.Error("wiring: dissolveEverywhere does not preview through dissolveAllRequest")
+	if !strings.Contains(funcBody(t, appJS(t), "unpackEverywhere"), "unpackAllRequest(") {
+		t.Error("wiring: unpackEverywhere does not preview through unpackAllRequest")
 	}
 }
 
@@ -3940,8 +4254,8 @@ const choices = C.copyPickerChoices([{id:"r1", name:"Ufficio"}, {id:'r"2', name:
 // copy.js loads before app.js, the copy dialog previews and confirms through
 // the shared helpers with the preview's revision and entries, Confirm waits
 // for a preview that adds something, Save as template opens the new
-// template's page, and a row's Dissolve here previews through dissolveRequest.
-func TestCopyAndDissolveWiring(t *testing.T) {
+// template's page, and a row's Unpack here previews through unpackRequest.
+func TestCopyAndUnpackWiring(t *testing.T) {
 	b, _ := content.ReadFile("www/index.html")
 	page := string(b)
 	if !regexp.MustCompile(`<div class="ruleOnly ruleMenuSlot" id="ruleMenuSlot"[^>]*></div>`).MatchString(page) {
@@ -3982,7 +4296,7 @@ func TestCopyAndDissolveWiring(t *testing.T) {
 		t.Error("wiring: confirmChange does not hand the answer to done (Save as template needs the new id)")
 	}
 	choice := funcBody(t, app, "rowMenuChoice")
-	for _, want := range []string{"dissolveRequest(", "openCopyDialog(", "dissolveEverywhere("} {
+	for _, want := range []string{"unpackRequest(", "openCopyDialog(", "unpackEverywhere("} {
 		if !strings.Contains(choice, want) {
 			t.Errorf("wiring: rowMenuChoice lacks %s:\n%s", want, choice)
 		}
@@ -3994,19 +4308,19 @@ func TestCopyAndDissolveWiring(t *testing.T) {
 
 // Each operation words its report: a copy's sources are not the whitelist's
 // "Added", Save as template saves rather than adds, and its empty result says
-// the rule has nothing to save. Dissolve everywhere lists a source once, with
+// the rule has nothing to save. Unpack everywhere lists a source once, with
 // how many users receive it.
 func TestCopyReportWordsEachOperation(t *testing.T) {
 	out := runCopyScript(t, `
 const empty = {templates:[], fqdns:[], providers:[], static:[]};
 const none = {added:empty, already_present:empty, note_conflicts:[], skipped:[], shortened_notes:[]};
 const one = Object.assign({}, none, {added:{templates:[], fqdns:[], providers:[], static:[{cidr:"10.70.0.8/32", note:"VPN"}]}});
-for (const op of ["copy_sources", "copy_manual", "template_from_rule", "dissolve"]) {
+for (const op of ["copy_sources", "copy_manual", "template_from_rule", "unpack"]) {
   console.log(op + " NONE " + P.renderCopyReport(none, {op}));
   console.log(op + " ONE " + P.renderCopyReport(one, {op}));
 }
 const twice = Object.assign({}, none, {added:{templates:[], fqdns:["a.example.net"], providers:[], static:[{cidr:"10.70.0.8/32", note:"VPN"}, {cidr:"10.70.0.8/32", note:"VPN"}]}});
-console.log("ALL " + P.renderCopyReport(twice, {op:"dissolve_all"}));
+console.log("ALL " + P.renderCopyReport(twice, {op:"unpack_all"}));
 console.log("COPY " + P.renderCopyReport(twice, {op:"copy_sources"}));`)
 	lines := map[string]string{}
 	for _, l := range strings.Split(out, "\n") {
@@ -4026,8 +4340,8 @@ console.log("COPY " + P.renderCopyReport(twice, {op:"copy_sources"}));`)
 		"copy_manual ONE":         "Statics to add (1)",
 		"template_from_rule NONE": "Nothing to save.",
 		"template_from_rule ONE":  "Saved in the template (1)",
-		"dissolve NONE":           "Nothing to move.",
-		"dissolve ONE":            "Moving here (1)",
+		"unpack NONE":             "Nothing to move.",
+		"unpack ONE":              "Moving here (1)",
 	}
 	for k, w := range want {
 		if !strings.Contains(lines[k], w) {
@@ -4040,20 +4354,20 @@ console.log("COPY " + P.renderCopyReport(twice, {op:"copy_sources"}));`)
 	all := strings.SplitN(out, "ALL ", 2)[1]
 	all = strings.SplitN(all, "\n", 2)[0]
 	if !strings.Contains(all, "Moving to its users (2)") || strings.Count(all, "10.70.0.8/32") != 1 || !strings.Contains(all, "to 2 users") {
-		t.Errorf("dissolve everywhere does not collapse a source its users share:\n%s", all)
+		t.Errorf("unpack everywhere does not collapse a source its users share:\n%s", all)
 	}
 	copyLine := strings.SplitN(strings.SplitN(out, "COPY ", 2)[1], "\n", 2)[0]
 	if strings.Count(copyLine, "10.70.0.8/32") != 2 || strings.Contains(copyLine, "users") {
-		t.Errorf("only dissolve everywhere collapses:\n%s", copyLine)
+		t.Errorf("only unpack everywhere collapses:\n%s", copyLine)
 	}
 }
 
-// Dissolve here names where the sources go; the name is escaped.
-func TestDissolveIntroNamesTheTarget(t *testing.T) {
+// Unpack here names where the sources go; the name is escaped.
+func TestUnpackIntroNamesTheTarget(t *testing.T) {
 	out := runCopyScript(t, `
-console.log(C.dissolveIntro("dissolve", "<i>Ufficio</i>"));
-console.log(C.dissolveIntro("dissolve", ""));
-console.log(C.dissolveIntro("dissolve_all", "x"));`)
+console.log(C.unpackIntro("unpack", "<i>Ufficio</i>"));
+console.log(C.unpackIntro("unpack", ""));
+console.log(C.unpackIntro("unpack_all", "x"));`)
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if !strings.Contains(lines[0], "<b>&lt;i&gt;Ufficio&lt;/i&gt;</b>'s own") || strings.Contains(lines[0], "this page") {
 		t.Errorf("the intro does not name the target:\n%s", lines[0])
@@ -4062,14 +4376,14 @@ console.log(C.dissolveIntro("dissolve_all", "x"));`)
 		t.Errorf("without a name the intro does not fall back to this page:\n%s", lines[1])
 	}
 	if !strings.Contains(lines[2], "every rule and template that uses it") {
-		t.Errorf("dissolve everywhere intro changed:\n%s", lines[2])
+		t.Errorf("unpack everywhere intro changed:\n%s", lines[2])
 	}
 }
 
 // A refused delete lists the users by name in place of the server's in-use
-// sentence (which names them by id), and offers dissolving as the other way
+// sentence (which names them by id), and offers unpacking as the other way
 // out. Any other refusal is still shown as the server said it.
-func TestDeleteRefusalNamesUsersAndOffersDissolve(t *testing.T) {
+func TestDeleteRefusalNamesUsersAndOffersUnpack(t *testing.T) {
 	out := runTemplatePageScript(t, `
 const refs = [{kind:"rule", id:"0f3c-uuid", name:"Partners"}];
 console.log(P.renderDeleteRefusal('template "Contractors" is still used by rule "0f3c-uuid": detach it first', refs));
@@ -4079,7 +4393,7 @@ console.log(P.renderDeleteRefusal('template "Contractors" is still used by rule 
 	if strings.Contains(lines[0], "still used by rule") || strings.Contains(lines[0], "detach it first") {
 		t.Errorf("the in-use refusal still shows the server's ids:\n%s", lines[0])
 	}
-	for _, w := range []string{">Partners</a>", "or dissolve it everywhere", "no whitelist change"} {
+	for _, w := range []string{">Partners</a>", "or unpack it everywhere", "no whitelist change"} {
 		if !strings.Contains(lines[0], w) {
 			t.Errorf("the refusal lacks %q:\n%s", w, lines[0])
 		}
@@ -4496,7 +4810,7 @@ func TestRowActionsOfferExport(t *testing.T) {
 console.log("labels " + S.rowActions("templatePage", false).map(a => a.label).join(","));
 console.log("pick " + JSON.stringify([S.rowMenuPick("export", null, true), S.rowMenuPick("export_rule", null, false)]));
 console.log(C.ruleMenuHTML());`)
-	for _, want := range []string{"labels Rename,Export,Dissolve everywhere,Delete\n", `pick [{"run":"export"},{"run":"export_rule"}]`} {
+	for _, want := range []string{"labels Rename,Export,Unpack everywhere and delete,Delete\n", `pick [{"run":"export"},{"run":"export_rule"}]`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("lacks %q:\n%s", want, out)
 		}
@@ -4645,6 +4959,211 @@ console.log(IO.renderImportBody({step: 1, error: "the file changed since the pre
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The compact switcher opens the section it names: Rules and
+// Templates route to the last page of that kind visited in the panel session,
+// else the first one; with nothing to open the list alone stays expanded; the
+// section already open toggles its list only; Settings and Import / export
+// are plain routes.
+func TestSwitcherTarget(t *testing.T) {
+	out := runNavScript(t, `
+const model = {rules:[{id:"r1"},{id:"r2"}], idle:[{id:"i1"}], templates:[{id:"t1"},{id:"t2"}]};
+const empty = {rules:[], idle:[], templates:[]};
+const onlyIdle = {rules:[], idle:[{id:"i1"}], templates:[]};
+const show = (s, last, m, cur) => console.log(JSON.stringify(N.switcherTarget(s, last, {model:m, route:cur})));
+const set = {kind:"settings"};
+show("rules", {}, model, set);
+show("rules", {rule:"r2"}, model, set);
+show("rules", {rule:"i1"}, model, set);
+show("rules", {rule:"gone"}, model, set);
+show("rules", {}, onlyIdle, set);
+show("rules", {}, empty, set);
+show("templates", {}, model, set);
+show("templates", {template:"t2"}, model, set);
+show("templates", {template:"gone"}, model, set);
+show("templates", {}, empty, set);
+show("settings", {rule:"r2"}, model, {kind:"rule", id:"r1"});
+show("io", {}, model, set);
+show("rules", {rule:"r2"}, model, {kind:"rule", id:"r1"});
+show("templates", {template:"t2"}, model, {kind:"template", id:"t1"});`)
+	want := []string{
+		`{"kind":"rule","id":"r1","tab":null}`,
+		`{"kind":"rule","id":"r2","tab":null}`,
+		`{"kind":"rule","id":"i1","tab":null}`,
+		`{"kind":"rule","id":"r1","tab":null}`,
+		`{"kind":"rule","id":"i1","tab":null}`,
+		`{"kind":"rule","id":null,"tab":null}`,
+		`{"kind":"template","id":"t1"}`,
+		`{"kind":"template","id":"t2"}`,
+		`{"kind":"template","id":"t1"}`,
+		`{"kind":"template","id":null}`,
+		`{"kind":"settings"}`,
+		`{"kind":"io"}`,
+		`{"listOnly":true}`,
+		`{"listOnly":true}`,
+	}
+	got := strings.Split(strings.TrimSpace(out), "\n")
+	if len(got) != len(want) {
+		t.Fatalf("got %d lines, want %d:\n%s", len(got), len(want), out)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("row %d: got %s, want %s", i, got[i], want[i])
+		}
+	}
+}
+
+// The router records the last rule and template visited and sends the
+// switcher through switcherTarget; the leave-settings guard still sits on the
+// hash change that follows.
+func TestSwitcherWiring(t *testing.T) {
+	r, _ := content.ReadFile("www/router.js")
+	src := string(r)
+	for _, want := range []string{"lastVisited", "switcherTarget(", "navKeepOpen"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("router.js lacks %q", want)
+		}
+	}
+	if !strings.Contains(funcBody(t, src, "syncRoute"), "lastVisited[") {
+		t.Error("syncRoute does not record the last page visited")
+	}
+}
+
+// The empty-state routes of a section with nothing in it round-trip through
+// the hash grammar, and resolveRoute keeps them only while the section is
+// empty (a template appearing moves #template to the first one).
+func TestEmptySectionRoutes(t *testing.T) {
+	out := runNavScript(t, `
+const rt = r => console.log(N.routeHref(r) + " " + JSON.stringify(N.parseRoute(N.routeHref(r))));
+rt({kind:"template", id:null});
+rt({kind:"rule", id:null, tab:null});
+const some = {rules:[{id:"r1"}], idle:[], templates:[{id:"t1"}]};
+const none = {rules:[], idle:[], templates:[]};
+console.log(JSON.stringify(N.resolveRoute({kind:"template", id:null}, none)));
+console.log(JSON.stringify(N.resolveRoute({kind:"rule", id:null, tab:null}, none)));
+console.log(JSON.stringify(N.resolveRoute({kind:"template", id:null}, some)));
+console.log(JSON.stringify(N.resolveRoute({kind:"rule", id:null, tab:null}, some)));
+console.log(N.renderNavCurrent(none, {kind:"template", id:null}));
+console.log(N.renderNavCurrent(none, {kind:"rule", id:null, tab:null}));`)
+	want := []string{
+		`#template {"kind":"template","id":null}`,
+		`#rule {"kind":"rule","id":null,"tab":null}`,
+		`{"kind":"template","id":null}`,
+		`{"kind":"rule","id":null,"tab":null}`,
+		`{"kind":"template","id":"t1"}`,
+		`{"kind":"rule","id":"r1","tab":null}`,
+		// The compact header names the section: the page and the list item
+		// already say there is nothing in it.
+		`<div class="navCurrentKicker muted">Section</div><div class="navCurrentName"><i class="violet clone outline icon"></i><span class="navName">Templates</span></div>`,
+		`<div class="navCurrentKicker muted">Section</div><div class="navCurrentName"><span class="navName">Access rules</span></div>`,
+	}
+	got := strings.Split(strings.TrimSpace(out), "\n")
+	if len(got) != len(want) {
+		t.Fatalf("got %d lines:\n%s", len(got), out)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("line %d: got %s, want %s", i, got[i], want[i])
+		}
+	}
+}
+
+// Plain Adopt on an address already a static: the job also removes the
+// other manual spellings of the address, so the panel predicts them with the
+// same function as adopt-as-static, keeping the canonical key when listed,
+// else the spelling clicked.
+func TestPlainAdoptPredictsTheDuplicateSpellings(t *testing.T) {
+	out := runEntriesModule(t, `
+const v = {entries:[
+  mk("2001:DB8::7/128", {canonical:"2001:db8::7/128", adoptable:true, comment:"upper"}),
+  mk("2001:db8:0::7/128", {canonical:"2001:db8::7/128", adoptable:true, comment:"long"}),
+  mk("10.40.0.7", {canonical:"10.40.0.7/32", adoptable:true, comment:"front"}),
+  mk("10.40.0.7/32", {canonical:"10.40.0.7/32", adoptable:true, comment:"back"}),
+  mk("10.40.0.8/32", {canonical:"10.40.0.8/32", adoptable:true}),
+  mk("2001:db8::9", {canonical:"2001:db8::9/128", ...fnd("bare_ipv6")}),
+  mk("2001:db8::9/128", {canonical:"2001:db8::9/128", adoptable:true}),
+]};
+console.log(JSON.stringify(E.adoptDuplicateSpellings(v, ["2001:db8:0::7/128"])));
+console.log(JSON.stringify(E.adoptDuplicateSpellings(v, ["2001:DB8::7/128"])));
+console.log(JSON.stringify(E.adoptDuplicateSpellings(v, ["10.40.0.7"])));
+console.log(JSON.stringify(E.adoptDuplicateSpellings(v, ["10.40.0.8/32"])));
+console.log(JSON.stringify(E.adoptDuplicateSpellings(v, ["2001:db8::9/128"])));`)
+	want := []string{
+		`[{"ip":"2001:DB8::7/128","comment":"upper"}]`,
+		`[{"ip":"2001:db8:0::7/128","comment":"long"}]`,
+		`[{"ip":"10.40.0.7","comment":"front"}]`,
+		`[]`,
+		`[]`,
+	}
+	got := strings.Split(strings.TrimSpace(out), "\n")
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("duplicates =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// Adopt carries the stored spelling it was drawn for.
+	row := runEntriesModule(t, `console.log(E.renderEntries({rule_id:"r", state:"analysed", analysed:true, entries:[
+  mk("10.40.0.7", {canonical:"10.40.0.7/32", adoptable:true})]}));`)
+	if !strings.Contains(row, `class="ui basic mini button adoptBtn" data-cidr="10.40.0.7/32" data-ip="10.40.0.7"`) {
+		t.Errorf("Adopt does not carry the stored spelling:\n%s", row)
+	}
+}
+
+// Plain Adopt asks first only when it will remove a duplicate spelling: the
+// dialog names each one with its comment, escaped, and says the address stays
+// authorised. With no duplicate there is no dialog (null): one click.
+func TestPlainAdoptAsksOnlyWithADuplicate(t *testing.T) {
+	out := runPreviewScript(t, `
+const x = "<img src=x onerror=y>";
+console.log(JSON.stringify(P.plainAdoptDialog("10.40.0.7/32", [])));
+console.log(JSON.stringify(P.plainAdoptDialog("10.40.0.7/32", null)));
+console.log(P.plainAdoptDialog("10.40.0.7/32", [{ip:"10.40.0.7", comment:x}, {ip:x, comment:""}]));`)
+	lines := strings.Split(out, "\n")
+	if strings.TrimSpace(lines[0]) != "null" || strings.TrimSpace(lines[1]) != "null" {
+		t.Errorf("no duplicate must mean no dialog: %q %q", lines[0], lines[1])
+	}
+	body := lines[2]
+	for _, want := range []string{"10.40.0.7/32", "stays authorised",
+		"<li>10.40.0.7 <span class=\"muted\">“&lt;img src=x onerror=y&gt;”</span></li>", "<li>&lt;img src=x onerror=y&gt;</li>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("dialog lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "<img") {
+		t.Errorf("dialog unescaped:\n%s", body)
+	}
+	app := appJS(t)
+	h := app[strings.Index(app, `"click", ".adoptBtn, .releaseBtn"`):]
+	h = h[:strings.Index(h, "\n    });")]
+	for _, want := range []string{
+		"adoptDuplicateSpellings(entriesViewCache, [ip])",
+		"plainAdoptDialog(cidr, ",
+		`"Adopt", send`,
+		"keep: ip",
+	} {
+		if !strings.Contains(h, want) {
+			t.Errorf("the Adopt handler lacks %s:\n%s", want, h)
+		}
+	}
+}
+
+// Zoraxy stores comments HTML-escaped; the rule view decodes them, so a
+// duplicate spelling's comment reaches either adopt dialog as text and is
+// escaped once: "Mario &amp; Co" is shown "Mario & Co", never "&amp;amp;".
+func TestAdoptDialogsShowADuplicateCommentDecoded(t *testing.T) {
+	v := AnalyseRule("r1", []WhitelistEntry{{EntryType: 1, IP: "10.40.0.7", Comment: "Mario &amp; Co"}}, nil, nil, RuleConfig{RuleID: "r1"})
+	if len(v.Entries) != 1 || v.Entries[0].Comment != "Mario & Co" {
+		t.Fatalf("view entries = %+v", v.Entries)
+	}
+	b, _ := json.Marshal(v.Entries[0].Comment)
+	out := runPreviewScript(t, `const c = `+string(b)+`;
+console.log(P.plainAdoptDialog("10.40.0.7/32", [{ip:"10.40.0.7", comment:c}]));
+console.log(P.renderAdoptManual({revision:"v", no_whitelist_change:true, rules:[], copy:{added:{static:[{cidr:"10.40.0.7/32", note:"Mario & Co"}]}}},
+  {ruleName, duplicates:[{ip:"10.40.0.7", comment:c}]}));`)
+	for i, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		if !strings.Contains(l, "“Mario &amp; Co”") || strings.Contains(l, "&amp;amp;") {
+			t.Errorf("line %d does not show the comment decoded once:\n%s", i, l)
 		}
 	}
 }

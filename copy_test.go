@@ -281,7 +281,7 @@ func TestFingerprintIgnoresListingOrder(t *testing.T) {
 	}
 }
 
-func dissolveCfg() *Config {
+func unpackCfg() *Config {
 	cfg := &Config{
 		UnroutableCIDRs: []string{},
 		Templates: []TemplateConfig{
@@ -300,17 +300,17 @@ func dissolveCfg() *Config {
 }
 
 func TestTemplateParentsRulesFirst(t *testing.T) {
-	got := templateParents(dissolveCfg(), "t_P")
+	got := templateParents(unpackCfg(), "t_P")
 	want := []Target{{Rule: "R"}, {Rule: "S"}, {Template: "t_Q"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("parents = %+v, want %+v", got, want)
 	}
 }
 
-func TestDissolveHereDeduplicatesAndKeepsTheTemplate(t *testing.T) {
-	cfg := dissolveCfg()
+func TestUnpackHereDeduplicatesAndKeepsTheTemplate(t *testing.T) {
+	cfg := unpackCfg()
 	var report CopyReport
-	mustApply(t, cfg, OpDissolveHere("t_P", Target{Rule: "R"}, &report))
+	mustApply(t, cfg, OpUnpackHere("t_P", Target{Rule: "R"}, &report))
 
 	r := cfg.Rules[0]
 	if !reflect.DeepEqual(r.Templates, []string{"t_C"}) {
@@ -328,19 +328,19 @@ func TestDissolveHereDeduplicatesAndKeepsTheTemplate(t *testing.T) {
 	}
 }
 
-func TestDissolveHereMovesNestedReferencesUp(t *testing.T) {
-	cfg := dissolveCfg()
+func TestUnpackHereMovesNestedReferencesUp(t *testing.T) {
+	cfg := unpackCfg()
 	var report CopyReport
-	mustApply(t, cfg, OpDissolveHere("t_P", Target{Rule: "S"}, &report))
+	mustApply(t, cfg, OpUnpackHere("t_P", Target{Rule: "S"}, &report))
 	if !reflect.DeepEqual(cfg.Rules[1].Templates, []string{"t_C"}) {
 		t.Errorf("S templates = %v, want t_C moved up", cfg.Rules[1].Templates)
 	}
 }
 
-func TestDissolveEverywhereDeletesTheTemplate(t *testing.T) {
-	cfg := dissolveCfg()
+func TestUnpackEverywhereDeletesTheTemplate(t *testing.T) {
+	cfg := unpackCfg()
 	var report CopyReport
-	mustApply(t, cfg, OpDissolveEverywhere("t_P", &report))
+	mustApply(t, cfg, OpUnpackEverywhere("t_P", &report))
 
 	if templateIndex(cfg, "t_P") >= 0 {
 		t.Fatal("t_P still exists")
@@ -360,25 +360,25 @@ func TestDissolveEverywhereDeletesTheTemplate(t *testing.T) {
 	}
 }
 
-func TestDissolveEverywhereWithoutParentsJustDeletes(t *testing.T) {
+func TestUnpackEverywhereWithoutParentsJustDeletes(t *testing.T) {
 	cfg := &Config{Templates: []TemplateConfig{{ID: "t_x", Name: "X", FQDNs: []string{"a.example.net"}}}}
 	var report CopyReport
-	mustApply(t, cfg, OpDissolveEverywhere("t_x", &report))
+	mustApply(t, cfg, OpUnpackEverywhere("t_x", &report))
 	if len(cfg.Templates) != 0 {
 		t.Errorf("templates = %+v, want none", cfg.Templates)
 	}
 }
 
-func TestDissolveHereRefusesANonParent(t *testing.T) {
-	cfg := dissolveCfg()
+func TestUnpackHereRefusesANonParent(t *testing.T) {
+	cfg := unpackCfg()
 	var report CopyReport
-	err := OpDissolveHere("t_Q", Target{Rule: "R"}, &report)(cfg)
+	err := OpUnpackHere("t_Q", Target{Rule: "R"}, &report)(cfg)
 	if err == nil || !strings.Contains(err.Error(), "is not attached to") {
 		t.Errorf("err = %v, want a not-attached refusal", err)
 	}
 }
 
-func TestDissolveChangesNoWhitelist(t *testing.T) {
+func TestUnpackChangesNoWhitelist(t *testing.T) {
 	s := loadStore(t, `{"unroutable_cidrs":[],
 	 "templates":[{"id":"t_P","name":"Parent","fqdns":["p.example.net"],"static":[{"cidr":"203.0.113.7/32"}]}],
 	 "rules":[{"rule_id":"r1","templates":["t_P"],"fqdns":[]},{"rule_id":"r2","templates":["t_P"],"fqdns":[]}]}`)
@@ -395,7 +395,7 @@ func TestDissolveChangesNoWhitelist(t *testing.T) {
 	before := len(client.addedCopy())
 
 	var report CopyReport
-	op := OpDissolveEverywhere("t_P", &report)
+	op := OpUnpackEverywhere("t_P", &report)
 	p, err := s.Preview(op, results, client.ListWhitelistIP)
 	if err != nil {
 		t.Fatal(err)
@@ -412,22 +412,22 @@ func TestDissolveChangesNoWhitelist(t *testing.T) {
 	}
 }
 
-func dissolveStaticFixture(t *testing.T, raw string) *ConfigStore {
+func unpackStaticFixture(t *testing.T, raw string) *ConfigStore {
 	t.Helper()
 	return loadStore(t, `{"unroutable_cidrs":["198.51.100.0/24"],
 	 "templates":[{"id":"t_P","name":"Parent","static":[{"cidr":"`+raw+`","note":"kept"}]}],
 	 "rules":[{"rule_id":"r1","templates":["t_P"],"fqdns":[]}]}`)
 }
 
-func assertDissolveKeeps(t *testing.T, raw string) {
+func assertUnpackKeeps(t *testing.T, raw string) {
 	t.Helper()
-	s := dissolveStaticFixture(t, raw)
+	s := unpackStaticFixture(t, raw)
 	cfg := s.Snapshot()
 	effBefore, _, pb := Flatten(cfg, ruleOf(cfg, "r1"))
 	reasonBefore := incompleteReason(cfg, effBefore, pb)
 
 	var report CopyReport
-	op := OpDissolveHere("t_P", Target{Rule: "r1"}, &report)
+	op := OpUnpackHere("t_P", Target{Rule: "r1"}, &report)
 	p, err := s.Preview(op, nil, newFakeClient().ListWhitelistIP)
 	if err != nil {
 		t.Fatal(err)
@@ -452,14 +452,14 @@ func assertDissolveKeeps(t *testing.T, raw string) {
 	}
 }
 
-func TestDissolveKeepsAnUnparseableStatic(t *testing.T) { assertDissolveKeeps(t, "10.1.2.*") }
+func TestUnpackKeepsAnUnparseableStatic(t *testing.T) { assertUnpackKeeps(t, "10.1.2.*") }
 
-func TestDissolveKeepsAnUnroutableStatic(t *testing.T) { assertDissolveKeeps(t, "198.51.100.0/24") }
+func TestUnpackKeepsAnUnroutableStatic(t *testing.T) { assertUnpackKeeps(t, "198.51.100.0/24") }
 
-func TestDissolveHereIntoATemplateParent(t *testing.T) {
-	cfg := dissolveCfg()
+func TestUnpackHereIntoATemplateParent(t *testing.T) {
+	cfg := unpackCfg()
 	var report CopyReport
-	mustApply(t, cfg, OpDissolveHere("t_P", Target{Template: "t_Q"}, &report))
+	mustApply(t, cfg, OpUnpackHere("t_P", Target{Template: "t_Q"}, &report))
 	q := cfg.Templates[templateIndex(cfg, "t_Q")]
 	if !reflect.DeepEqual(q.Templates, []string{"t_C"}) || !containsString(q.FQDNs, "p.example.net") || len(q.Static) != 1 {
 		t.Errorf("t_Q = %+v, want t_P replaced by its sources and t_C", q)
@@ -469,12 +469,12 @@ func TestDissolveHereIntoATemplateParent(t *testing.T) {
 	}
 }
 
-func TestDissolveEverywhereKeepsEachParentsNoteAndReportsConflicts(t *testing.T) {
-	cfg := dissolveCfg()
+func TestUnpackEverywhereKeepsEachParentsNoteAndReportsConflicts(t *testing.T) {
+	cfg := unpackCfg()
 	cfg.Rules[0].Static = []StaticEntry{{CIDR: "203.0.113.7/32", Note: "r-note"}}
 	cfg.Rules[1].Static = []StaticEntry{{CIDR: "203.0.113.7/32", Note: "s-note"}}
 	var report CopyReport
-	mustApply(t, cfg, OpDissolveEverywhere("t_P", &report))
+	mustApply(t, cfg, OpUnpackEverywhere("t_P", &report))
 	wantConflicts := []NoteConflict{
 		{CIDR: "203.0.113.7/32", Kept: "r-note", Discarded: "office"},
 		{CIDR: "203.0.113.7/32", Kept: "s-note", Discarded: "office"},
@@ -590,9 +590,9 @@ func TestTemplateFromRuleRefusesWhenEveryStaticIsSkipped(t *testing.T) {
 }
 
 // A template that carries a reference to a template nobody has cannot be
-// dissolved: the dangling reference would move up into the parent. The refusal
-// names the template being dissolved and says what to do first.
-func TestDissolveWithADanglingReferenceExplainsItself(t *testing.T) {
+// unpacked: the dangling reference would move up into the parent. The refusal
+// names the template being unpacked and says what to do first.
+func TestUnpackWithADanglingReferenceExplainsItself(t *testing.T) {
 	build := func() *Config {
 		return &Config{
 			Templates: []TemplateConfig{{ID: "t_P", Name: "Office", Templates: []string{"t_gone"}, FQDNs: []string{"p.example.net"}}},
@@ -600,14 +600,14 @@ func TestDissolveWithADanglingReferenceExplainsItself(t *testing.T) {
 		}
 	}
 	for name, op := range map[string]func(*CopyReport) Op{
-		"here":       func(r *CopyReport) Op { return OpDissolveHere("t_P", Target{Rule: "R"}, r) },
-		"everywhere": func(r *CopyReport) Op { return OpDissolveEverywhere("t_P", r) },
+		"here":       func(r *CopyReport) Op { return OpUnpackHere("t_P", Target{Rule: "R"}, r) },
+		"everywhere": func(r *CopyReport) Op { return OpUnpackEverywhere("t_P", r) },
 	} {
 		cfg := build()
 		var report CopyReport
 		err := op(&report)(cfg)
 		if err == nil {
-			t.Fatalf("%s: dissolving a template with a dangling reference was accepted", name)
+			t.Fatalf("%s: unpacking a template with a dangling reference was accepted", name)
 		}
 		for _, want := range []string{`"Office"`, "unknown template", "detach"} {
 			if !strings.Contains(err.Error(), want) {

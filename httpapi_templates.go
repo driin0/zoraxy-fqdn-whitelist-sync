@@ -22,6 +22,18 @@ func (e listFailure) Unwrap() error { return e.err }
 // manual entries no longer matches the preview the operator confirmed.
 const entriesChangedMessage = "the source rule's entries changed since the preview — review it again"
 
+// ruleEntriesChangedMessage is what a 409 says when the manual entries an
+// adoption was previewed on are no longer what they were.
+const ruleEntriesChangedMessage = "the rule's entries changed since the preview — review it again"
+
+// entryRefusal is a requested entry that adopt_manual refuses: missing,
+// managed, already a static, or one manualAsStatics skips. A preview answers
+// it with 400; a confirmation, which follows a preview that accepted the
+// entry, with the 409 of changed entries.
+type entryRefusal struct{ msg string }
+
+func (e entryRefusal) Error() string { return e.msg }
+
 // errRevisionRequired is what a change that moves whitelists answers without
 // the revision of the preview the operator confirmed.
 var errRevisionRequired = errors.New("revision is required: preview the change first")
@@ -39,7 +51,9 @@ func targetOf(r *http.Request) (Target, error) {
 // confirmed; Required says the change cannot be saved without it. Report is
 // filled each time Op runs, for the copy operations. Fingerprint, when set,
 // identifies the manual entries the Op was built from: Entries (what the
-// operator confirmed) must equal it.
+// operator confirmed) must equal it, or the 409 says EntriesMessage
+// (entriesChangedMessage when empty). CIDRs are the canonical statics an
+// adopt_manual adds, for the adopt job queued after the save.
 type change struct {
 	Op          Op
 	Revision    string
@@ -49,6 +63,10 @@ type change struct {
 	Fingerprint string
 	Entries     string
 	ID          string // the new template's id, for template_from_rule
+
+	EntriesMessage string
+	CIDRs          []string
+	Keep           []string // adopt_manual: the chosen stored forms, for Job.Keep
 }
 
 // listRule reads a rule's IP whitelist from Zoraxy; a failure is a
@@ -122,12 +140,14 @@ func copyTarget(r *http.Request) (string, Target, error) {
 
 // changeOf builds the Op named by op ("attach", "detach", "source_add",
 // "source_remove", "template_delete", "copy_sources", "copy_manual",
-// "template_from_rule", "dissolve", "dissolve_all") from the request's
+// "template_from_rule", "unpack", "unpack_all", "adopt_manual") from the request's
 // parameters. The ops built from manual entries list them live: a listing
 // failure is a listFailure.
 func (a *APIServer) changeOf(r *http.Request, op string) (change, error) {
 	c := change{Revision: r.FormValue("revision"), Entries: r.FormValue("entries")}
 	switch op {
+	case "adopt_manual":
+		return a.adoptManualOf(r, c)
 	case "copy_sources":
 		from, t, err := copyTarget(r)
 		if err != nil {
@@ -186,20 +206,20 @@ func (a *APIServer) changeOf(r *http.Request, op string) (change, error) {
 		c.ID = id
 		c.Required = true
 		return c, nil
-	case "dissolve":
+	case "unpack":
 		parent, err := targetOf(r)
 		if err != nil {
 			return c, err
 		}
 		report := &CopyReport{}
 		c.Report = report
-		c.Op = OpDissolveHere(r.FormValue("id"), parent, report)
+		c.Op = OpUnpackHere(r.FormValue("id"), parent, report)
 		c.Required = true
 		return c, nil
-	case "dissolve_all":
+	case "unpack_all":
 		report := &CopyReport{}
 		c.Report = report
-		c.Op = OpDissolveEverywhere(r.FormValue("id"), report)
+		c.Op = OpUnpackEverywhere(r.FormValue("id"), report)
 		c.Required = true
 		return c, nil
 	case "template_delete":
@@ -260,7 +280,11 @@ func (a *APIServer) saveChange(w http.ResponseWriter, c change) bool {
 		return false
 	}
 	if c.Fingerprint != "" && c.Entries != c.Fingerprint {
-		writeErr(w, http.StatusConflict, entriesChangedMessage)
+		msg := entriesChangedMessage
+		if c.EntriesMessage != "" {
+			msg = c.EntriesMessage
+		}
+		writeErr(w, http.StatusConflict, msg)
 		return false
 	}
 	if err := a.Store.Apply(c.Op, c.Revision); err != nil {
@@ -334,7 +358,7 @@ func (a *APIServer) handleAttach(op string) http.HandlerFunc {
 	}
 }
 
-// handleCopy serves copy_sources, copy_manual, dissolve and dissolve_all.
+// handleCopy serves copy_sources, copy_manual, unpack and unpack_all.
 func (a *APIServer) handleCopy(op string) http.HandlerFunc {
 	return a.handleAttach(op)
 }
@@ -362,15 +386,149 @@ func (a *APIServer) handleTemplateDelete(w http.ResponseWriter, r *http.Request)
 	a.writeChange(w, c, nil)
 }
 
+// adoptManualOf builds adopt_manual: the stored entries named in cidrs, read
+// live from rule_id, become statics of the rule itself. Every requested entry
+// must be a candidate (see staticCandidacy), or the whole request is refused.
+// The confirmation is bound to the chosen entries' canonical forms and stored
+// comments; the notes and the never-authorise list follow from them and from
+// the revision.
+func (a *APIServer) adoptManualOf(r *http.Request, c change) (change, error) {
+	ruleID := r.FormValue("rule_id")
+	if ruleID == "" {
+		return c, errors.New("rule_id is required")
+	}
+	asked := splitCIDRs(r.FormValue("cidrs"))
+	if len(asked) == 0 {
+		return c, errors.New("cidrs is required")
+	}
+	entries, err := a.listRule(ruleID)
+	if err != nil {
+		return c, err
+	}
+	cfg := a.Store.Snapshot()
+	u, err := NewUnroutableSet(cfg.UnroutableCIDRs)
+	if err != nil {
+		return c, fmt.Errorf("unroutable_cidrs: %w", err)
+	}
+	marks := staticCandidacy(entries, u, effectiveStaticKeys(cfg, ruleID))
+	byIP := map[string]WhitelistEntry{}
+	for _, e := range entries {
+		byIP[strings.TrimSpace(e.IP)] = e
+	}
+	var chosen []WhitelistEntry
+	var bound []StaticEntry
+	seen := map[string]bool{}
+	for _, ip := range asked {
+		if seen[ip] {
+			continue
+		}
+		seen[ip] = true
+		e, ok := byIP[ip]
+		if !ok {
+			return c, entryRefusal{fmt.Sprintf("%s is not an entry of this rule", ip)}
+		}
+		m, manual := marks[e.IP]
+		switch {
+		case !manual:
+			return c, entryRefusal{fmt.Sprintf("%s is managed by the plugin", ip)}
+		case m.reason != "":
+			return c, entryRefusal{fmt.Sprintf("%s: %s", ip, m.reason)}
+		case m.static:
+			return c, entryRefusal{fmt.Sprintf("%s is already a static of this rule: adopt it with Adopt", ip)}
+		}
+		chosen = append(chosen, e)
+		bound = append(bound, StaticEntry{CIDR: m.canonical, Note: e.Comment})
+	}
+	statics, _, shortened := manualAsStatics(chosen, u)
+	report := &CopyReport{}
+	c.Report = report
+	c.Op = withConversion(adoptAsStatic(ruleID, statics, report), report, manual{shortened: shortened})
+	c.Fingerprint = entriesFingerprint(bound, nil)
+	c.EntriesMessage = ruleEntriesChangedMessage
+	c.Required = true
+	for _, st := range statics {
+		c.CIDRs = append(c.CIDRs, st.CIDR)
+	}
+	for _, e := range chosen {
+		c.Keep = append(c.Keep, e.IP)
+	}
+	return c, nil
+}
+
+// OpAdoptAsStatic adds chosen (canonical statics with their notes) to the
+// rule's own statics, never to a template. It refuses the whole change when
+// one of them is no longer a candidate on the config it runs on: already a
+// static of the rule (own or through a template), too wide, or in the
+// never-authorise list.
+func OpAdoptAsStatic(ruleID string, chosen []StaticEntry) Op {
+	return adoptAsStatic(ruleID, chosen, &CopyReport{})
+}
+
+// adoptAsStatic is OpAdoptAsStatic filling report, for the preview.
+func adoptAsStatic(ruleID string, chosen []StaticEntry, report *CopyReport) Op {
+	add := copySources(SourceSet{Static: chosen}, Target{Rule: ruleID}, report, false)
+	return func(next *Config) error {
+		*report = CopyReport{}
+		if len(chosen) == 0 {
+			return errors.New("no entry to adopt")
+		}
+		u, err := NewUnroutableSet(next.UnroutableCIDRs)
+		if err != nil {
+			return fmt.Errorf("unroutable_cidrs: %w", err)
+		}
+		have := effectiveStaticKeys(next, ruleID)
+		for _, e := range chosen {
+			canonical, err := normaliseStatic(e.CIDR)
+			if err != nil || have[canonical] || u.Overlaps(canonical) {
+				return fmt.Errorf("%s is no longer a manual entry that can become a static", e.CIDR)
+			}
+		}
+		return add(next)
+	}
+}
+
+// handleAdoptManual saves adopt_manual under the previewed revision and
+// entries, then queues the adopt job for the same canonical CIDRs: config
+// first, comment second (see handleAdopt). Without a job queue the save
+// stands and the answer is 503.
+func (a *APIServer) handleAdoptManual(w http.ResponseWriter, r *http.Request) {
+	c, err := a.changeOf(r, "adopt_manual")
+	if err != nil {
+		var refused entryRefusal
+		switch {
+		case !errors.As(err, &refused):
+			writeChangeErr(w, err)
+		case r.FormValue("revision") == "":
+			writeErr(w, http.StatusBadRequest, errRevisionRequired.Error())
+		default:
+			// The preview accepted every entry, so one refused now has
+			// changed since.
+			writeErr(w, http.StatusConflict, ruleEntriesChangedMessage)
+		}
+		return
+	}
+	if !a.saveChange(w, c) {
+		return
+	}
+	if a.Jobs == nil {
+		a.trigger()
+		writeErr(w, http.StatusServiceUnavailable, errJobsUnavailable.Error())
+		return
+	}
+	id := a.Jobs.Enqueue(Job{Kind: JobAdopt, RuleID: r.FormValue("rule_id"), CIDRs: c.CIDRs, Keep: c.Keep})
+	a.trigger()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": id})
+}
+
 // handlePreview answers what a change would do, and writes nothing.
 func (a *APIServer) handlePreview(w http.ResponseWriter, r *http.Request) {
 	op := r.FormValue("op")
 	switch op {
 	case "attach", "detach", "source_add", "source_remove", "template_delete",
-		"copy_sources", "copy_manual", "template_from_rule", "dissolve", "dissolve_all":
+		"copy_sources", "copy_manual", "template_from_rule", "unpack", "unpack_all", "adopt_manual":
 	default:
 		writeErr(w, http.StatusBadRequest, "op must be attach, detach, source_add, source_remove, template_delete, "+
-			"copy_sources, copy_manual, template_from_rule, dissolve or dissolve_all")
+			"copy_sources, copy_manual, template_from_rule, unpack, unpack_all or adopt_manual")
 		return
 	}
 	c, err := a.changeOf(r, op)
@@ -403,8 +561,9 @@ func (a *APIServer) registerTemplates(uiPath string) {
 	http.HandleFunc(uiPath+"/api/copy/sources", postOnly(a.handleCopy("copy_sources")))
 	http.HandleFunc(uiPath+"/api/copy/manual", postOnly(a.handleCopy("copy_manual")))
 	http.HandleFunc(uiPath+"/api/template/from-rule", postOnly(a.handleTemplateFromRule))
-	http.HandleFunc(uiPath+"/api/template/dissolve", postOnly(a.handleCopy("dissolve")))
-	http.HandleFunc(uiPath+"/api/template/dissolve-all", postOnly(a.handleCopy("dissolve_all")))
+	http.HandleFunc(uiPath+"/api/template/unpack", postOnly(a.handleCopy("unpack")))
+	http.HandleFunc(uiPath+"/api/template/unpack-all", postOnly(a.handleCopy("unpack_all")))
+	http.HandleFunc(uiPath+"/api/adopt-manual", postOnly(a.handleAdoptManual))
 	http.HandleFunc(uiPath+"/api/preview", postOnly(a.handlePreview))
 	http.HandleFunc(uiPath+"/api/import/preview", postOnly(a.handleImportPreview))
 	http.HandleFunc(uiPath+"/api/import", postOnly(a.handleImport))

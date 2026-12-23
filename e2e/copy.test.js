@@ -1,6 +1,6 @@
 "use strict";
 
-/* Copy manual entries, save as template and dissolve, with the plugin
+/* Copy manual entries, save as template and unpack, with the plugin
  * installed in a real Zoraxy. The writes go through the panel's routes in the
  * order the panel sends them: preview first, then the change under the
  * revision (and, for the two that read manual entries, the entries
@@ -105,7 +105,7 @@ test("a manual entry added to the source between preview and confirmation answer
         /HTTP 409: .*the source rule's entries changed/);
 });
 
-test("dissolving a template everywhere leaves both rules' whitelists as they were", opts, async () => {
+test("unpacking a template everywhere leaves both rules' whitelists as they were", opts, async () => {
     const { C, D } = rules;
     const shared = (await k.post("/api/template/create", { name: "Shared" })).id;
     await k.previewAndApply("/api/source/add", "source_add",
@@ -121,12 +121,12 @@ test("dissolving a template everywhere leaves both rules' whitelists as they wer
         assert.deepStrictEqual(await comments(r, "10.52.0.1/32"), [`fqdn-sync:${SHARED_FQDN}`], `fqdn missing on ${r}`);
     }
 
-    const { preview, res } = await k.previewAndApply("/api/template/dissolve-all", "dissolve_all", { id: shared });
-    assert.strictEqual(preview.no_whitelist_change, true, "the dissolve preview announces a change: " + JSON.stringify(preview));
+    const { preview, res } = await k.previewAndApply("/api/template/unpack-all", "unpack_all", { id: shared });
+    assert.strictEqual(preview.no_whitelist_change, true, "the unpack preview announces a change: " + JSON.stringify(preview));
     assert.deepStrictEqual(res, { ok: true });
 
     const st = await k.state();
-    assert.ok(!st.templates.some(t => t.id === shared), "the dissolved template still exists");
+    assert.ok(!st.templates.some(t => t.id === shared), "the unpacked template still exists");
     for (const r of [C, D]) {
         const rs = st.rules.find(x => x.rule_id === r);
         assert.deepStrictEqual(rs.templates || [], [], `${r} still refers to the template`);
@@ -138,9 +138,9 @@ test("dissolving a template everywhere leaves both rules' whitelists as they wer
     const after = await k.cycle();
     for (const r of [C, D]) {
         const result = after.results.find(x => x.RuleID === r);
-        assert.deepStrictEqual(result.Added || [], [], `the cycle after the dissolve added to ${r}`);
-        assert.deepStrictEqual(result.Removed || [], [], `the cycle after the dissolve removed from ${r}`);
-        assert.deepStrictEqual(sorted(await zx.whitelist(r)), listings[r], `${r}'s whitelist changed across the dissolve`);
+        assert.deepStrictEqual(result.Added || [], [], `the cycle after the unpack added to ${r}`);
+        assert.deepStrictEqual(result.Removed || [], [], `the cycle after the unpack removed from ${r}`);
+        assert.deepStrictEqual(sorted(await zx.whitelist(r)), listings[r], `${r}'s whitelist changed across the unpack`);
     }
 });
 

@@ -142,7 +142,7 @@ function renderStatusMsg() {
     }
     // What follows describes the selected rule: on any other page it would
     // describe a rule the operator is not looking at.
-    if (currentRoute && currentRoute.kind !== "rule") {
+    if (currentRoute && (currentRoute.kind !== "rule" || currentRoute.id === null)) {
         $m.hide();
         return;
     }
@@ -273,7 +273,7 @@ function rowMenuChoice($dd, value) {
     }
     if (pick.run === "rename") { startRename(id); return; }
     if (pick.run === "delete") { deleteTemplate(); return; }
-    if (pick.run === "dissolve_all") { dissolveEverywhere(); return; }
+    if (pick.run === "unpack_all") { unpackEverywhere(); return; }
     // The exports (io.js): a file, downloaded through the parent document.
     if (pick.run === "export") { ioDownload(exportURL("templates", { template_id: id })); return; }
     if (pick.run === "export_rule") {
@@ -284,13 +284,13 @@ function rowMenuChoice($dd, value) {
     }
     // The rule's ⋯ (copy.js): each opens its dialog with a picker.
     if (COPY_OPS[pick.run]) { openCopyDialog(pick.run); return; }
-    if (pick.run === "dissolve") {
+    if (pick.run === "unpack") {
         // Into the page the row is on: the rule, or the parent template.
         const parent = onTemplate ? editedTemplate() : null;
         if (onTemplate && !parent) return;
         const req = parent
-            ? dissolveRequest(id, templateName(id, stateTemplates()), { template_id: parent.id }, parent.name)
-            : dissolveRequest(id, templateName(id, stateTemplates()), { rule_id: rule }, ruleNameOf(rule) || rule);
+            ? unpackRequest(id, templateName(id, stateTemplates()), { template_id: parent.id }, parent.name)
+            : unpackRequest(id, templateName(id, stateTemplates()), { rule_id: rule }, ruleNameOf(rule) || rule);
         previewChange(req.op, req.params, req.endpoint, req.title);
         return;
     }
@@ -339,7 +339,17 @@ function drawKeepingFocus($el, html) {
 
 // The page the route names (router.js shows its parts), the sidebar, and the
 // add box's secondary button: what it offers and what it is called.
+// The empty state of a section (#rule, #template with no id): nothing to draw
+// but the sidebar; syncRoute shows #pageEmpty.
+function onEmptySection() {
+    return !!currentRoute && (currentRoute.kind === "rule" || currentRoute.kind === "template") && currentRoute.id === null;
+}
+
 function renderPage() {
+    if (onEmptySection()) {
+        renderNav();
+        return;
+    }
     const onTemplate = !!currentRoute && currentRoute.kind === "template";
     if (onTemplate) {
         renderTemplatePage();
@@ -415,17 +425,17 @@ function deleteTemplate() {
         // it is deleted. The button opens that preview.
         openDialog("Cannot delete " + tpl.name,
             renderDeleteRefusal(err, templateReferrerItems(tpl.id, cfgRules(), stateTemplates(), rulesCache)),
-            "Dissolve everywhere", dissolveEverywhere, "Close");
+            "Unpack everywhere and delete", unpackEverywhere, "Close");
     }, err => deleteRefusalToast(err, templateReferrerItems(tpl.id, cfgRules(), stateTemplates(), rulesCache)));
 }
 
-// Dissolve the template shown into every rule and template that uses it, then
+// Unpack the template shown into every rule and template that uses it, then
 // delete it: previewed, like any template change. Once it is gone the next
 // state answer moves the route to the fallback page.
-function dissolveEverywhere() {
+function unpackEverywhere() {
     const tpl = editedTemplate();
     if (!tpl) { closeDialog(); return; }
-    const req = dissolveAllRequest(tpl);
+    const req = unpackAllRequest(tpl);
     previewChange(req.op, req.params, req.endpoint, req.title, null, closeDialog);
 }
 
@@ -453,6 +463,7 @@ function renderRulePage() {
 function renderCurrent() {
     renderPage();
     renderStatusMsg();
+    if (onEmptySection()) return;
     renderTable();
     if (entriesFetchOnRender(currentRoute, entriesShownFor)) loadEntries();
 }
@@ -467,6 +478,14 @@ function renderCurrent() {
 let entriesShownFor = null;
 let entriesViewCache = null;     // the last view loaded for entriesShownFor
 let entriesFilterChoice = "all"; // the filter the operator picked on this rule
+// The stored entries picked for Adopt selected on this rule. It outlives the
+// poll's redraws: each answer keeps only the entries still offered
+// (adoptSelection), and a rule switch empties it.
+let entriesSelection = new Set();
+// An adopt-as-static preview is in flight: Adopt and Adopt selected are drawn
+// disabled until it answers (drawEntries passes it as busy), so neither a
+// double click nor a redraw by the poll can start a second one.
+let adoptPreviewInFlight = false;
 // Each request is numbered as it is sent; an answer older than the one drawn
 // (two in flight, answering out of order) is dropped (entriesAnswerApplies).
 let entriesSeq = 0;
@@ -478,6 +497,7 @@ function loadEntries() {
         entriesShownFor = rule;
         entriesViewCache = null;
         entriesFilterChoice = "all";
+        entriesSelection = new Set();
         drawIfChanged($("#entriesBody"), renderEntriesLoading());
     }
     const seq = ++entriesSeq;
@@ -486,6 +506,7 @@ function loadEntries() {
         if (!applies()) return;
         entriesDrawnSeq = seq;
         entriesViewCache = view;
+        entriesSelection = new Set(adoptSelection(view, entriesSelection));
         drawEntries();
         renderRulePage();
     }, function (err) {
@@ -498,10 +519,11 @@ function loadEntries() {
 }
 
 // The entries view, drawn only when its HTML changes, so an unchanged poll
-// leaves the focus and the chosen filter alone; after a redraw the focused
-// button (a filter, Adopt, Release) is found again by its data-focus key.
+// leaves the focus, the chosen filter and the picked boxes alone; after a
+// redraw the focused control (a filter, a box, Adopt, Release) is found again
+// by its data-focus key.
 function drawEntries() {
-    drawKeepingFocus($("#entriesBody"), renderEntries(entriesViewCache, { filter: entriesFilterChoice }));
+    drawKeepingFocus($("#entriesBody"), renderEntries(entriesViewCache, { filter: entriesFilterChoice, selected: entriesSelection, busy: adoptPreviewInFlight }));
 }
 
 function loadRules() {
@@ -780,10 +802,10 @@ function previewNames(op) {
 // attach with nothing ticked, is saved as itself.
 function openPreview(op, params, endpoint, title, preview, done) {
     const adoption = op === "attach" && params.rule_id ? { templateName: templateName(params.id, stateTemplates()) } : null;
-    // Dissolve here names where the sources go: the rule, or the parent template.
+    // Unpack here names where the sources go: the rule, or the parent template.
     const target = params.rule_id ? (ruleNameOf(params.rule_id) || params.rule_id)
         : params.template_id ? templateName(params.template_id, stateTemplates()) : "";
-    const intro = op === "dissolve" || op === "dissolve_all" ? dissolveIntro(op, target) : "";
+    const intro = op === "unpack" || op === "unpack_all" ? unpackIntro(op, target) : "";
     openDialog(title, intro + renderPreview(preview, $.extend(previewNames(op), { adoption: adoption })), previewConfirmLabel(op), function () {
         const cidrs = adoption
             ? $("#dialogBody .adoptCidr:checked").map(function () { return $(this).attr("data-cidr"); }).get()
@@ -851,6 +873,42 @@ function confirmChange(endpoint, params, revision, done) {
         if (done) done(resp);
         loadState();
     }, "Save failed", closeDialog);
+}
+
+// Adopt on a static candidate, and Adopt selected: the stored entries ips of
+// rule become statics of the rule and the plugin's, in one confirmed step.
+// Preview first; Adopt confirms with the preview's revision and the
+// fingerprint of the entries it read, then the panel follows the adopt job.
+// A refusal closes the dialog with the server's words: a 409 says the
+// configuration or the rule's entries changed since the preview. While the
+// preview is in flight Adopt and Adopt selected are drawn disabled
+// (adoptPreviewInFlight); a refusal, e.g. an entry no longer a candidate, is
+// toasted with its reason. The dialog names the duplicate spellings the job
+// will remove, read from the view the operator chose from.
+function adoptManual(rule, ips) {
+    if (adoptPreviewInFlight) return;
+    const duplicates = adoptDuplicateSpellings(entriesViewCache, ips);
+    adoptPreviewInFlight = true;
+    drawEntries();
+    const settled = function () {
+        adoptPreviewInFlight = false;
+        drawEntries();
+    };
+    apiPost("./api/preview", { op: "adopt_manual", rule_id: rule, cidrs: ips.join(",") }, function (preview) {
+        settled();
+        const ruleName = ruleNameOf(rule) || rule;
+        const added = (preview.copy && preview.copy.added && preview.copy.added.static) || [];
+        const opts = Object.assign({}, previewNames("adopt_manual"), { duplicates });
+        openDialog(adoptManualTitle(ips.length, ruleName), renderAdoptManual(preview, opts), "Adopt", function () {
+            apiPost("./api/adopt-manual", { rule_id: rule, cidrs: ips.join(","), revision: preview.revision, entries: preview.entries },
+                function (resp) {
+                    ips.forEach(ip => entriesSelection.delete(ip));
+                    loadState();
+                    followJob(resp.job, adoptManualTitle(ips.length, ruleName),
+                        { ruleName: ruleNameOf, asked: added.map(st => st.cidr) });
+                }, "Adopt failed", closeDialog);
+        });
+    }, "Preview failed", settled);
 }
 
 // --- the rule's ⋯: copy and save as template (copy.js) ---------------------
@@ -1235,18 +1293,45 @@ $(function () {
     });
 
     // Adopt and Release in the rule view: each queues a job on the sync loop.
+    // Adopt names the stored spelling clicked (keep), so the job keeps it;
+    // when the job will also delete other spellings of the address, Adopt
+    // asks first (plainAdoptDialog), else it is one click.
     $("#entriesBody").on("click", ".adoptBtn, .releaseBtn", function () {
         const adopt = $(this).hasClass("adoptBtn");
         const cidr = $(this).attr("data-cidr");
+        const ip = $(this).attr("data-ip") || cidr;
         const rule = entriesShownFor;
-        const $btn = $(this).prop("disabled", true);
+        const title = (adopt ? "Adopt " : "Release ") + cidr + " on " + (ruleNameOf(rule) || rule);
+        const $btn = $(this);
         // Re-enabled on a refusal, so the operator can try again; on success
         // the next repaint of the view replaces the button anyway.
-        apiPost(adopt ? "./api/adopt" : "./api/release", { rule_id: rule, cidrs: cidr },
-            resp => followJob(resp.job, (adopt ? "Adopt " : "Release ") + cidr + " on " + (ruleNameOf(rule) || rule),
-                { ruleName: ruleNameOf, asked: [cidr] }),
-            adopt ? "Adopt failed" : "Release failed",
-            () => $btn.prop("disabled", false));
+        const send = function () {
+            $btn.prop("disabled", true);
+            apiPost(adopt ? "./api/adopt" : "./api/release", adopt ? { rule_id: rule, cidrs: cidr, keep: ip } : { rule_id: rule, cidrs: cidr },
+                resp => followJob(resp.job, title, { ruleName: ruleNameOf, asked: [cidr] }),
+                adopt ? "Adopt failed" : "Release failed",
+                () => { $btn.prop("disabled", false); if (ask) closeDialog(); });
+        };
+        const ask = adopt ? plainAdoptDialog(cidr, adoptDuplicateSpellings(entriesViewCache, [ip])) : null;
+        if (ask) openDialog(title, ask, "Adopt", send); else send();
+    });
+
+    // Adopt on a static candidate, and the boxes that pick candidates for
+    // Adopt selected (adoptManual).
+    $("#entriesBody").on("change", ".adoptPick", function () {
+        const ip = $(this).attr("data-ip");
+        if (this.checked) entriesSelection.add(ip); else entriesSelection.delete(ip);
+        drawEntries();
+    });
+    // Both are drawn disabled until the preview answers (adoptManual): a
+    // double click previews once, and a dialog cancelled leaves them usable.
+    $("#entriesBody").on("click", ".adoptNewBtn", function () {
+        adoptManual(entriesShownFor, [$(this).attr("data-ip")]);
+    });
+    $("#entriesBody").on("click", ".adoptSelectedBtn", function () {
+        const ips = adoptSelection(entriesViewCache, entriesSelection);
+        if (ips.length === 0) return;
+        adoptManual(entriesShownFor, ips);
     });
 
     $("#prepareRollbackBtn").on("click", function () {

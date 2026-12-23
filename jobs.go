@@ -33,6 +33,11 @@ type Job struct {
 	Kind   JobKind
 	RuleID string
 	CIDRs  []string
+	// Keep, for adopt, names the stored spellings the operator chose: when
+	// the canonical key is not listed as manual, the job adopts the first of
+	// them that is a manual spelling of the address, and only then the first
+	// one in Zoraxy's order, so it keeps what the panel said it would.
+	Keep []string
 }
 
 // JobOutcome is what one CIDR of a job came to: done, skipped (nothing
@@ -366,6 +371,11 @@ func RunAdopt(client ZoraxyClient, cfg *Config, job Job) []JobOutcome {
 		target jobTarget
 		old    string // a legacy key replaced by the canonical one, if any
 		failed string
+		// Other manual spellings of the address: removed are those whose
+		// remove was accepted, checked against the final listing; dupeNotes
+		// say what else became of them.
+		removed   []string
+		dupeNotes []string
 	}
 	var done []written
 	for _, t := range targets {
@@ -381,7 +391,7 @@ func RunAdopt(client ZoraxyClient, cfg *Config, job Job) []JobOutcome {
 				continue
 			}
 		}
-		manual, found, unmatchable := manualEntryFor(entries, t.canonical)
+		manual, found, unmatchable := manualEntryFor(entries, t.canonical, job.Keep)
 		if !found {
 			detail := "no manual entry for this address any more"
 			if unmatchable != "" {
@@ -406,6 +416,9 @@ func RunAdopt(client ZoraxyClient, cfg *Config, job Job) []JobOutcome {
 				w.failed = fmt.Sprintf("adopted as %s, but removing the old form %s failed: %v", t.canonical, manual.IP, err)
 			}
 		}
+		if w.failed == "" {
+			w.removed, w.dupeNotes = removeDuplicateSpellings(client, job.RuleID, entries, t.canonical, manual.IP)
+		}
 		done = append(done, w)
 	}
 	if len(done) == 0 {
@@ -420,6 +433,15 @@ func RunAdopt(client ZoraxyClient, cfg *Config, job Job) []JobOutcome {
 			detail := "the writes were sent but re-listing the rule failed: " + err.Error()
 			if w.failed != "" {
 				detail = w.failed
+			}
+			// The final listing cannot confirm them, but a deletion sent
+			// is never left out of the report.
+			notes := append([]string(nil), w.dupeNotes...)
+			for _, d := range w.removed {
+				notes = append(notes, "removing duplicate spelling "+d+" was sent")
+			}
+			if len(notes) > 0 {
+				detail += "; " + strings.Join(notes, "; ")
 			}
 			out = append(out, JobOutcome{CIDR: c, Result: OutcomeFailed, Detail: detail})
 			continue
@@ -442,17 +464,95 @@ func RunAdopt(client ZoraxyClient, cfg *Config, job Job) []JobOutcome {
 				o.Detail = fmt.Sprintf("adopted as %s, replacing %s", c, w.old)
 			}
 		}
+		notes := append([]string(nil), w.dupeNotes...)
+		for _, d := range w.removed {
+			if _, still := findIP(final, d); still {
+				notes = append(notes, fmt.Sprintf("the duplicate spelling %s is still listed", d))
+			} else {
+				notes = append(notes, "removed duplicate spelling "+d)
+			}
+		}
+		if len(notes) > 0 {
+			o.Detail += "; " + strings.Join(notes, "; ")
+		}
 		out = append(out, o)
 	}
 	return out
 }
 
+// removeDuplicateSpellings removes the other manual spellings of canonical
+// that Zoraxy can match (adopted is the entry just taken), once a re-read
+// shows the canonical key carrying the static marker: the same add, re-read,
+// remove-only-if-present rule as a legacy form, so the address is never
+// authorised by nobody. A spelling is removed only if the re-read still lists
+// it as manual. It returns the spellings whose remove was accepted (the
+// caller checks them against its final listing) and notes on the others.
+func removeDuplicateSpellings(client ZoraxyClient, ruleID string, entries []WhitelistEntry, canonical, adopted string) (removed, notes []string) {
+	// The stored form as it is, as MarkAdoptable and manualEntryFor read
+	// it: a padded spelling is not the address to the view or the dialog,
+	// so it is never deleted as a duplicate.
+	isDuplicate := func(e WhitelistEntry) bool {
+		if e.IP == canonical || e.IP == adopted || canonicalEntry(e.IP) != canonical || !zoraxyCanMatch(e.IP) {
+			return false
+		}
+		_, _, marked := parseMarker(e.Comment)
+		return !marked
+	}
+	var dupes []string
+	for _, e := range entries {
+		if isDuplicate(e) {
+			dupes = append(dupes, e.IP)
+		}
+	}
+	if len(dupes) == 0 {
+		return nil, nil
+	}
+	kept := func(why string) []string {
+		return []string{fmt.Sprintf("the duplicate spelling %s was kept: %s", strings.Join(dupes, ", "), why)}
+	}
+	now, err := client.ListWhitelistIP(ruleID)
+	if err != nil {
+		return nil, kept("re-listing the rule failed: " + err.Error())
+	}
+	e, ok := findIP(now, canonical)
+	if owner, _, marked := parseMarker(e.Comment); !ok || !marked || owner != ReservedOwner {
+		return nil, kept("the canonical form is not listed as a plugin static")
+	}
+	for _, d := range dupes {
+		cur, present := findIP(now, d)
+		if !present {
+			continue // gone already: nothing to remove
+		}
+		if !isDuplicate(cur) {
+			notes = append(notes, fmt.Sprintf("the duplicate spelling %s was kept: it is no longer a manual entry", d))
+			continue
+		}
+		if err := client.RemoveWhitelistIP(ruleID, d); err != nil {
+			notes = append(notes, fmt.Sprintf("removing duplicate spelling %s failed: %v", d, err))
+			continue
+		}
+		removed = append(removed, d)
+	}
+	return removed, notes
+}
+
 // manualEntryFor finds the unmarked entry to adopt for canonical: the
-// canonical key itself if it is manual, else the first other stored form
-// Zoraxy can match. unmatchable names a manual form found that Zoraxy cannot
-// match (a bare IPv6), for the report.
-func manualEntryFor(entries []WhitelistEntry, canonical string) (e WhitelistEntry, found bool, unmatchable string) {
+// canonical key itself if it is manual, else the first of keep (the stored
+// forms the operator chose, in their order) that is another manual form of
+// the address Zoraxy can match, else the first such form in the listing.
+// unmatchable names a manual form found that Zoraxy cannot match (a bare
+// IPv6), for the report.
+func manualEntryFor(entries []WhitelistEntry, canonical string, keep []string) (e WhitelistEntry, found bool, unmatchable string) {
 	if e, ok := findIP(entries, canonical); ok {
+		if _, _, marked := parseMarker(e.Comment); !marked {
+			return e, true, ""
+		}
+	}
+	for _, k := range keep {
+		e, ok := findIP(entries, k)
+		if !ok || e.IP == canonical || canonicalEntry(e.IP) != canonical || !zoraxyCanMatch(e.IP) {
+			continue
+		}
 		if _, _, marked := parseMarker(e.Comment); !marked {
 			return e, true, ""
 		}
@@ -792,6 +892,18 @@ func splitCIDRs(s string) []string {
 	return out
 }
 
+// storedForms splits keep, the stored spellings the panel names: on commas
+// only, since a stored form is matched exactly, spaces included.
+func storedForms(s string) []string {
+	var out []string
+	for _, f := range strings.Split(s, ",") {
+		if strings.TrimSpace(f) != "" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 var errJobsUnavailable = errors.New("the job queue is not available")
 
 // jobRequest reads rule_id and cidrs, answering 400 itself when either is
@@ -825,7 +937,7 @@ func (a *APIServer) handleAdopt(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id := a.Jobs.Enqueue(Job{Kind: JobAdopt, RuleID: ruleID, CIDRs: cidrs})
+	id := a.Jobs.Enqueue(Job{Kind: JobAdopt, RuleID: ruleID, CIDRs: cidrs, Keep: storedForms(r.FormValue("keep"))})
 	a.trigger()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": id})
 }

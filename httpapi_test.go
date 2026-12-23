@@ -214,9 +214,9 @@ func TestRegisterWrapsEveryMutatingHandlerInPostOnly(t *testing.T) {
 		"/api/template/attach", "/api/template/detach",
 		"/api/source/add", "/api/source/remove", "/api/static/note", "/api/preview",
 		"/api/copy/sources", "/api/copy/manual", "/api/template/from-rule",
-		"/api/template/dissolve", "/api/template/dissolve-all",
+		"/api/template/unpack", "/api/template/unpack-all",
 		"/api/import/preview", "/api/import",
-		"/api/adopt", "/api/release", "/api/prepare-rollback",
+		"/api/adopt", "/api/adopt-manual", "/api/release", "/api/prepare-rollback",
 	}
 	for _, path := range mutating {
 		rec := httptest.NewRecorder()
@@ -835,5 +835,71 @@ func TestEntriesNamesAnUnknownTemplate(t *testing.T) {
 	}
 	if !v.Incomplete || v.IncompleteReason != IncompleteUnknownTemplate {
 		t.Errorf("incomplete = %v (%q)", v.Incomplete, v.IncompleteReason)
+	}
+}
+
+// The view marks the manual entries an adopt-as-static would take: what
+// manualAsStatics converts and is not yet a static of the rule, own or through
+// a template. Every other manual entry carries manualAsStatics's reason; an
+// entry already a static keeps today's Adopt; a managed entry has neither.
+func TestEntriesViewMarksStaticCandidates(t *testing.T) {
+	api, _ := newAPIServer(t, `{"unroutable_cidrs":["10.99.0.0/16"],
+	 "rules":[{"rule_id":"r1","templates":["t_aaaaaaaaaa"],"static":[{"cidr":"10.40.0.8/32"}]}],
+	 "templates":[{"id":"t_aaaaaaaaaa","name":"Office","static":[{"cidr":"10.40.0.6/32"}]}]}`, &fakeLister{})
+	api.Entries = &fakeEntries{ips: []WhitelistEntry{
+		{EntryType: 1, IP: "10.40.0.9/32", Comment: "Mario &amp; Co"},
+		{EntryType: 1, IP: "192.168.1.*", Comment: "wild"},
+		{EntryType: 1, IP: "2001:db8::1", Comment: "bare"},
+		{EntryType: 1, IP: "10.0.0.0/7", Comment: "too wide"},
+		{EntryType: 1, IP: "10.99.0.1", Comment: "never"},
+		{EntryType: 1, IP: "10.40.0.8", Comment: "own static"},
+		{EntryType: 1, IP: "10.40.0.6/32", Comment: "template static"},
+		{EntryType: 1, IP: "10.40.0.7/32", Comment: "fqdn-sync:static"},
+		{EntryType: 1, IP: "10.40.0.12", Comment: "by hand"},
+		{EntryType: 1, IP: "10.40.0.12/32", Comment: "fqdn-sync:a.example.com"},
+		{EntryType: 1, IP: "10.40.0.13", Comment: "by hand too"},
+		{EntryType: 1, IP: "10.40.0.13/32", Comment: "fqdn-sync:static"},
+	}}
+
+	rec := getEntries(api, http.MethodGet, "?rule_id=r1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body)
+	}
+	var v RuleView
+	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
+		t.Fatalf("decode: %v (%s)", err, rec.Body)
+	}
+	type mark struct {
+		candidate bool
+		reason    string
+		adoptable bool
+	}
+	got := map[string]mark{}
+	for _, e := range v.Entries {
+		got[e.IP] = mark{e.StaticCandidate, e.NotCandidate, e.Adoptable}
+	}
+	want := map[string]mark{
+		"10.40.0.9/32": {candidate: true},
+		"192.168.1.*":  {reason: "not an address or CIDR"},
+		"2001:db8::1":  {reason: "a bare IPv6 address authorises nobody in Zoraxy: add it with a prefix (/128) to manage it"},
+		"10.0.0.0/7":   {reason: "wider than /8"},
+		"10.99.0.1":    {reason: "in the never-authorise list"},
+		"10.40.0.8":    {adoptable: true},
+		"10.40.0.6/32": {adoptable: true},
+		"10.40.0.7/32": {},
+		// The canonical key is another owner's: an adoption cannot take it.
+		"10.40.0.12":    {reason: "already authorised by a.example.com"},
+		"10.40.0.12/32": {},
+		// The plugin's static marker on a key no static of the rule wants.
+		"10.40.0.13":    {reason: "already the plugin's (static, pending removal)"},
+		"10.40.0.13/32": {},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("marks:\n got %+v\nwant %+v", got, want)
+	}
+	for _, key := range []string{`"static_candidate":true`, `"not_candidate":"wider than /8"`} {
+		if !strings.Contains(rec.Body.String(), key) {
+			t.Errorf("the JSON does not carry %s: %s", key, rec.Body)
+		}
 	}
 }

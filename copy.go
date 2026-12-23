@@ -225,6 +225,11 @@ func cleanNote(s string) (note string, shortened bool) {
 	return strings.TrimSpace(string(r)) + "…", true
 }
 
+// bareIPv6CopyReason is why a copy skips a bare IPv6 manual entry: said of
+// the rule it is copied from. The rule view says it its own way
+// (bareIPv6EntryReason).
+const bareIPv6CopyReason = "bare IPv6 authorises nobody on the source rule: add it by hand if intended"
+
 // manualAsStatics converts a rule's manual whitelist entries (those without
 // the plugin's marker) into statics, canonical, one per address. What cannot
 // become a static is returned in skipped with the reason, so one odd entry does
@@ -249,7 +254,7 @@ func manualAsStatics(entries []WhitelistEntry, unroutable *UnroutableSet) (stati
 		}
 		if !zoraxyCanMatch(entry) {
 			if a, err := netip.ParseAddr(entry); err == nil && !a.Is4() {
-				skip("bare IPv6 authorises nobody on the source rule: add it by hand if intended")
+				skip(bareIPv6CopyReason)
 				continue
 			}
 		}
@@ -370,10 +375,10 @@ func mergeReports(into *CopyReport, from CopyReport) {
 	into.ShortenedNotes = append(into.ShortenedNotes, from.ShortenedNotes...)
 }
 
-// dissolveInto copies the template's own sources (its own template references
+// unpackInto copies the template's own sources (its own template references
 // included: they move up) into parent by union, then drops the reference to
 // the template from parent. The template itself is left alone.
-func dissolveInto(next *Config, id string, parent Target, report *CopyReport) error {
+func unpackInto(next *Config, id string, parent Target, report *CopyReport) error {
 	refs, err := sourcesOf(next, parent, false)
 	if err != nil {
 		return err
@@ -386,15 +391,15 @@ func dissolveInto(next *Config, id string, parent Target, report *CopyReport) er
 		return err
 	}
 	// A reference to a template nobody has would move up into the parent and
-	// leave it dangling. Say so here, naming the template being dissolved,
+	// leave it dangling. Say so here, naming the template being unpacked,
 	// rather than let the graph check blame the parent.
 	for _, ref := range src.Templates {
 		if templateIndex(next, ref) < 0 {
-			return fmt.Errorf("template %q references unknown template %q: detach the unknown reference from %q first, then dissolve it",
+			return fmt.Errorf("template %q references unknown template %q: detach the unknown reference from %q first, then unpack it",
 				templateName(next, id), ref, templateName(next, id))
 		}
 	}
-	// Statics move as they are: a dissolve changes nothing in Zoraxy, so none
+	// Statics move as they are: an unpack changes nothing in Zoraxy, so none
 	// may be rewritten or dropped (an unparseable one keeps suspending removals).
 	if err := copySources(src, parent, report, true)(next); err != nil {
 		return err
@@ -402,20 +407,20 @@ func dissolveInto(next *Config, id string, parent Target, report *CopyReport) er
 	return OpDetachTemplate(parent, id)(next)
 }
 
-// OpDissolveHere replaces parent's reference to template id with the
+// OpUnpackHere replaces parent's reference to template id with the
 // template's own sources, by union; the template stays for its other users.
 // The report is reset when the Op runs. Nothing changes in Zoraxy: the
 // parent's effective sources are the same before and after.
-func OpDissolveHere(id string, parent Target, report *CopyReport) Op {
+func OpUnpackHere(id string, parent Target, report *CopyReport) Op {
 	return graphChecked(func(next *Config) error {
 		*report = CopyReport{}
-		return dissolveInto(next, id, parent, report)
+		return unpackInto(next, id, parent, report)
 	})
 }
 
-// OpDissolveEverywhere dissolves id into every parent, then deletes it. report
+// OpUnpackEverywhere unpacks id into every parent, then deletes it. report
 // accumulates every parent's outcome.
-func OpDissolveEverywhere(id string, report *CopyReport) Op {
+func OpUnpackEverywhere(id string, report *CopyReport) Op {
 	return graphChecked(func(next *Config) error {
 		*report = CopyReport{}
 		if templateIndex(next, id) < 0 {
@@ -423,7 +428,7 @@ func OpDissolveEverywhere(id string, report *CopyReport) Op {
 		}
 		for _, parent := range templateParents(next, id) {
 			var one CopyReport
-			if err := dissolveInto(next, id, parent, &one); err != nil {
+			if err := unpackInto(next, id, parent, &one); err != nil {
 				return err
 			}
 			mergeReports(report, one)

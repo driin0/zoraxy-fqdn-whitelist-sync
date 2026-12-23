@@ -262,20 +262,20 @@ function sourcesTableModel(cfg, res, templates, available, now) {
 
 // --- the row menu -----------------------------------------------------------------
 
-// What a row's ⋯ offers: Remove for a source; Open, Detach and Dissolve here
+// What a row's ⋯ offers: Remove for a source; Open, Detach and Unpack here
 // for a template (on a rule and on a parent template's page alike), Detach
 // only for one that no longer exists. "templatePage" is the template page's
 // own ⋯, next to its name: Rename, Export (the template and every template it
-// reaches, io.js), Dissolve everywhere and Delete.
+// reaches, io.js), Unpack everywhere and Delete.
 function rowActions(kind, missing) {
     if (kind === "templatePage") {
         return [{ value: "rename", label: "Rename" }, { value: "export", label: "Export" },
-            { value: "dissolve_all", label: "Dissolve everywhere" },
+            { value: "unpack_all", label: "Unpack everywhere and delete" },
             { value: "delete", label: "Delete" }];
     }
     if (kind === "template") {
         return missing ? [{ value: "detach", label: "Detach" }]
-            : [{ value: "open", label: "Open" }, { value: "detach", label: "Detach" }, { value: "dissolve", label: "Dissolve here" }];
+            : [{ value: "open", label: "Open" }, { value: "detach", label: "Detach" }, { value: "unpack", label: "Unpack here" }];
     }
     return [{ value: "remove", label: "Remove" }];
 }
@@ -299,10 +299,10 @@ function rowConfirmItemsHTML(action, name) {
 // does it, {close: true} closes the menu. Open, Rename and Delete need no
 // confirmation in the menu: Delete is previewed, and so is every change on a
 // template's page (previewed), where the preview is Remove's and Detach's
-// confirmation and a second one in the menu would ask twice. The dissolves
+// confirmation and a second one in the menu would ask twice. The unpacks
 // and the rule's ⋯ (copy.js) open their own dialog, which is the question.
 // The two exports only download a file: nothing to ask.
-const ROW_RUN_AT_ONCE = ["open", "rename", "delete", "dissolve", "dissolve_all", "copy_sources", "copy_manual", "template_from_rule",
+const ROW_RUN_AT_ONCE = ["open", "rename", "delete", "unpack", "unpack_all", "copy_sources", "copy_manual", "template_from_rule",
     "export", "export_rule"];
 
 function rowMenuPick(value, pending, previewed) {

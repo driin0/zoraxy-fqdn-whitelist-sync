@@ -222,6 +222,21 @@ func TestAnalyseSortsEntries(t *testing.T) {
 	}
 }
 
+// Two spellings of one address tie on the prefix; Zoraxy lists them in map
+// order. The view orders them by their stored text, so the rows (each with
+// its own Adopt) do not swap between polls.
+func TestAnalyseOrdersTwoSpellingsStably(t *testing.T) {
+	for _, ips := range [][]WhitelistEntry{
+		{ipEntry("10.40.0.7/32", "back"), ipEntry("10.40.0.7", "front")},
+		{ipEntry("10.40.0.7", "front"), ipEntry("10.40.0.7/32", "back")},
+	} {
+		v := AnalyseRule("r", ips, nil, nil, RuleConfig{})
+		if len(v.Entries) != 2 || v.Entries[0].IP != "10.40.0.7" || v.Entries[1].IP != "10.40.0.7/32" {
+			t.Errorf("order = %+v, want 10.40.0.7 then 10.40.0.7/32", v.Entries)
+		}
+	}
+}
+
 // A rule's entries are listed whatever the state; the state says why the
 // findings that need a desired set are or are not there.
 func TestAnalyseReportsItsState(t *testing.T) {

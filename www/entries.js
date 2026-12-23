@@ -134,27 +134,99 @@ function commentNote(e) {
 // one would be revoked when it does). Not wanted_by: that is the first
 // provenance, and an FQDN on the same address hides the static. Release: a
 // managed static, handed back as a manual entry. Both need the canonical
-// form the job matches.
+// form the job matches. adoptNew: a manual entry the server marks
+// static_candidate, adopted as a new static of the rule in the same confirmed
+// step (api/adopt-manual); it is named by its stored form, as the server
+// lists it. The two say Adopt alike; only adoptNew can be picked for Adopt
+// selected. They exclude each other: an entry already a static of the rule
+// takes today's Adopt, whatever static_candidate says.
 function entryActions(e) {
     const canonical = !!(e && e.canonical);
+    const adopt = canonical && !e.managed && e.adoptable === true;
     return {
-        adopt: canonical && !e.managed && e.adoptable === true,
+        adopt,
+        adoptNew: !!e && !e.managed && !adopt && e.static_candidate === true,
         release: canonical && !!e.managed && e.owner_kind === "static",
     };
 }
 
-function entryActionButtons(e) {
+// busy: an adopt-as-static preview is in flight; its buttons are drawn
+// disabled, so a redraw by the poll cannot make them clickable again.
+function entryActionButtons(e, busy) {
     const a = entryActions(e);
     const cidr = escapeHTML(e.canonical);
     if (a.adopt) {
         return '<div class="entryActions"><button class="ui basic mini button adoptBtn" data-cidr="' + cidr +
-            '" data-focus="adopt:' + cidr + '" title="Mark it as the plugin\'s: removing the static then revokes it"><i class="hand paper outline icon"></i> Adopt</button></div>';
+            '" data-ip="' + escapeHTML(e.ip) + '" data-focus="adopt:' + cidr + '" title="Mark it as the plugin\'s: removing the static then revokes it"><i class="hand paper outline icon"></i> Adopt</button></div>';
     }
     if (a.release) {
         return '<div class="entryActions"><button class="ui basic mini button releaseBtn" data-cidr="' + cidr +
             '" data-focus="release:' + cidr + '" title="Hand it back as a manual entry: it stays authorised and is no longer synced"><i class="share square outline icon"></i> Release</button></div>';
     }
+    if (a.adoptNew) {
+        const ip = escapeHTML(e.ip);
+        return '<div class="entryActions"><button class="ui basic mini button adoptNewBtn" data-ip="' + ip +
+            '" data-focus="adoptnew:' + ip + '"' + (busy ? " disabled" : "") + ' title="Make it a static of this rule and the plugin\'s: removing the static then revokes it"><i class="hand paper outline icon"></i> Adopt</button></div>';
+    }
     return "";
+}
+
+// --- the selection for Adopt selected -------------------------------------------
+
+// The stored entries picked for Adopt selected that a view still offers to
+// adopt as statics, in the view's order: an entry gone from the listing, or
+// no longer a candidate (adopted, released, changed), drops out. selected is
+// a Set or an array of stored entries.
+function adoptSelection(view, selected) {
+    const picked = new Set(selected || []);
+    return ((view && view.entries) || [])
+        .filter(e => picked.has(e.ip) && entryActions(e).adoptNew)
+        .map(e => e.ip);
+}
+
+// The other manual spellings of the addresses chosen for an adoption that the
+// adopt job removes once the adopted entry is listed as the plugin's, in the
+// view's order: for each canonical form chosen, every adoptable spelling but
+// the one kept — the canonical key itself when it is listed, otherwise the
+// first chosen (the job is told which: keep in api/adopt, the chosen entries
+// in api/adopt-manual). Adoptable is either Adopt: a candidate for
+// adopt-as-static, or a manual entry of an address already a static (plain
+// Adopt); one address is never both. A spelling Zoraxy cannot match is
+// neither, and the job keeps it too. Each is {ip, comment}.
+function adoptDuplicateSpellings(view, ips) {
+    const entries = (view && view.entries) || [];
+    const chosen = new Set(ips || []);
+    const adoptable = e => { const a = entryActions(e); return a.adopt || a.adoptNew; };
+    const kept = new Map(); // canonical -> the stored entry the job keeps
+    entries.forEach(e => {
+        if (!chosen.has(e.ip) || !adoptable(e) || !e.canonical) return;
+        if (!kept.has(e.canonical)) kept.set(e.canonical, e.ip);
+    });
+    entries.forEach(e => {
+        if (kept.has(e.canonical) && e.ip === e.canonical && adoptable(e)) kept.set(e.canonical, e.ip);
+    });
+    return entries
+        .filter(e => kept.has(e.canonical) && kept.get(e.canonical) !== e.ip && adoptable(e))
+        .map(e => ({ ip: e.ip, comment: e.comment || "" }));
+}
+
+// The box that picks a candidate, inside its label with the address, so a
+// click on the text toggles it with no Semantic JS.
+function adoptPickBox(e, picked) {
+    const ip = escapeHTML(e.ip);
+    return '<label class="adoptPickLabel"><input type="checkbox" class="adoptPick" data-ip="' + ip +
+        '" data-focus="pick:' + ip + '" aria-label="Pick ' + ip + ' for Adopt selected"' +
+        (picked ? " checked" : "") + "> " + ip + "</label>";
+}
+
+// Above the table while at least one candidate is picked; disabled while an
+// adopt-as-static preview is in flight (busy).
+function renderAdoptSelectedBar(count, busy) {
+    if (!count) return "";
+    return '<div class="adoptSelectedBar"><button type="button" class="ui basic small button adoptSelectedBtn" data-focus="adoptselected" ' +
+        (busy ? "disabled " : "") +
+        'title="Make the picked entries statics of this rule and the plugin\'s"><i class="hand paper outline icon"></i> Adopt selected (' +
+        escapeHTML(count) + ")</button></div>";
 }
 
 // --- to review and the filter ---------------------------------------------------
@@ -232,22 +304,36 @@ function comesFrom(e) {
     return html + wantedBy(e);
 }
 
-function entryRow(e, view) {
+// picked is the set of stored entries ticked for Adopt selected; busy says an
+// adopt-as-static preview is in flight. A manual entry that cannot become a
+// static says why (not_candidate) in place of the generic line. On a row to
+// review it is drawn in the row's own ink: the secondary grey measures 3.82:1
+// on the dark theme's amber tint, under 4.5.
+function entryRow(e, view, picked, busy) {
     let findings = (e.findings || []).map(f => "<div>" + findingText(f, view) + "</div>").join("");
-    if (!e.managed && findings === "") {
+    if (!e.managed && e.not_candidate) {
+        findings += (entryToReview(e) ? "<div>" : '<div class="muted">') +
+            escapeHTML("Cannot be managed by the plugin: " + e.not_candidate) + "</div>";
+    } else if (!e.managed && findings === "") {
         findings = '<div class="muted">Not managed by the plugin, left untouched.</div>';
     }
-    const notes = '<div class="entryNotes"><div>' + findings + "</div>" + entryActionButtons(e) + "</div>";
-    return "<tr" + (entryToReview(e) ? ' class="toReview"' : "") + '><td class="mono">' + escapeHTML(e.ip) +
+    const notes = '<div class="entryNotes"><div>' + findings + "</div>" + entryActionButtons(e, busy) + "</div>";
+    const entry = entryActions(e).adoptNew ? adoptPickBox(e, picked.has(e.ip)) : escapeHTML(e.ip);
+    return "<tr" + (entryToReview(e) ? ' class="toReview"' : "") + '><td class="mono">' + entry +
         "</td><td>" + comesFrom(e) + "</td><td>" + notes + "</td></tr>";
 }
 
-// The tab's content. opts.filter is the filter chosen (default all); the
-// state notes and the incomplete header stay above the filter and the table,
-// since they qualify every row of it.
+// The tab's content. opts.filter is the filter chosen (default all);
+// opts.selected the stored entries picked for Adopt selected (a Set or an
+// array), of which only those the view still offers count; opts.busy that an
+// adopt-as-static preview is in flight (its buttons drawn disabled). The state notes
+// and the incomplete header stay above the filter and the table, since they
+// qualify every row of it.
 function renderEntries(view, opts) {
     if (!view) return renderEntriesLoading();
     const filter = filterOf(opts && opts.filter).key;
+    const picked = new Set(adoptSelection(view, opts && opts.selected));
+    const busy = !!(opts && opts.busy);
     const entries = view.entries || [];
     const countries = view.countries || [];
     // A server without "state" predates it: analysed was then the only signal.
@@ -264,14 +350,15 @@ function renderEntries(view, opts) {
         html += '<div class="muted">No IP entries on this rule.</div>';
     } else {
         html += '<div class="entriesBar"><span class="muted">Every entry Zoraxy holds on this rule.</span>' +
-            renderEntriesFilter(entriesFilterCounts(view), filter) + "</div>";
+            renderEntriesFilter(entriesFilterCounts(view), filter) + "</div>" +
+            renderAdoptSelectedBar(picked.size, busy);
         const shown = filterEntries(view, filter);
         html += shown.length === 0
             ? '<div class="muted">No entries match this filter.</div>'
             // In its own box: a narrow frame scrolls the table, not the page.
             : '<div class="tableScroll"><table class="ui unstackable basic celled compact table entriesTable"><thead><tr>' +
                 "<th>Entry</th><th>Comes from</th><th>Notes</th></tr></thead><tbody>" +
-                shown.map(e => entryRow(e, view)).join("") + "</tbody></table></div>";
+                shown.map(e => entryRow(e, view, picked, busy)).join("") + "</tbody></table></div>";
     }
     if (countries.length > 0) {
         html += '<div class="muted">Countries: ' +
@@ -319,7 +406,7 @@ function renderEntriesError(message) {
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-        renderEntries, renderEntriesError, renderEntriesLoading, entryActions,
+        renderEntries, renderEntriesError, renderEntriesLoading, entryActions, adoptSelection, adoptDuplicateSpellings,
         entryToReview, entriesToReviewCount, entriesFilterCounts, filterEntries, entriesRuleFor, entriesFetchOnRender, entriesAnswerApplies,
     };
 }
