@@ -143,8 +143,9 @@ and when the next one is due, with a button to run one now. The page shown is
 kept in the address, so a reload stays where it was.
 
 - **A rule's page** has a header with its counts (the sources, each counted
-  once, the templates' own included; the addresses authorised; and anything
-  offline, failed or to review) and, under them, the
+  once, the templates' own included; every address on the rule's whitelist, and
+  how many of them are manual; who else gets in, as flags and a network icon;
+  and anything offline, failed or to review) and, under them, the
   text of any sync error no source accounts for — Zoraxy refusing an add or a
   remove, a template cycle — so a red dot can always be read. One **Add a source**
   box — a hostname is added as an FQDN, an IP or CIDR as a static address —
@@ -644,13 +645,14 @@ list of every IP entry on the Zoraxy access rule, the plugin's and the
 administrator's, with who owns each and what the plugin makes of it. Filters
 show all of them, only those **to review** (tinted amber: the notes below that
 ask for a look), only the plugin's (**Managed**) or only the administrator's
-(**Manual**); the tab's badge counts the entries to review. The rule's
+(**Manual**); the tab counts every entry, as the rule list does, and in amber
+those to review. The rule's
 countries are listed above the entries, under **Also allowed**, each with its
 flag, code, name and comment, and so is the local network when Zoraxy's "Enable
 LAN and Loopback" is on: whoever connects from there gets in without an entry,
 so removing an entry does not keep them out. The rule list shows the same after
 each name: the flags (two and `+N` from four countries on) and a network icon. The plugin
-does not manage them; they are read when the panel opens or is refreshed. The entries
+does not manage them; the panel reads them again after every cycle. The entries
 are always listed; the notes that compare them with what the plugin wants come
 from the last cycle, and when there is none to compare with a line above the
 table says why: no cycle has run yet since the plugin started, the plugin has

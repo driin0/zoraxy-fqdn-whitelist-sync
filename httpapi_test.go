@@ -87,10 +87,11 @@ func TestHandleRulesNormalizesKeys(t *testing.T) {
 // The countries come sorted, and as an array when there are none.
 func TestHandleRulesSaysWhoElseGetsIn(t *testing.T) {
 	api, _ := newAPIServer(t, `{"interval_seconds":300,"rules":[]}`, &fakeLister{rules: []AccessRuleInfo{
-		{ID: "a", Name: "A", Countries: map[string]string{"it": "home", "fr": "", "cz": ""}, AllowLocal: true}, {ID: "b", Name: "B"}}})
+		{ID: "a", Name: "A", Countries: map[string]string{"it": "home", "fr": "", "cz": ""}, AllowLocal: true,
+			IPs: map[string]string{"192.0.2.1/32": "fqdn-sync:a.example.com", "192.0.2.2/32": "fqdn-sync:static", "192.0.2.3": "printer"}}, {ID: "b", Name: "B"}}})
 	rec := httptest.NewRecorder()
 	api.handleRules(rec, httptest.NewRequest(http.MethodGet, "/ui/api/rules", nil))
-	for _, want := range []string{`"countries":["cz","fr","it"]`, `"countries":[]`, `"allow_local":true`, `"allow_local":false`} {
+	for _, want := range []string{`"countries":["cz","fr","it"]`, `"countries":[]`, `"allow_local":true`, `"allow_local":false`, `"entries":3`, `"manual":1`, `"entries":0`} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("lacks %s: %s", want, rec.Body)
 		}

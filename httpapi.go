@@ -110,12 +110,21 @@ func (a *APIServer) handleRules(w http.ResponseWriter, r *http.Request) {
 			countries = append(countries, cc)
 		}
 		sort.Strings(countries)
+		manual := 0
+		for _, comment := range ru.IPs {
+			if _, _, marked := parseMarker(comment); !marked {
+				manual++
+			}
+		}
 		out = append(out, map[string]any{
 			"id":                ru.ID,
 			"name":              ru.Name,
 			"whitelist_enabled": ru.WhitelistEnabled,
 			"countries":         countries,
 			"allow_local":       ru.AllowLocal,
+			// Every IP entry Zoraxy holds, and how many are not the plugin's.
+			"entries": len(ru.IPs),
+			"manual":  manual,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

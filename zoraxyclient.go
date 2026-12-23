@@ -22,6 +22,8 @@ type AccessRuleInfo struct {
 	Name             string `json:"Name"`
 	WhitelistEnabled bool   `json:"WhitelistEnabled"`
 
+	IPs map[string]string `json:"WhiteListIP"` // address as stored -> comment
+
 	// What else gets in besides the IP entries. Read to be shown: the plugin
 	// changes neither.
 	Countries  map[string]string `json:"WhiteListCountryCode"` // code -> comment

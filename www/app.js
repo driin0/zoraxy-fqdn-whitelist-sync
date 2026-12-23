@@ -8,7 +8,8 @@
 // worse. Guarded by TestPanelDoesNotChainOnCjax.
 
 let rulesLoaded = false; // /api/rules has answered once: rulesCache is Zoraxy's list
-let rulesCache = [];   // Zoraxy access rules: [{id,name,whitelist_enabled}]
+let rulesCache = [];   // Zoraxy access rules, as /api/rules gives them
+let rulesRun = null;   // the cycle (last_run) the rule list was read after; null until the first state
 let stateCache = null; // {interval_seconds,last_run,rules,results}
 let currentRule = "default";
 // The template whose page is shown, or null on a rule or the settings page
@@ -669,10 +670,12 @@ function renderRulePage() {
     const tab = gone ? "sources" : currentRoute && currentRoute.kind === "rule" ? currentRoute.tab : null;
     const toReview = entriesShownFor === currentRule ? entriesToReviewCount(entriesViewCache) : null;
     const summary = ruleHeaderSummary(cfgRule(currentRule), resultFor(currentRule), toReview, stateTemplates());
+    // Its counts are Zoraxy's list: nothing to count while that cannot be read.
+    const listed = (resultFor(currentRule) || {}).ListFailed ? null : info;
     drawKeepingFocus($("#pageHeading"), stateCache
-        ? renderRuleHeading(name, currentRule, summary, ruleSyncMessages(resultFor(currentRule)))
+        ? renderRuleHeading(name, currentRule, summary, ruleSyncMessages(resultFor(currentRule)), listed)
         : renderPageHeading("Access rule", name, ""));
-    drawKeepingFocus($("#ruleTabs"), renderRuleTabs(currentRule, tab, stateCache ? summary.sources : null, toReview, { gone: gone }));
+    drawKeepingFocus($("#ruleTabs"), renderRuleTabs(currentRule, tab, stateCache ? summary.sources : null, toReview, { gone: gone, entries: listed && listed.entries }));
     const onWhitelist = tab === "whitelist";
     $("#tabSources").toggle(!onWhitelist);
     $("#tabWhitelist").toggle(onWhitelist);
@@ -740,8 +743,15 @@ function loadEntries() {
         entriesViewCache = view;
         entriesRefreshError = null;
         selPrune(selOf("entries", rule), entriesSelKeys(view));
+        // Newer than the rule list: its counts follow, in the sidebar too.
+        const info = ruleInfo(rule);
+        if (info) {
+            info.entries = (view.entries || []).length;
+            info.manual = (view.entries || []).filter(e => !e.managed).length;
+        }
         drawEntries();
         renderRulePage();
+        renderNav();
     }, function (err) {
         if (!err || !applies()) return;
         entriesDrawnSeq = seq;
@@ -775,6 +785,7 @@ function loadRules() {
     return apiGet("./api/rules", function (rules) {
         rulesCache = Array.isArray(rules) ? rules : [];
         rulesLoaded = true;
+        if (stateCache) rulesRun = stateCache.last_run || "";
         syncRoute();
         renderCurrent();
     }, setRulesUnavailable);
@@ -784,6 +795,10 @@ function loadState() {
     return apiGet("./api/state", function (state) {
         stateCache = state;
         syncSettingsFromState(state);
+        // The rule list is read again after every cycle: its counts, countries
+        // and local network switch can change in Zoraxy at any time.
+        if (rulesRun !== null && (rulesRun !== state.last_run || rulesUnavailable)) loadRules();
+        else rulesRun = state.last_run || "";
         // The route is checked against the state on every answer: a template
         // deleted elsewhere, or a missing route on the first answer, moves the
         // page to the fallback, and that page is drawn whole.

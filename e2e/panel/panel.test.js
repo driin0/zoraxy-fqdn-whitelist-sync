@@ -1000,4 +1000,40 @@ describe("the panel's wiring, in a browser", opts, () => {
             if (process.env.SHOTS) await p.page.screenshot({ path: `${process.env.SHOTS}/allowed-${width}-${dark}.png` });
         }));
     }
+
+    it("one count of entries in the rule list, the heading and the tab, read again after a cycle", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        const rule = p.stub.rules.find(r => r.id === OFFICE), view = p.stub.entries[OFFICE];
+        const seen = async () => [await p.$(`#navRules [data-focus="nav:#rule/${OFFICE}"] .navMeta`).textContent(),
+            (await p.$("#pageHeading .pageSummary").textContent()).match(/\d+ address\w*(, \d+ manual)?/)[0],
+            await p.$('[data-focus="tab:whitelist"] .label').first().textContent()];
+        const shows = (n, text) => eventually(`not ${n} everywhere`, async () => JSON.stringify(await seen()) === JSON.stringify([String(n), text, String(n)]));
+        assert.ok(view.entries.length === 8 && rule.entries === 8 && rule.manual === 2, "the fixture");
+        await shows(8, "8 addresses, 2 manual");
+        assert.strictEqual(await p.$("#pageHeading .navAllowed .flag").count(), 3);
+        const off = await p.$("#pageHeading .navAllowed").evaluate(el => {
+            const mid = x => { const b = x.getBoundingClientRect(); return b.top + b.height / 2; };
+            return Math.abs(mid(el.querySelector(".flag")) - mid(el.querySelector(".navLocal")));
+        });
+        assert.ok(off <= 1, `the network icon is ${off}px off the flags`);
+        // One cycle, then no other until the test says so.
+        let run = new Date().toISOString();
+        p.stub.answer("/api/state", () => ({ ...p.stub.state, last_run: run }));
+        await p.poll();
+        await p.f.waitForFunction(r => rulesRun === r, run);
+        // A manual entry removed in Zoraxy: the open rule follows its own view.
+        view.entries.splice(view.entries.findIndex(e => !e.managed), 1);
+        await p.poll();
+        await shows(7, "7 addresses, 1 manual");
+        // The other rules, and the marks, follow the next cycle.
+        const other = p.stub.rules.find(r => r.id === BRANCH);
+        Object.assign(other, { entries: 5, whitelist_enabled: true, countries: ["fr"] });
+        await p.poll();
+        assert.notStrictEqual(await p.$(`#navRules [data-focus="nav:#rule/${BRANCH}"] .navMeta`).textContent(), "5");
+        rule.entries = 7;
+        rule.manual = 1;
+        run = new Date(Date.now() + 1000).toISOString();
+        await p.poll();
+        const row = p.$(`#navRules [data-focus="nav:#rule/${BRANCH}"]`);
+        await eventually("the rule list was not read again", async () => await row.locator(".navMeta").textContent() === "5" && await row.locator(".fr.flag").count() === 1);
+    }));
 });

@@ -11,7 +11,7 @@
   ],
   "grace_seconds": 3600,
   "interval_seconds": 30,
-  "last_run": "2026-12-23T19:08:12+01:00",
+  "last_run": "2026-12-23T19:43:47+01:00",
   "provider_interval_seconds": 43200,
   "results": [
    {
@@ -90,7 +90,7 @@
     "IncompleteReason": ""
    }
   ],
-  "revision": "028606310647b9d2-10",
+  "revision": "b5fb07e1a01002cd-10",
   "rules": [
    {
     "rule_id": "r-office",
@@ -176,14 +176,18 @@
   {
    "allow_local": false,
    "countries": [],
+   "entries": 0,
    "id": "default",
+   "manual": 0,
    "name": "Default",
    "whitelist_enabled": false
   },
   {
    "allow_local": false,
    "countries": [],
+   "entries": 1,
    "id": "r-branch",
+   "manual": 0,
    "name": "Branch",
    "whitelist_enabled": false
   },
@@ -194,7 +198,9 @@
     "fr",
     "it"
    ],
+   "entries": 8,
    "id": "r-office",
+   "manual": 2,
    "name": "Head office",
    "whitelist_enabled": true
   }
@@ -403,7 +409,7 @@
  },
  "previews": {
   "sources_remove": {
-   "revision": "028606310647b9d2-10",
+   "revision": "b5fb07e1a01002cd-10",
    "rules": [
     {
      "rule_id": "r-office",
@@ -423,7 +429,7 @@
    "no_whitelist_change": false
   },
   "adopt_manual": {
-   "revision": "028606310647b9d2-10",
+   "revision": "b5fb07e1a01002cd-10",
    "rules": [
     {
      "rule_id": "r-office",
@@ -470,14 +476,14 @@
    "entries": "e7491c3fbf73442247d0733a1a107507b4a8d3670015451d15d03e9660c90a41"
   },
   "attach": {
-   "revision": "028606310647b9d2-10",
+   "revision": "b5fb07e1a01002cd-10",
    "rules": [],
    "no_whitelist_change": true,
    "duplicates": [],
    "note_differs": []
   },
   "detach": {
-   "revision": "028606310647b9d2-10",
+   "revision": "b5fb07e1a01002cd-10",
    "rules": [
     {
      "rule_id": "r-office",
@@ -498,12 +504,12 @@
    "no_whitelist_change": false
   },
   "source_add": {
-   "revision": "028606310647b9d2-10",
+   "revision": "b5fb07e1a01002cd-10",
    "rules": [],
    "no_whitelist_change": true
   },
   "copy_sources": {
-   "revision": "028606310647b9d2-10",
+   "revision": "b5fb07e1a01002cd-10",
    "rules": [
     {
      "rule_id": "r-branch",
@@ -563,7 +569,7 @@
    }
   },
   "template_from_rule": {
-   "revision": "028606310647b9d2-10",
+   "revision": "b5fb07e1a01002cd-10",
    "rules": [],
    "no_whitelist_change": true,
    "copy": {
@@ -603,7 +609,7 @@
    }
   },
   "unpack": {
-   "revision": "028606310647b9d2-10",
+   "revision": "b5fb07e1a01002cd-10",
    "rules": [],
    "no_whitelist_change": true,
    "copy": {
@@ -634,7 +640,7 @@
    }
   },
   "sources_to_template": {
-   "revision": "028606310647b9d2-10",
+   "revision": "b5fb07e1a01002cd-10",
    "rules": [],
    "no_whitelist_change": true,
    "copy": {
@@ -662,7 +668,7 @@
   }
  },
  "importPreview": {
-  "revision": "028606310647b9d2-10",
+  "revision": "b5fb07e1a01002cd-10",
   "rules": [],
   "no_whitelist_change": true,
   "import": {
@@ -695,14 +701,14 @@
    "skipped": [],
    "shortened_notes": []
   },
-  "file_hash": "21690779f920c03ecb1c485f5987bbcd0fe6156c1a3265dd998ebd22955f1e33",
-  "params_hash": "9ed71e15617dde327ab28a97231012a76be08997d39de0b85bb4d56313a4efb6"
+  "file_hash": "0ed776bc7611eb3e738c5d95db0d72ed4f1d0adf2ce7b08fd879c2404e8d656a",
+  "params_hash": "32e22ad5fa07bc0d53eae98f3736e8dc5aa5add5fe293c501d142b31dbfb4bc3"
  },
  "file": {
   "format": "fqdn-whitelist-sync-export",
   "version": 1,
   "schema": 4,
-  "exported_at": "2026-12-23T19:08:12+01:00",
+  "exported_at": "2026-12-23T19:43:47+01:00",
   "scope": "all",
   "settings": {
    "interval_seconds": 30,

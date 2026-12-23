@@ -332,9 +332,7 @@ function sidebarModel(state, rules, now) {
     (Array.isArray(rules) ? rules : []).forEach(r => {
         if (seen.has(r.id)) return;
         seen.add(r.id);
-        // Whose whitelist is off lets everyone in: nothing to add.
-        const on = !!r.whitelist_enabled;
-        all.push({ id: r.id, name: r.name || r.id, countries: on ? r.countries || [] : [], allowLocal: on && !!r.allow_local });
+        all.push({ id: r.id, name: r.name || r.id, info: r });
     });
     cfgRules.forEach(c => {
         if (seen.has(c.rule_id)) return;
@@ -347,9 +345,10 @@ function sidebarModel(state, rules, now) {
         const cfg = cfgRules.find(c => c.rule_id === r.id);
         const res = results.find(x => x.RuleID === r.id);
         const item = {
-            id: r.id, name: r.name, countries: r.countries || [], allowLocal: !!r.allowLocal,
+            id: r.id, name: r.name, info: r.info || null,
             dot: ruleDotFromResult(res, cfg),
-            count: res && !res.ListFailed ? Object.keys(res.Desired || {}).length : "",
+            // Every entry Zoraxy holds, as the rule's page and its tab count them.
+            count: r.info && r.info.entries != null && !(res && res.ListFailed) ? r.info.entries : "",
         };
         (hasSources(cfg) ? model.rules : model.idle).push(item);
     });
@@ -406,17 +405,19 @@ function navItem(cls, href, active, lead, name, meta, marks) {
         '<span class="navMeta muted">' + escNav(meta) + "</span></a>";
 }
 
-// Who else gets in on a rule, after its name: its flags, or two and "+N" for
+// Who else gets in on a rule (as /api/rules gives it): its flags, or max and "+N" for
 // the others ("+1" would take the room of the flag it hides), and the local network's icon. The tooltip names them all. A code
 // that is not two letters reaches no class, and counts among the others.
 const NAV_FLAGS = 2;
 const LOCAL_MARK = '<i class="sitemap icon navLocal"></i>';
 
-function allowedMarks(rule) {
-    const codes = (rule && rule.countries) || [];
-    const local = !!(rule && rule.allowLocal);
+function allowedMarks(rule, max) {
+    // A rule whose whitelist is off lets everyone in: nothing to add.
+    const on = !!rule && !!rule.whitelist_enabled, most = max || NAV_FLAGS;
+    const codes = (on && rule.countries) || [];
+    const local = on && !!rule.allow_local;
     if (codes.length === 0 && !local) return "";
-    const flags = codes.filter(c => /^[a-z]{2}$/.test(c)).slice(0, codes.length > NAV_FLAGS + 1 ? NAV_FLAGS : codes.length);
+    const flags = codes.filter(c => /^[a-z]{2}$/.test(c)).slice(0, codes.length > most + 1 ? most : codes.length);
     const names = codes.map(c => navCountryName(String(c).toUpperCase()) || String(c).toUpperCase())
         .concat(local ? ["local network and loopback"] : []);
     const text = escNav("Also allowed: " + names.join(", "));
@@ -433,7 +434,7 @@ function renderRuleItems(model, route, idleOpen) {
     const rules = (model && model.rules) || [];
     const idle = (model && model.idle) || [];
     const rule = r => navItem("navRule", routeHref({ kind: "rule", id: r.id }), r.id === active,
-        dotHTML(r.dot), r.name, r.count, allowedMarks(r));
+        dotHTML(r.dot), r.name, r.count, allowedMarks(r.info));
     let html = '<div class="header item navRulesHeader"><span class="navName">Rules</span>' + LEGEND_BUTTON + "</div>";
     if (rules.length === 0) html += '<div class="item"><span class="muted">No rule has sources yet.</span></div>';
     html += rules.map(rule).join("");
@@ -444,7 +445,7 @@ function renderRuleItems(model, route, idleOpen) {
             '<span class="navName">Rules without sources (' + idle.length + ")</span></a>";
         if (open) {
             html += idle.map(r => navItem("navRule navIdle", routeHref({ kind: "rule", id: r.id }), r.id === active,
-                "", r.name, "", allowedMarks(r))).join("");
+                "", r.name, r.count || "", allowedMarks(r.info))).join("");
         }
     }
     return html;
@@ -483,7 +484,7 @@ function renderDotLegend() {
         item(dotHTML("offline"), "hollow grey — offline", "every source is offline (devices switched off; an expected state)") +
         item(dotHTML("pending"), "filled grey — pending", "no cycle has checked the rule's sources yet, or the rule has no sources") +
         "</ul>" +
-        "<div>" + escNav("After the name, who else Zoraxy lets in on the rule, whatever its entries:") + "</div>" +
+        "<div>" + escNav("The number is every entry Zoraxy holds on the rule, the manual ones included. Before it, who else Zoraxy lets in on the rule, whatever its entries:") + "</div>" +
         '<ul class="dotLegendList">' +
         item('<i class="globe icon"></i>', "flags", "the rule's countries; +N counts those not shown") +
         item(LOCAL_MARK, "network", "the local network and loopback") +
@@ -508,7 +509,7 @@ function renderTemplateItems(model, route) {
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-        SEVERITY, severityRank, stateLevel, worstState, aggregateState, STATE_LEVEL, errorDetails, unownedErrors, ruleDotFromResult, dotHTML,
+        SEVERITY, severityRank, stateLevel, worstState, aggregateState, STATE_LEVEL, errorDetails, unownedErrors, ruleDotFromResult, dotHTML, allowedMarks,
         parseRoute, routeHref, resolveRoute, switcherTarget, emptyPageText,
         sidebarModel, syncTiming, footerText, renderRuleItems, renderTemplateItems, renderDotLegend,
         ruleRouteWithTab, rememberedRuleTab, pruneRuleTabs,

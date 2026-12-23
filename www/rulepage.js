@@ -19,6 +19,8 @@ const rpDot = l => (rpDeps ? rpDeps.dotHTML : dotHTML)(l);
 const rpHref = r => (rpDeps ? rpDeps.routeHref : routeHref)(r);
 const rpEffective = (c, t) => (rpDeps ? rpDeps.effectiveSources : effectiveSources)(c, t);
 const rpSourceStatus = (s, r) => (rpDeps ? rpDeps.sourceStatus : sourceStatus)(s, r, [], undefined);
+// The header has room for more flags than the sidebar.
+const rpAllowedMarks = info => (rpDeps ? rpDeps.allowedMarks : allowedMarks)(info, 8);
 const rpUnowned = r => (rpDeps ? rpDeps.unownedErrors : unownedErrors)(r);
 
 // --- the add field ------------------------------------------------------------
@@ -94,9 +96,6 @@ const rpPlural = (n, one, many) => (rpDeps ? rpDeps.plural : plural)(n, one, man
 //   sources    the rule's effective sources: its own FQDNs, providers and
 //              statics and those its templates reach, each once (templates
 //              is /api/state's list; without it only the rule's own count)
-//   addresses  the size of the last Desired, or null when there is no result
-//              or the whitelist could not be read (Desired is then empty, not
-//              "nothing wanted")
 //   items      one per non-ok state present, worst first by nav.js's order
 //   toReview   the entries view's count once it has loaded; null omits it
 //
@@ -106,14 +105,12 @@ const rpPlural = (n, one, many) => (rpDeps ? rpDeps.plural : plural)(n, one, man
 // the sidebar dot says; ruleSyncMessages lists their text.
 function ruleHeaderSummary(cfg, result, toReview, templates) {
     const srcs = rpEffective(cfg, templates);
-    const summary = { sources: srcs.length, addresses: null, items: [], toReview: toReview == null ? null : toReview };
+    const summary = { sources: srcs.length, items: [], toReview: toReview == null ? null : toReview };
     if (!result) return summary;
     if (result.ListFailed) {
         summary.items.push({ state: "error", text: ruleGoneFromZoraxy(result) ? RULE_GONE_TEXT : "whitelist unreadable" });
         return summary;
     }
-    summary.addresses = Object.keys(result.Desired || {}).length;
-
     // A static that cannot be read is counted with the failed: both are red,
     // and neither authorises anything.
     const bucket = { error: "failed" };
@@ -270,12 +267,16 @@ function renderSyncMessages(messages) {
 }
 
 // messages is ruleSyncMessages of the same result; omitted, none are drawn.
-function renderRuleHeading(name, ruleId, summary, messages) {
-    const s = summary || { sources: 0, addresses: null, items: [], toReview: null };
+// info is the rule as /api/rules gives it, null when its whitelist cannot be
+// read: every entry Zoraxy holds, how many are manual, and who else gets in.
+function renderRuleHeading(name, ruleId, summary, messages, info) {
+    const s = summary || { sources: 0, items: [], toReview: null };
     const parts = ["<span>" + rpPlural(s.sources, "source", "sources") + "</span>"];
-    if (s.addresses !== null && s.addresses !== undefined) {
-        parts.push("<span>" + rpPlural(s.addresses, "address", "addresses") + " authorised</span>");
+    if (info && info.entries != null) {
+        parts.push("<span>" + rpPlural(info.entries, "address", "addresses") + (info.manual > 0 ? ", " + rpEsc(info.manual) + " manual" : "") + "</span>");
     }
+    const marks = rpAllowedMarks(info);
+    if (marks) parts.push(marks);
     (s.items || []).forEach(it => {
         parts.push('<span class="summaryState">' + rpDot(rpLevel(it.state)) + rpEsc(it.text) + "</span>");
     });
@@ -288,25 +289,28 @@ function renderRuleHeading(name, ruleId, summary, messages) {
 
 // --- the tabs -------------------------------------------------------------------
 
-// Sources and Effective whitelist; the tab is part of the route. The
-// whitelist's badge is the number of entries to review, amber, drawn only
-// once the entries view has said and only when there is something to review.
+// Sources and Effective whitelist, each with its count; the tab is part of the
+// route. The whitelist's is every entry Zoraxy holds (opts.entries, null when
+// not known); beside it, amber, the entries to review, drawn only once the
+// entries view has said and only when there is something to review.
 // opts.gone: Zoraxy no longer lists the rule, so it has no whitelist: that
 // tab is disabled (no link) and Sources is the one shown.
 function renderRuleTabs(ruleId, tab, sources, toReview, opts) {
     const gone = !!(opts && opts.gone);
-    const tabLink = (t, label, count, color) => {
+    const tabLink = (t, label, count, review) => {
         const active = (tab === "whitelist" && !gone ? "whitelist" : "sources") === t;
         if (gone && t === "whitelist") {
             return '<a class="item disabled" role="tab" aria-selected="false" aria-disabled="true">' + label + "</a>";
         }
         return '<a class="item' + (active ? " active" : "") + '" role="tab" aria-selected="' + active + '" href="' +
             rpEsc(rpHref({ kind: "rule", id: ruleId, tab: t })) + '" data-focus="tab:' + t + '">' + label +
-            (count == null ? "" : ' <span class="ui mini ' + (color ? color + " " : "") + 'label">' + rpEsc(count) + "</span>") + "</a>";
+            (count == null ? "" : ' <span class="ui mini label">' + rpEsc(count) + "</span>") +
+            (review > 0 ? ' <span class="ui mini orange label" title="' + rpEsc(review) + ' to review">' + rpEsc(review) +
+                '<span class="srOnly"> to review</span></span>' : "") + "</a>";
     };
     return '<div class="ui secondary pointing menu ruleTabs" role="tablist">' +
-        tabLink("sources", "Sources", sources, null) +
-        tabLink("whitelist", "Effective whitelist", toReview > 0 ? toReview : null, "orange") +
+        tabLink("sources", "Sources", sources, 0) +
+        tabLink("whitelist", "Effective whitelist", opts && opts.entries, toReview) +
         "</div>";
 }
 

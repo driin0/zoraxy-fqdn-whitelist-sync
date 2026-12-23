@@ -1696,7 +1696,7 @@ const state = {
   ],
   templates: [{id:"t1", name:"T"}],
 };
-const rules = [{id:"r1", name:"One"}, {id:"r2", name:"Two"}, {id:"r3", name:"Three"}, {id:"r4", name:"Four"}, {id:"r5", name:"Five"}];
+const rules = [{id:"r1", name:"One", entries:0}, {id:"r2", name:"Two", entries:2}, {id:"r3", name:"Three"}, {id:"r4", name:"Four"}, {id:"r5", name:"Five", entries:3}];
 const m = N.sidebarModel(state, rules, lastRun.getTime() + 12000);
 console.log(JSON.stringify(m.rules.map(({id, name, dot, count}) => ({id, name, dot, count}))));
 console.log(JSON.stringify(m.idle.map(r => r.id)));
@@ -2098,7 +2098,7 @@ cases.forEach(c => console.log(JSON.stringify(c) + " => " + R.classifySource(c))
 }
 
 // The header's summary line: sources (own, providers and attached templates),
-// addresses authorised (the size of Desired), then one item per non-ok state,
+// every entry Zoraxy holds, then one item per non-ok state,
 // worst first by nav.js's order, and the entries to review once known.
 func TestRulePageHeaderSummary(t *testing.T) {
 	out := runRulePageScript(t, `
@@ -2119,21 +2119,21 @@ show("one", R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"ok.example"}]}, {Res
 show("pending", R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"a.example"}]}, null, undefined));
 show("listfailed", R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"a.example"}]}, {ListFailed:true, ErrorDetails:[{text:"list r: 502"}]}, null));
 show("empty", R.ruleHeaderSummary(null, null, null));
-console.log("html " + R.renderRuleHeading("Office", "r/1", R.ruleHeaderSummary(cfg, res, 2)));
+console.log("html " + R.renderRuleHeading("Office", "r/1", R.ruleHeaderSummary(cfg, res, 2), null, {entries:6, manual:2, whitelist_enabled:true, countries:["it"], allow_local:true}));
 console.log("html-noreview " + R.renderRuleHeading("Office", "r", R.ruleHeaderSummary(cfg, res, 0)));`)
 	for _, want := range []string{
 		// own 4 FQDNs + 3 providers + 2 statics; t1 is not among the templates
 		// given, so it reaches nothing; 4 addresses.
 		// failed: one provider and one FQDN that resolved to nothing.
-		`full {"sources":9,"addresses":4,"items":[` +
+		`full {"sources":9,"items":[` +
 			`{"state":"failed","text":"2 failed"},{"state":"grace","text":"1 grace"},{"state":"stale","text":"1 stale"},` +
 			`{"state":"blocked","text":"2 blocked"},{"state":"suspended","text":"removals suspended"},` +
 			`{"state":"offline","text":"1 offline"}],"toReview":null}`,
 		`review 2`,
-		`one {"sources":1,"addresses":1,"items":[],"toReview":1}`,
-		`pending {"sources":1,"addresses":null,"items":[],"toReview":null}`,
-		`listfailed {"sources":1,"addresses":null,"items":[{"state":"error","text":"whitelist unreadable"}],"toReview":null}`,
-		`empty {"sources":0,"addresses":null,"items":[],"toReview":null}`,
+		`one {"sources":1,"items":[],"toReview":1}`,
+		`pending {"sources":1,"items":[],"toReview":null}`,
+		`listfailed {"sources":1,"items":[{"state":"error","text":"whitelist unreadable"}],"toReview":null}`,
+		`empty {"sources":0,"items":[],"toReview":null}`,
 	} {
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("summary lacks %q:\n%s", want, out)
@@ -2149,7 +2149,7 @@ console.log("html-noreview " + R.renderRuleHeading("Office", "r", R.ruleHeaderSu
 		}
 	}
 	for _, want := range []string{
-		">Access rule<", ">Office<", "9 sources", "4 addresses authorised", "1 offline", "removals suspended",
+		">Access rule<", ">Office<", "9 sources", "<span>6 addresses, 2 manual</span>", `<i class="it flag"></i><i class="sitemap icon navLocal"></i>`, "1 offline", "removals suspended",
 		`href="#rule/r%2F1/whitelist"`, "2 entries to review",
 	} {
 		if !strings.Contains(heading, want) {
@@ -2159,6 +2159,9 @@ console.log("html-noreview " + R.renderRuleHeading("Office", "r", R.ruleHeaderSu
 	// Worst first on screen too: failed before offline.
 	if strings.Index(heading, "2 failed") > strings.Index(heading, "1 offline") {
 		t.Errorf("heading does not put the worst state first:\n%s", heading)
+	}
+	if strings.Contains(noReview, "address") || strings.Contains(noReview, "navAllowed") {
+		t.Errorf("counts of a whitelist that is not known:\n%s", noReview)
 	}
 	if strings.Contains(noReview, "to review") {
 		t.Errorf("nothing to review, still announced:\n%s", noReview)
@@ -2652,7 +2655,7 @@ const res = {RuleID:"r", Resolved:{"ok.example":["1.1.1.1"]}, Statics:[{cidr:"10
 console.log("summary " + JSON.stringify(R.ruleHeaderSummary(cfg, res, null, templates)));
 console.log("effective " + JSON.stringify(S.effectiveSources(cfg, templates).map(s => s.kind + ":" + s.value)));`)
 	for _, want := range []string{
-		`summary {"sources":3,"addresses":2,"items":[{"state":"failed","text":"1 failed"}],"toReview":null}`,
+		`summary {"sources":3,"items":[{"state":"failed","text":"1 failed"}],"toReview":null}`,
 		`effective ["fqdn:ok.example","fqdn:gone.example","static:10.0.0.0/24"]`,
 	} {
 		if !strings.Contains(out, want+"\n") {
@@ -3372,17 +3375,18 @@ console.log(routes.map(r => JSON.stringify(E.entriesRuleFor(r))).join(","));`)
 	}
 }
 
-// The whitelist tab's badge is the number to review, amber, and only when
-// there is something to review.
+// The whitelist tab counts its entries like Sources does; the number to review
+// is a second badge, amber, and only when there is something to review.
 func TestRuleTabsBadgeCountsEntriesToReview(t *testing.T) {
 	out := runRulePageScript(t, `
-console.log("two " + R.renderRuleTabs("r", null, 5, 2));
-console.log("zero " + R.renderRuleTabs("r", null, 5, 0));`)
+console.log("two " + R.renderRuleTabs("r", null, 5, 2, {entries:8}));
+console.log("zero " + R.renderRuleTabs("r", null, 5, 0, {entries:0}));
+console.log("unknown " + R.renderRuleTabs("r", null, 5, null, {entries:null}));`)
 	lines := strings.Split(out, "\n")
-	if !strings.Contains(lines[0], `Effective whitelist <span class="ui mini orange label">2</span>`) {
+	if !strings.Contains(lines[0], `Effective whitelist <span class="ui mini label">8</span> <span class="ui mini orange label" title="2 to review">2<span class="srOnly"> to review</span></span>`) {
 		t.Errorf("badge missing or not amber:\n%s", lines[0])
 	}
-	if strings.Contains(lines[1], "orange") || strings.Count(lines[1], "ui mini label") != 1 {
+	if strings.Contains(lines[1], "orange") || !strings.Contains(lines[1], `Effective whitelist <span class="ui mini label">0</span></a>`) || strings.Count(lines[2], "ui mini label") != 1 {
 		t.Errorf("nothing to review, still a badge:\n%s", lines[1])
 	}
 }
