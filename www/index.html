@@ -212,7 +212,7 @@
         html body .ui.buttons.entriesFilter > .ui.blue.button:focus-visible {
             box-shadow: -1px -1px 0 0 var(--fqdn-edge, #8a8a8a), inset 0 0 0 2px var(--fqdn-on-fill, #ffffff) !important;
         }
-        .countriesBlock { margin-bottom: 0.8em; }
+        .countriesBlock { margin: 0.8em 0; }
         .countriesHead { font-weight: bold; margin-bottom: 0.3em; }
         .countriesRow { display: flex; flex-wrap: wrap; gap: 0.4em 1.4em; }
         .countriesRow .countryItem i.flag { margin-right: 0.4em; }
@@ -257,6 +257,8 @@
            not 11: its first line's middle is 17 px down. */
         .ui.compact.table .selHit, .ui.compact.table .selCell > .selOff { padding-top: 9px; }
         .ui.table th.selCell > .selHit { align-items: center; padding-top: 0; }
+        /* The pick lists centre their one-line rows, and the box with them. */
+        .ui.compact.table.pickTable .selHit, .ui.compact.table.pickTable .selCell > .selOff { align-items: center; padding-top: 0; }
         /* The box: Fomantic's checkbox was a bright white square on the dark
            theme (its fill is white on both), and sat at the top of the cell.
            Drawn here instead, 16 px: an edge in --fqdn-focus-edge on the
@@ -487,9 +489,18 @@
         html body ol.importSteps > li.importStep.current { font-weight: bold; background-color: var(--fqdn-badge, #e8e8e8); color: var(--fqdn-badge-ink, #212121); }
         .importScopeForm .importChoice { cursor: pointer; font-weight: normal !important; }
         .importScopeForm .ui.selection.dropdown { width: 100%; max-width: 30em; }
+        /* A choice's native radio or box: centred on its label's first line,
+           with a gap, and the text that wraps stays clear of it. Semantic
+           set them at the top of the line, touching the text. */
+        html body label.importChoice, html body label.copyManualLabel, html body label.absorbChoice, html body label.adoptChoice { position: relative; padding-left: 1.6em; }
+        html body label.importChoice > input[type], html body label.copyManualLabel > input[type],
+        html body label.absorbChoice > input[type], html body label.adoptChoice > input[type] {
+            position: absolute; left: 0; top: 0.2em; top: calc((1lh - 1em) / 2);
+            width: 1em; height: 1em; margin: 0; font-size: inherit; line-height: inherit;
+        }
         .importActions { display: flex; flex-wrap: wrap; gap: 0.6em; }
         .importActions > .ui.button { margin: 0; }
-        .importWhat { margin-bottom: 0.8em; }
+        .importWhat, .importScopeForm > .muted:first-child { margin-bottom: 0.8em; }
         /* The pick lists (copy.js pickListHTML): in the copy dialog and the
            import review. The table carries the selection column's own rules. */
         .copyPick .pickTable, .importPick .pickTable { margin: 0.5em 0 0.2em; }

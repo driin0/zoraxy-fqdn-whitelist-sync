@@ -124,6 +124,39 @@ describe("the panel's wiring, in a browser", opts, () => {
         }
     }
 
+    for (const width of [400, 1200]) {
+        it(`${width}px: radios and boxes sit on the middle of their text`, () => on("#io", { width }, async p => {
+            // How far the middle of each control is from its text's first line,
+            // and the gap between the two.
+            const off = (label, control) => p.f.evaluate(([l, c]) => [...document.querySelectorAll(l)].filter(x => x.offsetParent && x.querySelector(c)).map(x => {
+                const box = x.querySelector(c).getBoundingClientRect(), text = document.createRange();
+                const w = document.createTreeWalker(x.closest("tr") || x, NodeFilter.SHOW_TEXT, n => n.data.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP);
+                text.selectNodeContents(w.nextNode());
+                const t = text.getClientRects()[0];
+                return { dy: Math.round(Math.abs((box.top + box.bottom - t.top - t.bottom) / 2) * 10) / 10, gap: Math.round(t.left - box.right) };
+            }), [label, control]);
+            const good = (what, list, n) => {
+                assert.ok(list.length >= n, `${what}: ${list.length}`);
+                list.forEach(x => assert.ok(x.dy <= 1.5 && x.gap >= 4, `${what}: ${JSON.stringify(list)}`));
+            };
+            await importFile(p);
+            await p.$('.importScope[value="rule"]').click();
+            good("choices", await off("label.importChoice", "input"), 3);
+            const extra = await p.f.evaluate(() => {
+                const d = document.createElement("div");
+                d.className = "fqdnDialog"; d.style.display = "block"; d.id = "probe";
+                d.innerHTML = absorbHTML([{ kind: "static", value: "10.1.0.0/24" }], [], { ownerName: "R", templateName: "T" }) +
+                    renderPreview({ rules: [{ rule_id: "r", added: [], removed: [], adoptable: [{ cidr: "10.1.0.1/32", stored: "10.1.0.1" }] }], no_whitelist_change: true }, { op: "attach", adoption: { templateName: "T" } }) +
+                    pickListHTML("importpick", [{ kind: "fqdn", value: "a.panel.test", key: "fqdn:a.panel.test", text: "a.panel.test" }], { keys: new Set() });
+                document.getElementById("pageIO").appendChild(d);
+                return d.querySelectorAll("input").length;
+            });
+            assert.strictEqual(extra, 4);
+            good("dialog choices", await off("#probe label.absorbChoice, #probe label.adoptChoice", "input"), 2);
+            good("pick list", await off("#probe .pickTable tbody .selHit", "input"), 1);
+        }));
+    }
+
     // Read from the computed style: the marks' rules were there, and lost to
     // the box's own background shorthand.
     for (const dark of [false, true]) {
