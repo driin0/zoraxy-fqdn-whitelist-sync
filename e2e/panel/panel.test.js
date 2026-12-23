@@ -666,6 +666,22 @@ describe("the panel's wiring, in a browser", opts, () => {
         })));
     });
 
+    it("the selected sidebar item reads at 4.5 along its whole gradient, hovered too", () => Promise.all([false, true].map(dark => on(`#rule/${OFFICE}/sources`, { dark }, async p => {
+        const row = p.$("#navRules .active.item").first();
+        const worst = () => row.evaluate(el => {
+            const c = getComputedStyle(el), nums = s => s.match(/[\d.]+/g).map(Number);
+            const lum = rgb => rgb.map(v => v / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+            const stops = c.backgroundImage.match(/rgba?\([^)]*\)/g).map(nums);
+            const shade = stops.filter(s => s.length === 4)[0] || [0, 0, 0, 0], solid = stops.filter(s => s.length === 3);
+            const ink = lum(nums(c.color).slice(0, 3));
+            return solid.length < 2 ? 0 : Math.min(...solid.map(s => (ink + 0.05) / (lum(s.map((v, i) => v * (1 - shade[3]) + shade[i] * shade[3])) + 0.05)));
+        });
+        await eventually(`dark ${dark}: too faint`, async () => await worst() >= 4.5);
+        await row.hover();
+        await p.page.waitForTimeout(300);
+        assert.ok(await worst() >= 4.5, `dark ${dark}, hovered: ${await worst()}`);
+    }))));
+
     it("the keyboard's focus is drawn on every kind of control", () => Promise.all([false, true].map(dark => on(`#rule/${OFFICE}/sources`, { dark }, async p => {
         const look = () => p.f.evaluate(() => { const c = getComputedStyle(document.activeElement); return [c.outlineStyle === "none" ? "" : c.outline, c.boxShadow, c.borderTopColor].join("|"); });
         // A key first: focus moved by script is drawn as the keyboard's only after one.

@@ -720,9 +720,16 @@
             background-color: transparent !important;
             box-shadow: inset 0 0 0 2px var(--fqdn-idle, #767676) !important;
         }
+        /* White on the gradient's cyan end reads 2.74 light and 1.74 dark, and
+           the marks and the count sit there. A 42% shade over the selected
+           item brings every stop of both themes to 4.5 or more, also under the
+           #fafafa ink of a dark hover. */
+        body .fqdnSidebar .ui.secondary.vertical.menu .active.item {
+            background: linear-gradient(rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0.42)), var(--theme_background, linear-gradient(60deg, #4b5563, #1f2937));
+        }
         /* The selected sidebar item is main.css's --theme_background gradient
            under white ink, where no status colour reaches 3:1 (red
-           #c81e1e on #543ab7 1.37 light, #f26d6d on #5583ee 1.22 dark). Every dot wears a ring of the item's ink there,
+           #c81e1e on #543ab7 1.37 light, #f26d6d on #5583ee 1.22 dark, before the shade). Every dot wears a ring of the item's ink there,
            and the offline dot is that ring alone: hollow, not white. The
            template icon takes the ink too. */
         body .fqdnSidebar .ui.menu a.item.active > .ui.empty.circular.label.navDot {
