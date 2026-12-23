@@ -9,7 +9,7 @@ Built for the case where the people who must reach a service sit behind
 dynamic residential addresses — a DDNS name per site, and the whitelist keeps
 up on its own.
 
-![The plugin's panel in Zoraxy, on the Default rule's page. The sidebar lists the rules, the templates and the settings; the page shows the rule's six sources and the 28 addresses they authorise. Four FQDNs are synced — one name resolving to two addresses, another to both an IPv4 and an IPv6 — while a fifth, a roaming laptop whose DDNS has fallen back to a sentinel address, is reported offline and left unauthorised. Cloudflare's twenty-two published ranges are collapsed to a count.](docs/panel.png)
+![The plugin's panel in Zoraxy, on the Default rule's page. The sidebar lists the rules, the templates, the settings, and import and export; the page shows the rule's seven sources and the 29 addresses they authorise. A template, Offices, is unfolded into its two FQDNs, one of them resolving to two addresses. Below it, a laptop with both an IPv4 and an IPv6 address, another whose DDNS has fallen back to a sentinel address, reported offline and left unauthorised, a third FQDN, Cloudflare's twenty-two published ranges collapsed to a count, and a static range with a note.](docs/panel.png)
 
 ## What it guarantees
 
@@ -20,7 +20,10 @@ up on its own.
   the answer *unknown* (a timeout, a server failure) rather than *negative*,
   the last known addresses are kept for a configurable window — one hour by
   default — so a flaky resolver does not lock people out. An authoritative
-  NXDOMAIN is not ambiguous and revokes immediately.
+  NXDOMAIN is not ambiguous and revokes immediately. IPv4 and IPv6 are looked
+  up apart: when only one of the two fails, its last known addresses are kept
+  through a window of their own while the other follows the answers. Once that
+  window ends, the family that answers counts as the whole answer.
 - **It only touches its own entries.** Every entry it adds is tagged with a
   `fqdn-sync:<owner>` comment, where the owner is the FQDN or provider id
   that authorised it, or `static`. Entries added by an administrator are never modified
@@ -51,8 +54,7 @@ up on its own.
 
 ## Requirements
 
-Zoraxy v3.3.3 or later. Verified against v3.3.3 and the v3.3.4 release
-candidates, most recently v3.3.4-rc3.
+Zoraxy v3.3.3 or later. Verified against v3.3.5 and v3.3.6-rc1.
 
 Builds are published for `linux/amd64`, `linux/386`, `linux/arm`,
 `linux/arm64`, `linux/mipsle`, `linux/riscv64` and `windows/amd64` — the
@@ -69,8 +71,7 @@ with no platform-specific code, but untested.
 
 ### From the Zoraxy plugin manager
 
-Once the plugin is listed in the official registry, find "FQDN Whitelist Sync"
-in the plugin list and install it. Zoraxy downloads the binary for your
+Find "FQDN Whitelist Sync" in the plugin list and install it. Zoraxy downloads the binary for your
 architecture, makes it executable and places it in its own plugin folder.
 
 ### Manually
@@ -84,7 +85,7 @@ Download the one for your platform from the
 name itself is yours to choose — the plugin manager uses the display name,
 spaces and all — so pick one and use it for both:
 
-    plugin/
+    plugins/
     └── fqdn-whitelist-sync/
         └── fqdn-whitelist-sync
 
@@ -95,11 +96,29 @@ the `.exe` on both and skip the `chmod`.
 If you want the icon in the plugin manager, put [`icon.png`](icon.png) in the
 same folder. Installing through the plugin manager instead fetches it for you.
 
-To update, replace the binary, re-apply `chmod +x`, and restart Zoraxy.
+If you installed manually and later switch to the plugin manager, its folder
+is its own, `plugins/FQDN Whitelist Sync/`, and two copies of the same plugin
+ID collide. Your rules are in `config.json`, inside your folder, so:
 
-If you installed manually and later switch to the plugin manager, remove your
-folder first: the manager creates its own — `plugin/FQDN Whitelist Sync/` — and
-two copies of the same plugin ID will collide.
+1. Stop Zoraxy and move `config.json` somewhere safe.
+2. Remove your folder, start Zoraxy and install from the plugin manager.
+3. Stop Zoraxy, put `config.json` in the new folder and start it again.
+
+### Update
+
+**Never uninstall the plugin to update it.** Uninstalling deletes its folder,
+`config.json` included.
+
+- **From the plugin manager** (Zoraxy v3.3.4 or later): use its update. The
+  configuration stays.
+- **By hand** (always on Zoraxy v3.3.3, which has no update of its own): stop
+  Zoraxy, replace the binary, re-apply `chmod +x` and start Zoraxy.
+
+From v1.2.1, nothing changes until you save something in the panel: the
+configuration loads as it is and the same addresses stay authorised. The first
+save writes the new format, which v1.2.1 cannot read, and keeps the old file as
+`config.json.schema-1.bak` (see
+[Going back to an older version](#going-back-to-an-older-version)).
 
 ## Configure
 
@@ -116,7 +135,7 @@ when it detects this.
 A sidebar on the left is the navigation: the **Rules**, each with a dot for
 the state of its sources and the number of addresses it authorises (rules with
 nothing to sync are folded under *Rules without sources*), the **Templates**,
-each with where it is used, and **Settings**. Under it, when the last cycle ran
+each with where it is used, **Import / export** and **Settings**. Under it, when the last cycle ran
 and when the next one is due, with a button to run one now. The page shown is
 kept in the address, so a reload stays where it was.
 
@@ -133,6 +152,10 @@ kept in the address, so a reload stays where it was.
   holds its actions: open or detach a template, remove a source, add or move
   it to a template. To act on several rows at once, select them (see
   [Selecting rows](#selecting-rows)).
+- **A rule deleted in Zoraxy** stays listed, since its sources are still in the
+  plugin's configuration, and its page says that Zoraxy no longer has it. From
+  there you can save its sources as a template, or **forget** the rule: that
+  drops it from the plugin's configuration and writes nothing to Zoraxy.
 - **A template's page** has the same layout: its sources, the rules it
   reaches, and the same add box. Every change made there is previewed against
   those rules before it is saved.
@@ -152,7 +175,7 @@ is a hollow grey ring only when every source of the rule, its own and its
 templates', is offline. A template's row in the sources table aggregates its
 sources the same way. Entries to tidy up (a manual duplicate, a removal pending) are not
 faults: they are counted on the rule's own page, never in the dot. Below 760 px of width the
-sidebar becomes a Rules / Templates / Settings switcher above the page.
+sidebar becomes a switcher above the page, with the same sections.
 
 ### Selecting rows
 
@@ -197,7 +220,7 @@ The plugin writes `config.json` next to its binary on first start:
 | `unroutable_cidrs` | Ranges that must never be authorised. An explicit empty list disables the check. | RFC 5737, loopback, link-local, and other sentinels |
 | `provider_interval_seconds` | How often published provider ranges are refetched. Minimum 3600. | `43200` |
 | `rules[].rule_id` | Zoraxy access-rule ID. `default` is the global rule. | — |
-| `rules[].fqdns` | FQDNs whose resolved IPs sync into that rule, each `{"name": "…", "note": "…"}`; the note is optional. A bare string, the older form, is still read. See [Notes on FQDNs](#notes-on-fqdns). | — |
+| `rules[].fqdns` | FQDNs whose resolved IPs sync into that rule, each `{"name": "…", "note": "…"}`; the note is optional. A bare string, the older form, is still read. See [Notes on FQDNs](#notes-on-fqdns). A name the panel would refuse, such as `nas` or one with an underscore, is still looked up when written here by hand; only a dotted name skips the resolver's search list. | — |
 | `rules[].providers` | Known provider ids whose ranges sync into that rule. Currently `cloudflare`. | none |
 | `rules[].static` | Static addresses authorised on that rule, each `{"cidr": "…", "note": "…"}`. See [Static addresses](#static-addresses). | none |
 | `rules[].templates` | Ids of the templates applied to that rule. | none |
@@ -330,7 +353,8 @@ rule page's **Attach template or provider** menu.
   deleting a template that a rule or another template still uses: detach it,
   or unpack it everywhere (see *Copy and unpack*).
 - **Names** are unique regardless of case, at most 60 characters, without
-  control characters. Renaming one changes no address.
+  control characters. Renaming one changes no address. There can be 2000 at
+  most.
 - **Templates are rows of the rule's sources.** A template applied to a rule
   is a row of its **Sources** tab, which unfolds into the sources it brings;
   its **⋯** opens the template's page or detaches it. The **Effective
@@ -359,9 +383,9 @@ the configuration's revision, and the confirmation carries the revision the
 preview showed: if anything was saved in between, from another tab or another
 administrator, the change is refused with *the configuration changed since the
 preview — review it again*, and nothing is written. Preview again and confirm
-what you now see. A change to a rule's own sources moves only that rule and is
-saved directly, as before; a note on an FQDN or a static changes no address and needs no
-preview either.
+what you now see. Two changes are saved directly: an FQDN or a static address
+added to a rule, which moves that rule alone, and a note, which changes no
+address.
 
 ### Add, move and remove sources
 
@@ -503,8 +527,8 @@ there, and what was skipped, and nothing is saved until you confirm.
   - wider than /8 (IPv4) or /32 (IPv6);
   - in the never-authorise list (`unroutable_cidrs`).
 
-  When one address is stored in Zoraxy in two spellings (`198.51.100.4` and
-  `198.51.100.4/32`) with different comments, it becomes one static, and the
+  When one address is stored in Zoraxy in two spellings (`10.20.0.4` and
+  `10.20.0.4/32`) with different comments, it becomes one static, and the
   note kept is always the same one: the plugin orders the entries before
   converting them, so the order Zoraxy lists them in does not matter.
 - **Copied manual entries become the plugin's.** On the target they are
@@ -521,7 +545,7 @@ there, and what was skipped, and nothing is saved until you confirm.
   source rule's entries changed since the preview — review it again*.
 - **Unpacking changes no whitelist.** The sources move as they are, statics
   included, and the rule wants exactly the addresses it wanted before: the
-  preview says *No whitelist changes*, and the next cycle adds and removes
+  preview says that nothing changes in Zoraxy, and the next cycle adds and removes
   nothing. Entries keep their markers, since a marker names the source
   (`fqdn-sync:static`, `fqdn-sync:<fqdn>`), never the template it came through.
 
@@ -549,12 +573,15 @@ they have here, so an import can recognise them; the filename says what was expo
 
 **Importing is a merge, never a replace**, and it is always previewed: choose
 a file, choose what to import, review, then **Import**. Nothing is saved
-before you confirm, and nothing already here is removed.
+before you confirm, and no source already here is removed. A rule is imported
+one at a time, onto a rule you choose: restoring a full export takes the
+templates and settings once, then one import per rule. To copy a whole
+installation, copy `config.json` instead.
 
 - **Templates** are matched by id. The same id with the same content (name and
   the four source lists, in any order) is *identical* and nothing happens. A
-  new id is *added*. An id in the plugin's own shape (`t_` and ten letters or
-  digits) is kept; any other, from a hand-written file, is mapped to one in
+  new id is *added*. An id in the plugin's own shape (`t_` and ten characters
+  among `a`–`z` and `2`–`7`) is kept; any other, from a hand-written file, is mapped to one in
   that shape, always the same for the same id, so importing the file again
   still finds it and stays *identical*.
 - **The copy-on-conflict rule.** The same id with different content never
@@ -578,7 +605,9 @@ before you confirm, and nothing already here is removed.
   settings***, and only from a full export (*Download configuration*). The
   review lists each one as current → file. They include the never-authorise
   list (`unroutable_cidrs`), which decides what can ever be authorised: read
-  it before ticking.
+  it before ticking. A setting the file does not carry is left as it is; a list
+  it carries empty is emptied, and the review says so first when that is the
+  never-authorise list.
 - **Invalid values are skipped, not fatal**: an FQDN, provider, static, note or
   template name the panel itself would refuse, or a reference to a template
   neither in the file nor here, is listed with its reason and the rest is
@@ -701,6 +730,12 @@ hand and then **adopted** in this version. Release those first (see
 [Adoption and release](#adoption-and-release)), while this version is still
 running, or add them again by hand afterwards.
 
+It also works the other way: a rule the backup does not list is not managed any
+more, so v1.2.1 leaves whatever this version wrote there **authorised**, with
+nothing to revoke it. Before going back, remove the sources of every rule you
+configured since the upgrade and wait for a cycle, or delete its `fqdn-sync:`
+entries in Zoraxy afterwards.
+
 ## Build
 
 ```sh
@@ -744,6 +779,9 @@ running. `e2e/harness.test.js` checks all of this. Finding a leftover process
 by its working directory reads `/proc`, so it works on Linux only: elsewhere
 the cleanup relies on the process-group kill alone, and the cases of
 `e2e/harness.test.js` that read `/proc` are skipped with a message.
+
+CI runs `go vet`, `go test` and the introspect check alone: the end-to-end
+suite above and the browser suite below are run by hand before a release.
 
 The panel has a browser suite of its own, `e2e/panel/`: the real `www/` in a
 frame like Zoraxy's, against a stub of the plugin's API, at 400, 700 and
