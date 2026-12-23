@@ -663,9 +663,10 @@ func RunRelease(client ZoraxyClient, cfg *Config, job Job) []JobOutcome {
 // RunPrepareRollback is the step before installing v1.2.x. v1.2.1 knows only
 // a rule's own fqdns and providers, and its step 3b removes every marked entry
 // whose canonical form its own sources do not want right now, whatever the
-// owner the marker names. Markers record first provenance, so the owner says
-// little: a static sharing an address with one of the rule's own FQDNs carries
-// that FQDN's marker, and v1.2.1 revokes it as soon as the FQDN moves.
+// owner the marker names. A marker names the first source that wanted the
+// address (relabelled only once that source stops), so the owner says little:
+// a static sharing an address with one of the rule's own FQDNs carries that
+// FQDN's marker, and v1.2.1 revokes it as soon as the FQDN moves.
 //
 // So the decision is by address (rollbackPlan): on every rule of cfg, a marked
 // entry this version wants is released exactly as RunRelease does it when

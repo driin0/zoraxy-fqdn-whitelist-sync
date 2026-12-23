@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -401,6 +402,10 @@ func (a *APIServer) adoptManualOf(r *http.Request, c change) (change, error) {
 	if len(asked) == 0 {
 		return c, errors.New("cidrs is required")
 	}
+	overrides, err := noteOverrides(r.FormValue("notes"), asked)
+	if err != nil {
+		return c, err
+	}
 	entries, err := a.listRule(ruleID)
 	if err != nil {
 		return c, err
@@ -417,6 +422,7 @@ func (a *APIServer) adoptManualOf(r *http.Request, c change) (change, error) {
 	}
 	var chosen []WhitelistEntry
 	var bound []StaticEntry
+	byCanonical := map[string]string{} // canonical form -> the operator's note
 	seen := map[string]bool{}
 	for _, ip := range asked {
 		if seen[ip] {
@@ -438,8 +444,16 @@ func (a *APIServer) adoptManualOf(r *http.Request, c change) (change, error) {
 		}
 		chosen = append(chosen, e)
 		bound = append(bound, StaticEntry{CIDR: m.canonical, Note: e.Comment})
+		if n, ok := overrides[ip]; ok {
+			byCanonical[m.canonical] = n
+		}
 	}
 	statics, _, shortened := manualAsStatics(chosen, u)
+	for i := range statics {
+		if n, ok := byCanonical[statics[i].CIDR]; ok {
+			statics[i].Note = n
+		}
+	}
 	report := &CopyReport{}
 	c.Report = report
 	c.Op = withConversion(adoptAsStatic(ruleID, statics, report), report, manual{shortened: shortened})
@@ -453,6 +467,33 @@ func (a *APIServer) adoptManualOf(r *http.Request, c change) (change, error) {
 		c.Keep = append(c.Keep, e.IP)
 	}
 	return c, nil
+}
+
+// noteOverrides reads adopt_manual's optional notes: a JSON object from a
+// stored form to the note the operator wrote. Only the forms in asked count;
+// each goes through validateNote, and a refused one is a plain error (400),
+// whose message names the form.
+func noteOverrides(raw string, asked []string) (map[string]string, error) {
+	out := map[string]string{}
+	if strings.TrimSpace(raw) == "" {
+		return out, nil
+	}
+	var all map[string]string
+	if err := json.Unmarshal([]byte(raw), &all); err != nil {
+		return nil, errors.New("notes must be a JSON object from address to note")
+	}
+	for _, ip := range asked {
+		n, ok := all[ip]
+		if !ok {
+			continue
+		}
+		clean, err := validateNote(n)
+		if err != nil {
+			return nil, fmt.Errorf("note for %s: %v", ip, err)
+		}
+		out[ip] = clean
+	}
+	return out, nil
 }
 
 // OpAdoptAsStatic adds chosen (canonical statics with their notes) to the

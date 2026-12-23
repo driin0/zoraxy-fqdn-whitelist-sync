@@ -42,7 +42,7 @@ func main() {
 		PermittedAPIEndpoints: []plugin.PermittedAPIEndpoint{
 			{Method: http.MethodGet, Endpoint: "/plugin/api/access/list", Reason: "List access rules for the UI dropdown and whitelist-mode warning"},
 			{Method: http.MethodGet, Endpoint: "/plugin/api/whitelist/list", Reason: "Read the current whitelist to reconcile, to recover the last authorised addresses and ranges after a restart, and to show every entry of a rule, country entries included, in the rule view"},
-			{Method: http.MethodPost, Endpoint: "/plugin/api/whitelist/ip/add", Reason: "Add resolved FQDN addresses, published CDN provider ranges, and static addresses configured in the plugin to the whitelist, and, when an administrator asks in the panel, rewrite the comment of an existing entry to adopt it as a plugin static or hand it back"},
+			{Method: http.MethodPost, Endpoint: "/plugin/api/whitelist/ip/add", Reason: "Add resolved FQDN addresses, published CDN provider ranges, and static addresses configured in the plugin to the whitelist, rewrite the marker of a plugin entry to name the source that now wants it, and, when an administrator asks in the panel, rewrite the comment of an existing entry to adopt it as a plugin static or hand it back"},
 			{Method: http.MethodPost, Endpoint: "/plugin/api/whitelist/ip/remove", Reason: "Remove addresses and ranges that are no longer authorised, including statics removed in the plugin, and entries left in a legacy format"},
 		},
 	})

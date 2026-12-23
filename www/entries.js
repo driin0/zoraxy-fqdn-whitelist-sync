@@ -92,26 +92,32 @@ function findingText(f, view) {
     return escapeHTML(text);
 }
 
-// Who wants the entry now, apart from who the marker says owns it: after a
-// source moves between templates the two differ until the next cycle, and
-// the note says so. When they agree, the template paths sit beside the owner
-// in Comes from instead (viaText). A manual entry's duplicate finding already
-// names who wants it.
-function wantedBy(e) {
-    if (!e.wanted_by || !e.managed || e.owner === e.wanted_by) return "";
-    const who = e.wanted_by === "static" ? "static address" : e.wanted_by;
+// The marker names the source an entry was added for. When that source no
+// longer wants it and another source of the rule does, the server sets
+// relabel_to (the loop's own test) and the next cycle rewrites the marker:
+// the line says so. When the marker's source still wants the entry beside
+// the first one, or its state is unknown this cycle (a failing FQDN), the
+// marker stays and nothing is said.
+function relabelNote(e) {
+    if (!e || !e.managed || !e.relabel_to) return "";
+    const name = s => s === "static" ? "a static address" : String(s);
+    const from = e.owner ? "Added for " + name(e.owner) : "Added without a named source";
     const via = (e.via || []).length > 0 ? " via " + e.via.join(", ") : "";
-    return '<div class="graceNote">wanted by ' + escapeHTML(who + via) + "</div>" +
-        '<div class="graceNote">marked as ' + (e.owner ? escapeHTML(e.owner) : "(no owner)") +
-        ", not the one that now wants it</div>";
+    return '<div class="graceNote">' + escapeHTML(from + "; now kept for " + name(e.relabel_to) + via +
+        ". The marker is updated on the next cycle.") + "</div>";
 }
 
-// The templates a managed entry's source arrives through, when its owner is
-// the one that wants it: "via A, B", "directly and via A" when the rule has
-// the source itself too, "" when only the rule has it. Plain text.
+// The templates a managed entry's owner arrives through: "via A, B",
+// "directly and via A" when the rule has the source itself too, "" when only
+// the rule has it. The paths are the wanting source's (via) when the owner is
+// that source, and the owner's own (owner_via) when it is not but still wants
+// the address beside it (no relabel_to). Plain text.
 function viaText(e) {
-    if (!e || !e.managed || !e.wanted_by || e.owner !== e.wanted_by) return "";
-    const via = e.via || [];
+    if (!e || !e.managed || !e.wanted_by) return "";
+    let via;
+    if (e.owner === e.wanted_by) via = e.via || [];
+    else if (!e.relabel_to) via = e.owner_via || [];
+    else return "";
     const paths = via.filter(v => v !== "rule");
     if (paths.length === 0) return "";
     return (via.indexOf("rule") >= 0 ? "directly and via " : "via ") + paths.join(", ");
@@ -301,7 +307,7 @@ function comesFrom(e) {
     if (via) html += ' <span class="muted">' + escapeHTML(via) + "</span>";
     const note = commentNote(e);
     if (note) html += '<div class="graceNote">“' + escapeHTML(note) + "”</div>";
-    return html + wantedBy(e);
+    return html + relabelNote(e);
 }
 
 // picked is the set of stored entries ticked for Adopt selected; busy says an
@@ -346,6 +352,7 @@ function renderEntries(view, opts) {
         const note = Object.prototype.hasOwnProperty.call(STATE_NOTES, state) ? STATE_NOTES[state] : "Not analysed (" + state + ").";
         html += '<div class="muted">' + escapeHTML(note) + "</div>";
     }
+    html += renderCountries(countries);
     if (entries.length === 0) {
         html += '<div class="muted">No IP entries on this rule.</div>';
     } else {
@@ -360,12 +367,40 @@ function renderEntries(view, opts) {
                 "<th>Entry</th><th>Comes from</th><th>Notes</th></tr></thead><tbody>" +
                 shown.map(e => entryRow(e, view, picked, busy)).join("") + "</tbody></table></div>";
     }
-    if (countries.length > 0) {
-        html += '<div class="muted">Countries: ' +
-            countries.map(c => escapeHTML(String(c.cc == null ? "" : c.cc).toUpperCase()) + (c.comment ? " (" + escapeHTML(c.comment) + ")" : "")).join(", ") +
-            "</div>";
-    }
     return html;
+}
+
+// The English name of a region code, or "" when the runtime does not know it
+// (Intl answers the code itself, or undefined, or throws on an odd code).
+let regionNames;
+function countryName(cc) {
+    try {
+        if (regionNames === undefined) regionNames = new Intl.DisplayNames(["en"], {type: "region"});
+        const n = regionNames.of(cc);
+        return n && n !== cc ? n : "";
+    } catch (_) {
+        return "";
+    }
+}
+
+// The rule's countries, in Zoraxy's order, as a wrapping row of items: Fomantic's
+// flag icon (the markup Zoraxy's own access page uses), the code, the English
+// name and the comment. The code reaches a class attribute only as two ASCII
+// letters; anything else is drawn as text, escaped, without an icon.
+function renderCountries(countries) {
+    if (!countries || countries.length === 0) return "";
+    const items = countries.map(c => {
+        const raw = String(c.cc == null ? "" : c.cc);
+        const lower = raw.toLowerCase();
+        const valid = /^[a-z]{2}$/.test(lower);
+        const name = valid ? countryName(raw.toUpperCase()) : "";
+        return '<span class="countryItem">' + (valid ? '<i class="' + lower + ' flag"></i>' : "") +
+            '<strong class="countryCode">' + escapeHTML(raw.toUpperCase()) + "</strong>" +
+            (name ? ' <span class="countryName">' + escapeHTML(name) + "</span>" : "") +
+            (c.comment ? ' <span class="muted">' + escapeHTML(c.comment) + "</span>" : "") + "</span>";
+    });
+    return '<div class="countriesBlock"><div class="countriesHead">Countries (' + countries.length + ")</div>" +
+        '<div class="countriesRow">' + items.join("") + "</div></div>";
 }
 
 // The rule whose entries the page shows: the rule in the route, and none on a

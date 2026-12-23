@@ -23,6 +23,15 @@ type EntryView struct {
 	// "Lavoro → Lavoro Amm" for a template chain.
 	WantedBy string   `json:"wanted_by"`
 	Via      []string `json:"via"`
+	// OwnerVia names the ways the marker's own source reaches the rule, in
+	// Via's form, when it is not the wanting source (it may still want the
+	// address beside it); empty when the two agree or the owner is not a
+	// source of the rule.
+	OwnerVia []string `json:"owner_via"`
+	// RelabelTo is the source the next cycle writes into this entry's marker,
+	// because the one it names no longer wants it (relabelTarget, the loop's
+	// own test on the last cycle's answer); "" when the marker stays.
+	RelabelTo string `json:"relabel_to"`
 	// Adoptable says an adopt job would take this manual entry (see
 	// MarkAdoptable). Not WantedBy == "static": Desired keeps the first
 	// provenance, so a static on an FQDN's address reads as the FQDN's.
@@ -124,7 +133,7 @@ func AnalyseRuleVia(ruleID string, ips, countries []WhitelistEntry, res *Reconci
 	}
 	all := make([]parsed, 0, len(ips))
 	for _, e := range ips {
-		pv := parsed{view: EntryView{IP: e.IP, Comment: html.UnescapeString(e.Comment), Findings: []Finding{}, Via: []string{}}}
+		pv := parsed{view: EntryView{IP: e.IP, Comment: html.UnescapeString(e.Comment), Findings: []Finding{}, Via: []string{}, OwnerVia: []string{}}}
 		pv.prefix, pv.ok = canonicalPrefix(e.IP)
 		if pv.ok {
 			pv.view.Canonical = pv.prefix.String()
@@ -166,11 +175,21 @@ func AnalyseRuleVia(ruleID string, ips, countries []WhitelistEntry, res *Reconci
 				pv.view.WantedBy = want
 				pv.view.Via = viaPaths(origins, want, pv.view.Canonical)
 			}
+			if pv.view.Managed && pv.view.Owner != "" && pv.view.Owner != want {
+				pv.view.OwnerVia = viaPaths(origins, pv.view.Owner, pv.view.Canonical)
+			}
 			if !pv.view.Managed && matchable && wanted {
 				add("manual_duplicate", want)
 			}
 			if pv.view.Managed && !wanted {
 				add("pending_removal", "")
+			}
+			// Only the canonical stored form, as the loop: 3a rewrites a
+			// legacy one under the wanting source's marker itself.
+			if pv.view.Managed && pv.view.IP == pv.view.Canonical {
+				if to, ok := relabelTarget(pv.view.Owner, pv.view.Canonical, res.wants); ok {
+					pv.view.RelabelTo = to
+				}
 			}
 			if at, ok := restored[pv.view.Canonical]; ok {
 				add("restored", at)

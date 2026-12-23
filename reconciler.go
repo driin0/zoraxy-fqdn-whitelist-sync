@@ -26,7 +26,10 @@ type ReconcileResult struct {
 	Offline map[string][]string
 	Added   []string
 	Removed []string
-	Errors  []string
+	// Relabelled holds the stored keys whose marker was rewritten this cycle
+	// to name the source that wants them now (see relabelTarget).
+	Relabelled []string
+	Errors     []string
 	// Providers holds one entry per provider configured on this rule, healthy
 	// or not. Built fresh each cycle — see the doc comment on ProviderStatus.
 	Providers []ProviderStatus
@@ -51,6 +54,56 @@ type ReconcileResult struct {
 	// the panel can explain a freeze no static row accounts for, such as an
 	// unknown template. A string, so publishing by reference stays safe.
 	IncompleteReason string
+	// wants is who wanted what on this cycle, for relabelTarget; unexported,
+	// so it stays out of the status JSON.
+	wants Wants
+}
+
+// Wants is who wanted what on one cycle of one rule: what relabelTarget
+// decides on, built by Rule() and published (unexported) on the result so the
+// entries view asks the same question of the same answer.
+type Wants struct {
+	// First is the desired set: canonical form -> the first source in rule
+	// order that wants it (FQDNs, then providers, then statics).
+	First map[string]string
+	// Known holds, per source whose state is known this cycle, the canonical
+	// forms it wants: an FQDN that resolved, one that answered NXDOMAIN
+	// (wanting nothing), a provider authorised from its fetched or cached
+	// ranges, and ReservedOwner (statics are config, always known). A source
+	// absent here (an FQDN whose lookup failed otherwise, a provider with no
+	// usable ranges) is unknown, and an entry is never relabelled away from it.
+	Known map[string]map[string]bool
+	// Sources are the sources of the effective rule (its own and those its
+	// templates reach). A marker naming anything else names a source gone.
+	Sources map[string]bool
+	// Frozen is set when the rule was incomplete: a missing template may
+	// still want the address under its marker, so nothing is relabelled.
+	Frozen bool
+}
+
+// relabelTarget answers whether a plugin entry marked for owner should be
+// relabelled, and to whom: the first source that wants cidr, when owner's
+// state is known and it does not want cidr (gone from the rule, resolved
+// without it or answering NXDOMAIN, a static removed, a provider's ranges
+// without it). An empty owner names nobody and counts as not wanting it. When owner still wants
+// the address, or its state is unknown, or nobody else wants it (the entry
+// is then revoked as usual), the answer is no, so markers never flip between
+// cycles. The caller passes only entries marked by the plugin.
+func relabelTarget(owner, cidr string, w Wants) (string, bool) {
+	if w.Frozen {
+		return "", false
+	}
+	first, wanted := w.First[cidr]
+	if !wanted || first == owner {
+		return "", false
+	}
+	if owner != "" && w.Sources[owner] {
+		wants, known := w.Known[owner]
+		if !known || wants[cidr] {
+			return "", false
+		}
+	}
+	return first, true
 }
 
 // RestoredEvent records a managed entry that was present and owned at the end
@@ -181,10 +234,12 @@ type Reconciler struct {
 	failingSince map[string]time.Time
 	// lastResolved holds, per FQDN, the canonical routable addresses of its
 	// last successful resolution this run. It is what the grace path keeps:
-	// markers record first provenance and are never rewritten, so an entry
-	// the FQDN alone still wants may name the static or another FQDN that
-	// claimed it first. Memory only — after a restart the grace path falls
-	// back to the markers until the first successful resolution.
+	// a marker names the first source that wanted the address, and is
+	// relabelled only once that source no longer does, so an entry this FQDN
+	// still wants may name the static or another FQDN that claimed it first.
+	// Memory only — after a restart the grace path falls back to the markers,
+	// which name a source that wanted the address at the last cycle, until
+	// the first successful resolution.
 	lastResolved   map[string][]string
 	providers      map[string]*providerState
 	lastForced     time.Time
@@ -279,6 +334,8 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// duplicated.
 	adminPresent := map[string]bool{} // canonical form of entries we do not own
 	managed := map[string]string{}    // canonical form -> the IP string as stored
+	markedFor := map[string]string{}  // canonical form -> the owner its stored entry's marker names
+	commentOf := map[string]string{}  // canonical form -> its stored entry's comment, as Zoraxy keeps it
 	ownedBy := map[string][]string{}  // fqdn -> canonical forms we hold for it
 	for _, e := range entries {
 		canonical := canonicalEntry(e.IP)
@@ -293,12 +350,21 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			continue
 		}
 		managed[canonical] = e.IP
+		markedFor[canonical] = owner
+		commentOf[canonical] = e.Comment
 		ownedBy[owner] = append(ownedBy[owner], canonical)
 	}
 
 	// 2. Build the desired set: ip -> owning fqdn (first provenance wins).
+	// wants records beside it who wants what, for the relabel in 3a'.
 	desired := map[string]string{}
+	wants := Wants{
+		First:   desired,
+		Known:   map[string]map[string]bool{ReservedOwner: {}},
+		Sources: map[string]bool{},
+	}
 	for _, fqdn := range rule.FQDNs {
+		wants.Sources[fqdn] = true
 		ips, err := r.Resolver.Resolve(fqdn)
 		if err == nil {
 			delete(r.failingSince, fqdn)
@@ -327,6 +393,11 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			// reported the device unreachable, and a later failure must not
 			// revive the markers' older answer.
 			r.lastResolved[fqdn] = last
+			known := map[string]bool{}
+			for _, entry := range last {
+				known[entry] = true
+			}
+			wants.Known[fqdn] = known
 			continue
 		}
 		if IsNameNotFound(err) {
@@ -334,6 +405,9 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			// is gone, so fail closed at once regardless of the grace window.
 			delete(r.failingSince, fqdn)
 			delete(r.lastResolved, fqdn)
+			// Known, and wanting nothing: a marker naming it moves to the
+			// next source that wants the address.
+			wants.Known[fqdn] = map[string]bool{}
 			result.Errors = append(result.Errors, fmt.Sprintf("resolve %s: %v", fqdn, err))
 			continue
 		}
@@ -348,12 +422,14 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		// FQDN is already failing, or a sentinel entry surviving an upgrade).
 		//
 		// The last known IPs are the last successful resolution, limited to
-		// entries the plugin owns on this rule whatever their marker: markers
-		// record first provenance and are never rewritten, so an address only
-		// this FQDN still wants may carry the static's or another FQDN's. The
-		// limit keeps grace from adding anything — it only holds what is
-		// there. Without a resolution this run (a restart) the marker is all
-		// that is left, so only entries naming this FQDN are kept.
+		// entries the plugin owns on this rule whatever their marker: a marker
+		// names the first source that wanted the address and is relabelled
+		// only once that source no longer does, so an address this FQDN still
+		// wants may carry the static's or another FQDN's. The limit keeps
+		// grace from adding anything — it only holds what is there. Without a
+		// resolution this run (a restart) the marker is all that is left, so
+		// only entries naming this FQDN are kept: markers name a source that
+		// wanted the address at the last cycle.
 		var last []string
 		if resolved, ok := r.lastResolved[fqdn]; ok {
 			for _, entry := range resolved {
@@ -398,6 +474,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// them later — when a third *kind* of source appears, not a third provider
 	// — stays cheap.
 	for _, id := range rule.Providers {
+		wants.Sources[id] = true
 		st := r.providerStateFor(id)
 		provider, known := LookupProvider(id)
 		switch {
@@ -504,6 +581,14 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		}
 		if len(authorised) == 0 {
 			authorised = keepableOwned(r.Unroutable, ownedBy[id])
+		} else {
+			// Ranges fetched or cached: the provider's state is known. The
+			// fallback to owned entries above says nothing new, so it is not.
+			known := map[string]bool{}
+			for _, prefix := range authorised {
+				known[prefix] = true
+			}
+			wants.Known[id] = known
 		}
 		for _, prefix := range authorised {
 			if _, exists := desired[prefix]; !exists {
@@ -560,8 +645,12 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			} else if r.Unroutable.Overlaps(status.CIDR) {
 				status.Blocked = true
 				status.Error = fmt.Sprintf("static %s overlaps unroutable_cidrs: not authorised", status.CIDR)
-			} else if _, exists := desired[status.CIDR]; !exists {
-				desired[status.CIDR] = ReservedOwner
+			} else {
+				wants.Sources[ReservedOwner] = true
+				wants.Known[ReservedOwner][status.CIDR] = true
+				if _, exists := desired[status.CIDR]; !exists {
+					desired[status.CIDR] = ReservedOwner
+				}
 			}
 		}
 		if status.Error != "" {
@@ -611,6 +700,33 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		}
 	}
 
+	// 3a'. Relabel: an entry whose marker names a source that no longer wants
+	// it, while another source of the rule does, is re-added under the same
+	// key with the marker of the first source that wants it (relabelTarget).
+	// Zoraxy keys entries by address, so the add overwrites the comment: one
+	// write, the entry never leaves (the adopt job's technique). Only the
+	// owner token changes: the text after it (an adopted entry's original
+	// comment) is kept as stored, so releasing or rolling back the entry
+	// still gives the operator's comment back. A failed write is reported and
+	// retried next cycle; it removes nothing. Only an entry stored in
+	// canonical form: 3a has just rewritten a legacy one under the wanting
+	// source's marker.
+	wants.Frozen = incomplete
+	for canonical, stored := range managed {
+		if stored != canonical {
+			continue
+		}
+		to, ok := relabelTarget(markedFor[canonical], canonical, wants)
+		if !ok {
+			continue
+		}
+		if err := r.Client.AddWhitelistIP(rule.RuleID, stored, relabelledComment(commentOf[canonical], to)); err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("relabel %s: %v", stored, err))
+			continue
+		}
+		result.Relabelled = append(result.Relabelled, stored)
+	}
+
 	// 3b. Remove owned entries no longer desired, plus those still stored in a
 	// legacy non-CIDR form once their canonical replacement is actually in
 	// place.
@@ -658,7 +774,9 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 
 	sort.Strings(result.Added)
 	sort.Strings(result.Removed)
+	sort.Strings(result.Relabelled)
 	result.Desired = desired
+	result.wants = wants
 	result.Restored = r.logRestored(rule.RuleID, restoredNow)
 	return result
 }

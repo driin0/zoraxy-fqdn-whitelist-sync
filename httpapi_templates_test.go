@@ -978,3 +978,67 @@ func TestAdoptManualQueuesTheChosenSpellings(t *testing.T) {
 		t.Errorf("queued job = %+v", job)
 	}
 }
+
+// An operator's note replaces the comment-derived one, on the preview and on
+// the confirmation alike; an empty one clears it, a key outside cidrs is
+// ignored, and the fingerprint does not follow the notes.
+func TestAdoptManualNoteOverride(t *testing.T) {
+	ips := []WhitelistEntry{
+		{EntryType: 1, IP: "10.40.0.9/32", Comment: "from the comment"},
+		{EntryType: 1, IP: "10.40.0.10/32", Comment: "kept as is"},
+		{EntryType: 1, IP: "10.40.0.11/32", Comment: "to clear"},
+		{EntryType: 1, IP: "10.40.0.12/32", Comment: "not asked"},
+	}
+	api, store, _ := adoptAPI(t, ips)
+	cidrs := "10.40.0.9/32,10.40.0.10/32,10.40.0.11/32"
+	notes := `{"10.40.0.9/32":"  Mario & Co  ","10.40.0.11/32":"","10.40.0.12/32":"` + strings.Repeat("z", 500) + `"}`
+	form := adoptForm(cidrs)
+	form.Set("notes", notes)
+	p := previewOf(t, api, form)
+	want := []StaticEntry{
+		{CIDR: "10.40.0.9/32", Note: "Mario & Co"},
+		{CIDR: "10.40.0.10/32", Note: "kept as is"},
+		{CIDR: "10.40.0.11/32"},
+	}
+	if !reflect.DeepEqual(p.Copy.Added.Static, want) {
+		t.Errorf("preview adds %+v, want %+v", p.Copy.Added.Static, want)
+	}
+	if p.Entries != previewOf(t, api, adoptForm(cidrs)).Entries {
+		t.Error("the fingerprint follows the notes")
+	}
+	confirm := url.Values{"rule_id": {"r1"}, "cidrs": {cidrs}, "revision": {p.Revision}, "entries": {p.Entries}, "notes": {notes}}
+	rec, body := post(api.handleAdoptManual, confirm)
+	wantOK(t, rec, body, api)
+	if got := store.Snapshot().Rules[0].Static; !reflect.DeepEqual(got, want) {
+		t.Errorf("statics = %+v, want %+v", got, want)
+	}
+}
+
+func TestAdoptManualRefusesAnInvalidNote(t *testing.T) {
+	api, store, _ := adoptAPI(t, []WhitelistEntry{{EntryType: 1, IP: "10.40.0.9/32", Comment: "x"}})
+	rev := store.Revision()
+	for name, notes := range map[string]string{
+		"control": `{"10.40.0.9/32":"a\u0007b"}`,
+		"long":    `{"10.40.0.9/32":"` + strings.Repeat("y", MaxStaticNoteChars+1) + `"}`,
+		"json":    `[1`,
+	} {
+		form := adoptForm("10.40.0.9/32")
+		form.Set("notes", notes)
+		rec, _ := post(api.handlePreview, form)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: preview code = %d, body %s", name, rec.Code, rec.Body)
+		}
+		if name != "json" && !strings.Contains(rec.Body.String(), "note for 10.40.0.9/32: ") {
+			t.Errorf("%s: body = %s", name, rec.Body)
+		}
+		p := previewOf(t, api, adoptForm("10.40.0.9/32"))
+		rec, _ = post(api.handleAdoptManual, url.Values{"rule_id": {"r1"}, "cidrs": {"10.40.0.9/32"},
+			"revision": {p.Revision}, "entries": {p.Entries}, "notes": {notes}})
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: confirm code = %d, body %s", name, rec.Code, rec.Body)
+		}
+	}
+	if store.Revision() != rev {
+		t.Error("a refused note saved something")
+	}
+}

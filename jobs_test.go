@@ -747,9 +747,9 @@ func sharedCycles(t *testing.T, c *fakeClient, cfg *Config, first, then map[stri
 }
 
 // A static on the address the rule's own FQDN resolved to first carries the
-// FQDN's marker (the FQDN pass runs first). Once the FQDN moves, v1.2.1 does
-// not want the address and revokes it, whatever the owner: prepare rollback
-// must release it.
+// FQDN's marker (the FQDN pass runs first). Once the FQDN moves, the marker is
+// relabelled to the static, and v1.2.1 does not want the address and revokes
+// it, whatever the owner: prepare rollback must release it.
 func TestPrepareRollbackReleasesAStaticMarkedByAnOwnFQDNThatMoved(t *testing.T) {
 	c := newFakeClient()
 	cfg := &Config{Rules: []RuleConfig{{RuleID: "r1", FQDNs: []string{"own.example.com"},
@@ -757,8 +757,8 @@ func TestPrepareRollbackReleasesAStaticMarkedByAnOwnFQDNThatMoved(t *testing.T) 
 	results := sharedCycles(t, c, cfg,
 		map[string][]string{"own.example.com": {"203.0.114.50"}},
 		map[string][]string{"own.example.com": {"203.0.114.51"}})
-	if e, _ := entryOf(c, "r1", "203.0.114.50/32"); e.Comment != "fqdn-sync:own.example.com" {
-		t.Fatalf("setup: .50 is marked %q, want the FQDN's marker", e.Comment)
+	if e, _ := entryOf(c, "r1", "203.0.114.50/32"); e.Comment != "fqdn-sync:static" {
+		t.Fatalf("setup: .50 is marked %q, want it relabelled to the static", e.Comment)
 	}
 
 	out := RunPrepareRollback(c, cfg, results, rollbackJob())
@@ -771,15 +771,16 @@ func TestPrepareRollbackReleasesAStaticMarkedByAnOwnFQDNThatMoved(t *testing.T) 
 
 // A template's FQDN and the rule's own FQDN on one address: the entry carries
 // the own FQDN's marker. Once the own FQDN moves, only the template's wants
-// it, which v1.2.1 does not know: prepare rollback must release it.
+// it, which v1.2.1 does not know, and the marker is relabelled to it: prepare
+// rollback must release it.
 func TestPrepareRollbackReleasesATemplateFQDNsAddressMarkedByAnOwnFQDN(t *testing.T) {
 	c := newFakeClient()
 	cfg := rollbackCfg()
 	results := sharedCycles(t, c, cfg,
 		map[string][]string{"own.example.com": {"203.0.114.60"}, "tpl.example.com": {"203.0.114.60"}},
 		map[string][]string{"own.example.com": {"203.0.114.61"}, "tpl.example.com": {"203.0.114.60"}})
-	if e, _ := entryOf(c, "r1", "203.0.114.60/32"); e.Comment != "fqdn-sync:own.example.com" {
-		t.Fatalf("setup: .60 is marked %q, want the own FQDN's marker", e.Comment)
+	if e, _ := entryOf(c, "r1", "203.0.114.60/32"); e.Comment != "fqdn-sync:tpl.example.com" {
+		t.Fatalf("setup: .60 is marked %q, want it relabelled to the template's FQDN", e.Comment)
 	}
 
 	out := RunPrepareRollback(c, cfg, results, rollbackJob())
@@ -1114,5 +1115,48 @@ func TestAdoptNeverRemovesAPaddedSpelling(t *testing.T) {
 		if e, ok := entryOf(c, "r1", " 10.40.0.7"); !ok || e.Comment != "padded" {
 			t.Errorf("keep %v: padded entry = %+v, %v", keep, e, ok)
 		}
+	}
+}
+
+// An adopted entry whose static was removed is relabelled to the template's
+// FQDN that still wants the address, keeping the operator's comment after the
+// marker. v1.2.1 does not know templates and would revoke it, so prepare
+// rollback releases it, and the original comment comes back.
+func TestPrepareRollbackRestoresTheCommentOfARelabelledAdoptedEntry(t *testing.T) {
+	c := newFakeClient()
+	c.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "203.0.114.70/32", Comment: "fqdn-sync:static Mario &amp; Co"}}
+	cfg := &Config{
+		Templates: []TemplateConfig{{ID: "t_aaaaaaaaaa", Name: "Office", FQDNs: []string{"tpl.example.com"}}},
+		Rules:     []RuleConfig{{RuleID: "r1", Templates: []string{"t_aaaaaaaaaa"}}},
+	}
+	dns := map[string][]string{"tpl.example.com": {"203.0.114.70"}}
+	results := sharedCycles(t, c, cfg, dns, dns)
+	if e, _ := entryOf(c, "r1", "203.0.114.70/32"); e.Comment != "fqdn-sync:tpl.example.com Mario &amp; Co" {
+		t.Fatalf("setup: .70 is marked %q, want it relabelled to the template's FQDN with its text", e.Comment)
+	}
+	out := RunPrepareRollback(c, cfg, results, rollbackJob())
+	wantRuleOutcome(t, out, "r1", "203.0.114.70/32", "done")
+	if e, _ := entryOf(c, "r1", "203.0.114.70/32"); e.Comment != "Mario &amp; Co" {
+		t.Errorf("comment after rollback = %q, want the original", e.Comment)
+	}
+}
+
+// static -> FQDN -> static: the text travels with both relabels, and Release
+// of the static gives the original comment back.
+func TestReleaseRestoresTheCommentOfARelabelledEntry(t *testing.T) {
+	c := newFakeClient()
+	c.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "203.0.114.7/32", Comment: "fqdn-sync:a.example.com Mario &amp; Co"}}
+	cfg := &Config{Rules: []RuleConfig{{RuleID: "r1", FQDNs: []string{"a.example.com"}, Static: []StaticEntry{{CIDR: "203.0.114.7/32"}}}}}
+	r := NewReconciler(c, &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.114.9"}}}, 0)
+	if res := r.Rule(cfg.Rules[0]); len(res.Relabelled) != 1 {
+		t.Fatalf("setup: relabelled %v errors %v", res.Relabelled, res.Errors)
+	}
+	if e, _ := entryOf(c, "r1", "203.0.114.7/32"); e.Comment != "fqdn-sync:static Mario &amp; Co" {
+		t.Fatalf("setup: comment %q", e.Comment)
+	}
+	out := RunRelease(c, cfg, releaseJob("203.0.114.7/32"))
+	wantOutcome(t, out, "203.0.114.7/32", "done")
+	if e, _ := entryOf(c, "r1", "203.0.114.7/32"); e.Comment != "Mario &amp; Co" {
+		t.Errorf("comment after release = %q, want the original", e.Comment)
 	}
 }

@@ -596,10 +596,11 @@ func TestGraceIsNotReportedWhenNothingWasKept(t *testing.T) {
 	}
 }
 
-// Markers record first provenance and are never rewritten, so an address can
-// be wanted only by an FQDN while its entry still names the static that first
-// claimed it. The FQDN's grace must protect it all the same: it is in the
-// FQDN's last successful resolution, and the plugin owns the entry.
+// A marker names the first source that wanted the address, and is relabelled
+// only by a write that can fail, so an address can be wanted only by an FQDN
+// while its entry still names the static that first claimed it. The FQDN's
+// grace must protect it all the same: it is in the FQDN's last successful
+// resolution, and the plugin owns the entry.
 func TestGraceProtectsAnAddressWhoseEntryCarriesAnotherMarker(t *testing.T) {
 	client := newFakeClient()
 	clock := time.Unix(1_700_000_000, 0)
@@ -614,7 +615,10 @@ func TestGraceProtectsAnAddressWhoseEntryCarriesAnotherMarker(t *testing.T) {
 		t.Fatalf("entries = %+v, want one entry carrying the static marker", got)
 	}
 
-	r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}) // static removed, FQDN still resolves
+	// Static removed, FQDN still resolves: the relabel to the FQDN fails, and
+	// keeps failing, so the entry goes on naming the static.
+	client.addErr = errors.New("zoraxy unavailable for writes")
+	r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
 	flaky.inner = &failingResolver{err: networkErr()}
 	clock = clock.Add(10 * time.Minute)
 	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
@@ -632,7 +636,7 @@ func TestGraceProtectsAnAddressWhoseEntryCarriesAnotherMarker(t *testing.T) {
 		t.Fatalf("entries = %+v, want the address still authorised", client.entries["default"])
 	}
 	if got := client.entries["default"][0].Comment; got != MarkerPrefix+ReservedOwner {
-		t.Errorf("comment = %q, want it untouched — the loop never rewrites markers", got)
+		t.Errorf("comment = %q, want it untouched — every relabel write failed", got)
 	}
 }
 
@@ -2231,10 +2235,11 @@ func TestUnparseableStaticMarksTheRuleIncompleteInAll(t *testing.T) {
 	}
 }
 
-// First provenance wins: the FQDN pass runs first, so its marker stays, and
-// when the FQDN moves away the static keeps the same entry — nothing is
-// removed and re-added.
-func TestStaticSharedWithAnFQDNKeepsTheFirstOwner(t *testing.T) {
+// First provenance wins: the FQDN pass runs first, so its marker is the one
+// written. When the FQDN moves away the static keeps the same entry — nothing
+// is removed and re-added — and the marker is relabelled to the static, the
+// source that now wants it.
+func TestStaticSharedWithAnFQDNIsRelabelledWhenTheFQDNMoves(t *testing.T) {
 	client := newFakeClient()
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"10.20.0.7"}}}
 	r := NewReconciler(client, resolver, 0)
@@ -2255,12 +2260,15 @@ func TestStaticSharedWithAnFQDNKeepsTheFirstOwner(t *testing.T) {
 	if !reflect.DeepEqual(res.Added, []string{"198.51.100.1/32"}) {
 		t.Errorf("added = %v, want only the FQDN's new address", res.Added)
 	}
-	if got := commentOf(client, "default", "10.20.0.7/32"); got != MarkerPrefix+"a.example.com" {
-		t.Errorf("comment = %q, want it to stay %q", got, MarkerPrefix+"a.example.com")
+	if got := commentOf(client, "default", "10.20.0.7/32"); got != MarkerPrefix+ReservedOwner {
+		t.Errorf("comment = %q, want it relabelled to %q", got, MarkerPrefix+ReservedOwner)
+	}
+	if !reflect.DeepEqual(res.Relabelled, []string{"10.20.0.7/32"}) {
+		t.Errorf("relabelled = %v, want the shared address", res.Relabelled)
 	}
 	res = r.Rule(rule)
-	if len(res.Added) != 0 || len(res.Removed) != 0 {
-		t.Errorf("third cycle: added = %v removed = %v, want zero churn", res.Added, res.Removed)
+	if len(res.Added) != 0 || len(res.Removed) != 0 || len(res.Relabelled) != 0 {
+		t.Errorf("third cycle: added = %v removed = %v relabelled = %v, want zero churn", res.Added, res.Removed, res.Relabelled)
 	}
 }
 

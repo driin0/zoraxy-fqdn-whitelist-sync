@@ -55,8 +55,9 @@ const viewEntry = async (ruleID, ip) => (await k.view(ruleID)).entries.find(e =>
 
 // adoptManual previews and confirms, as the dialog does, and waits for the
 // adopt job the confirmation queued.
-async function adoptManual(ruleID, cidrs) {
+async function adoptManual(ruleID, cidrs, notes = null) {
     const params = { rule_id: ruleID, cidrs: cidrs.join(",") };
+    if (notes) params.notes = JSON.stringify(notes);
     const p = await k.preview({ op: "adopt_manual", ...params });
     assert.ok(p.entries, "the preview carries no entries fingerprint: " + JSON.stringify(p));
     const res = await k.post("/api/adopt-manual", { ...params, revision: p.revision, entries: p.entries });
@@ -242,4 +243,47 @@ test("plain Adopt without the canonical key keeps the spelling clicked", opts, a
     const left = (await zx.whitelist(rule)).filter(e => ["FD00:40::21/128", "fd00:40:0::21/128", "fd00:40::21/128"].includes(e.IP));
     assert.deepStrictEqual(left.map(e => [e.IP, e.Comment]), [["fd00:40::21/128", "fqdn-sync:static long"]],
         "the job did not keep the spelling clicked: " + JSON.stringify(left));
+});
+
+// Manual entries often carry no description: the dialog lets the operator
+// write one per entry, and the Sources table edits it afterwards. A note
+// lives in the plugin's config only; Zoraxy's comment is never touched by it.
+test("a note written while adopting and edited afterwards stays in the plugin; Zoraxy's comments are unchanged", opts, async () => {
+    await zx.addIP("10.40.0.30/32", "front desk", rule);
+    await zx.addIP("10.40.0.31/32", "", rule);
+
+    // The override names the stored form; the entry without one keeps its comment as note.
+    const { preview, job } = await adoptManual(rule, ["10.40.0.30/32", "10.40.0.31/32"], { "10.40.0.31/32": "printer" });
+    assert.deepStrictEqual(preview.copy.added.static.map(s => [s.cidr, s.note]),
+        [["10.40.0.30/32", "front desk"], ["10.40.0.31/32", "printer"]],
+        "the preview does not announce the operator's note: " + JSON.stringify(preview.copy));
+    assert.deepStrictEqual(job.outcomes.map(o => [o.cidr, o.result]).sort(),
+        [["10.40.0.30/32", "done"], ["10.40.0.31/32", "done"]], JSON.stringify(job));
+
+    const notes = async () => Object.fromEntries((await ruleState(rule)).static
+        .filter(s => s.cidr === "10.40.0.30/32" || s.cidr === "10.40.0.31/32").map(s => [s.cidr, s.note || ""]));
+    assert.deepStrictEqual(await notes(), { "10.40.0.30/32": "front desk", "10.40.0.31/32": "printer" });
+    // The marker keeps the stored comment, not the note: an empty one stays empty.
+    const zoraxyComments = async () => [await comments(rule, "10.40.0.30/32"), await comments(rule, "10.40.0.31/32")];
+    const adopted = [[`${STATIC_MARKER} front desk`], [STATIC_MARKER]];
+    assert.deepStrictEqual(await zoraxyComments(), adopted);
+
+    // Edited from the Sources table: no preview, no revision.
+    const res = await k.post("/api/static/note", { rule_id: rule, cidr: "10.40.0.30/32", note: "  reception, ground floor " });
+    assert.strictEqual(res.ok, true, JSON.stringify(res));
+    assert.deepStrictEqual(await notes(), { "10.40.0.30/32": "reception, ground floor", "10.40.0.31/32": "printer" });
+
+    // A refused note answers 400 and saves nothing.
+    const before = (await k.state()).revision;
+    await assert.rejects(k.post("/api/static/note", { rule_id: rule, cidr: "10.40.0.31/32", note: "a\u0007b" }), /HTTP 400: /);
+    assert.strictEqual((await k.state()).revision, before, "a refused note was saved");
+
+    // Cleared: an empty note is allowed.
+    await k.post("/api/static/note", { rule_id: rule, cidr: "10.40.0.31/32", note: "" });
+    assert.deepStrictEqual(await notes(), { "10.40.0.30/32": "reception, ground floor", "10.40.0.31/32": "" });
+
+    // Nothing reached Zoraxy, now or on the next cycle.
+    assert.deepStrictEqual(await zoraxyComments(), adopted, "editing a note wrote to Zoraxy");
+    await k.cycle();
+    assert.deepStrictEqual(await zoraxyComments(), adopted, "the cycle after a note edit wrote to Zoraxy");
 });

@@ -204,11 +204,29 @@ optional note, or put it in `rules[].static`.
   the config is edited by hand, the check runs again every cycle: the static is
   marked **blocked**, not authorised, and its entry is revoked if it was there.
 - **Its entry carries the comment `fqdn-sync:static`.** The note stays in the
-  plugin's config and is never written to Zoraxy. One address on a rule is one
-  entry, and its marker names whoever wrote it first and never changes: if an
-  FQDN or provider of the rule already had the address, the entry keeps that
-  owner's marker when you add the static, and an entry written for the static
-  keeps `fqdn-sync:static` when an FQDN or provider starts wanting it too.
+  plugin's config and is never written to Zoraxy. Write or change it at any
+  time with **Edit note** in the static's ⋯ menu on the rule's (or the
+  template's) Sources table: a note changes no address, so it is saved at once,
+  with no preview, and Zoraxy's comment is left as it is. An empty note clears
+  it; a note is at most 200 characters, with no control characters.
+- **One address on a rule is one entry, and its marker names a source that
+  wants it.** The source that wrote the entry keeps it while it still wants the
+  address: if an FQDN or provider of the rule already had the address, the entry
+  keeps that owner's marker when you add the static, and an entry written for
+  the static keeps `fqdn-sync:static` when an FQDN or provider starts wanting it
+  too. When the source the marker names stops wanting the address (removed from
+  the rule, resolving elsewhere or answering NXDOMAIN, a static removed) and
+  another source of the rule does, the next cycle rewrites the marker to name
+  that one: a single write under the same key, so the entry never leaves the
+  whitelist, and only the owner changes (an adopted entry's original comment
+  stays after the marker). The rewrite happens in the cycle that sees the
+  change (the one that runs right after a save, or the periodic one for a
+  lookup that moved), so normally you never see it pending. Only when the write
+  fails does the rule view show *Added for X; now kept for Y. The marker is
+  updated on the next cycle.*, and the next cycle retries it. A marker naming a source whose state
+  is unknown (a lookup that failed other than NXDOMAIN, in or out of its grace)
+  is left alone, and nothing is relabelled on a rule whose removals are
+  suspended.
 - **A static that does not parse** (possible only by editing `config.json` by
   hand) is shown as "cannot be read" and is not authorised, and the rule's
   removals are suspended until it is fixed or removed, because the cycle cannot
@@ -310,7 +328,12 @@ entries.
   static to add first. On the rule view, **Adopt** on such an entry — or tick
   several and use **Adopt selected** — previews the change and, once you
   confirm, makes each entry a static of the rule itself (never of a template),
-  its note taken from the entry's comment, and then adopts it as above. The
+  and then adopts it as above. The dialog has a note field for each entry,
+  filled in with the entry's comment as you read it (`Mario & Co`): keep it,
+  change it, or write one where the entry has no description. The note goes
+  into the plugin's configuration only; Zoraxy's comment is kept as it was,
+  behind the marker, and the note can be edited later from the Sources table.
+  The
   confirmation is bound to the entries you previewed: if one is edited or
   removed in Zoraxy in between, it is refused and asks you to review it again.
   The manual entries that cannot be managed say why in the view: a wildcard or
@@ -334,7 +357,11 @@ entries.
   nothing wants the address any more — the static removed, or the template
   that brought it detached from the rule — the plugin revokes it on the next
   cycle, as it would an entry it wrote itself. Before adopting, the entry
-  stayed whatever happened to the static; that is the difference.
+  stayed whatever happened to the static; that is the difference. If another
+  source of the rule still wants the address, the entry stays and its marker is
+  relabelled to that source; the original comment stays after the new marker,
+  byte for byte, so Release (once a static owns it again) or
+  **Prepare rollback** still gives it back.
 - **Release** hands a managed static entry back: the marker is removed from the
   comment and the original comment, if the entry had one, is restored
   (`Mario &amp; Co` again); an entry the plugin wrote itself gets
@@ -489,9 +516,10 @@ Settings page.
 It shows what it costs, then releases, as **Release** does, every marked entry
 this version wants that v1.2.x would remove, judged by address on the last
 cycle's answers. Adopted entries get their original comment back. A marker
-names only the source that added the address first, so the owner is not
-what decides: a static that sits on an address one of the rule's own FQDNs
-resolved to first carries that FQDN's marker, and is released all the same.
+names a source that wanted the address at the last cycle, not necessarily
+every source that wants it, so the owner is not what decides: a static that
+sits on an address one of the rule's own FQDNs also resolves to may carry
+that FQDN's marker, and is released all the same.
 So is an address a static or a template still wants while a rule's own FQDN
 answers it too — v1.2.x would revoke it the day that FQDN moves. Only
 addresses that nothing but the rule's own FQDNs and providers want keep their
@@ -516,10 +544,11 @@ become manual too: a lockout costs more than a stale entry.
   left untouched and reported as failed: fix it, then prepare again.
 
 The end-to-end suite checks this against the real v1.2.1 binary, with a
-static under its own FQDN's marker among the entries: after preparing, three
-v1.2.1 cycles leave every rule's whitelist byte-for-byte as it was; without
-preparing, they revoke the statics, the template entries, the adopted entry
-and the static under the FQDN's marker.
+static among the entries on an address one of the rule's own FQDNs wrote
+first and has since moved away from: after preparing, three v1.2.1 cycles
+leave every rule's whitelist byte-for-byte as it was; without preparing, they
+revoke the statics, the template entries, the adopted entry and that shared
+address.
 
 ## The rule view
 
@@ -528,8 +557,9 @@ list of every IP entry on the Zoraxy access rule, the plugin's and the
 administrator's, with who owns each and what the plugin makes of it. Filters
 show all of them, only those **to review** (tinted amber: the notes below that
 ask for a look), only the plugin's (**Managed**) or only the administrator's
-(**Manual**); the tab's badge counts the entries to review. Countries
-are listed underneath, upper case; the plugin does not manage them. The entries
+(**Manual**); the tab's badge counts the entries to review. The rule's
+countries are listed above the entries, each with its flag, code, name and
+comment, drawn with Zoraxy's own flag icons; the plugin does not manage them. The entries
 are always listed; the notes that compare them with what the plugin wants come
 from the last cycle, and when there is none to compare with a line above the
 table says why: no cycle has run yet since the plugin started, the plugin has

@@ -80,6 +80,8 @@
         #fqdnTable td[class*="status-"] > *,
         #fqdnTable td[class*="status-"] > * > i.icon { color: inherit !important; }
         #fqdnTable td .graceNote { color: var(--text_color_secondary, #888); font-size: 0.9em; }
+        .noteEditor { display: inline-flex; flex-wrap: wrap; gap: 0.4em; align-items: center; max-width: 100%; }
+        .noteEditor .noteInput { min-width: 14em; max-width: 100%; }
         .muted { color: var(--text_color_secondary, #888); }
 
         /* The page header: kicker, name and summary on the left, the help
@@ -140,6 +142,10 @@
            one line, Adopt and Release at the end of the notes cell. */
         .entriesBar { display: flex; justify-content: space-between; align-items: center; gap: 0.6em 1em; flex-wrap: wrap; margin-bottom: 0.8em; }
         .entriesBar .ui.buttons .button { margin: 0; }
+        .countriesBlock { margin-bottom: 0.8em; }
+        .countriesHead { font-weight: bold; margin-bottom: 0.3em; }
+        .countriesRow { display: flex; flex-wrap: wrap; gap: 0.4em 1.4em; }
+        .countriesRow .countryItem i.flag { margin-right: 0.4em; }
         .entriesBar .filterCount { opacity: 0.8; margin-left: 0.2em; }
         body .ui.table .entryNotes { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.8em; }
         body .ui.table .entryNotes > .entryActions { flex: 0 0 auto; }

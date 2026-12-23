@@ -114,10 +114,22 @@ function copySetItems(set, opts) {
         .concat((s.static || []).map(st => ({ kind: "Static", text: st.cidr, note: st.note || "" })));
 }
 
-function copyItemsList(items) {
+// opts.noteInputs (the adopt dialog) replaces a static's note text by an
+// input holding it (in a Fomantic ui input, which Zoraxy's dark theme styles),
+// keyed by the stored form opts.stored gives for the
+// canonical one. The input has no handler: Adopt reads it (app.js).
+function noteInputHTML(i, opts) {
+    const ip = (opts.stored && opts.stored[i.text]) || i.text;
+    return ' <span class="ui mini input"><input type="text" class="adoptNote" data-ip="' + escPrev(ip) + '" data-focus="adopt-note:' + escPrev(ip) +
+        '" aria-label="Note for ' + escPrev(i.text) + '" maxlength="200" placeholder="add a description" value="' + escPrev(i.note) + '"></span>';
+}
+
+function copyItemsList(items, opts) {
+    const inputs = !!(opts && opts.noteInputs);
     return '<ul class="copyItems">' + items.map(i =>
         '<li><span class="muted">' + escPrev(i.kind) + "</span> " + escPrev(i.text) +
-        (i.note ? ' <span class="muted">· ' + escPrev(i.note) + "</span>" : "") +
+        (inputs && i.kind === "Static" ? noteInputHTML(i, opts)
+            : i.note ? ' <span class="muted">· ' + escPrev(i.note) + "</span>" : "") +
         (i.times > 1 ? ' <span class="muted">— to ' + i.times + " users</span>" : "") + "</li>").join("") + "</ul>";
 }
 
@@ -163,7 +175,7 @@ function renderCopyReport(report, opts) {
     const shortened = report.shortened_notes || [];
     let html = '<div class="copyReport">';
     html += added.length > 0
-        ? "<div><b>" + words.added + " (" + added.length + ")</b></div>" + copyItemsList(added)
+        ? "<div><b>" + words.added + " (" + added.length + ")</b></div>" + copyItemsList(added, opts)
         // Nothing added because everything is there already is not the
         // same as nothing that could be added (nonePresent, when an op has it).
         : "<p>" + (present.length > 0 && words.nonePresent ? words.nonePresent : words.none) + "</p>";
@@ -210,7 +222,7 @@ function adoptManualTitle(n, ruleName) {
 // other manual spellings the adopt job removes: the address stays
 // authorised, but those entries go, so the sentence says so and lists them.
 function renderAdoptManual(p, opts) {
-    let html = renderCopyReport(p && p.copy, Object.assign({}, opts, { op: "adopt_manual" }));
+    let html = renderCopyReport(p && p.copy, Object.assign({}, opts, { op: "adopt_manual", noteInputs: true }));
     const dupes = (opts && opts.duplicates) || [];
     const dupesHTML = duplicateSpellingsHTML(dupes);
     if (!(p && p.no_whitelist_change)) {

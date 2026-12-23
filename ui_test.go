@@ -665,12 +665,63 @@ console.log(renderEntries({rule_id:"r", analysed:true, incomplete:false, countri
 	}
 }
 
-func TestEntriesViewShowsCountryCodesUpperCase(t *testing.T) {
+func TestRenderCountriesFlags(t *testing.T) {
 	out := runEntriesScript(t, `
 console.log(renderEntries({rule_id:"r", analysed:true, incomplete:false, entries:[],
-  countries:[{cc:"it", comment:"<b>"}]}));`)
-	if !strings.Contains(out, "IT (&lt;b&gt;)") || strings.Contains(out, ">it") || strings.Contains(out, " it ") {
-		t.Errorf("country code not shown upper case and escaped:\n%s", out)
+  countries:[{cc:"it", comment:"<b>"}, {cc:"DE", comment:""}]}));`)
+	for _, want := range []string{
+		"Countries (2)",
+		`<i class="it flag"></i>`,
+		`<i class="de flag"></i>`,
+		`<strong class="countryCode">IT</strong>`,
+		`<strong class="countryCode">DE</strong>`,
+		"Italy",
+		"Germany",
+		"&lt;b&gt;",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("countries block lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "<b>") || strings.Contains(out, "Countries:") {
+		t.Errorf("comment not escaped, or the old muted line is still drawn:\n%s", out)
+	}
+	// Countries do not count as IP entries: the rule still says it has none,
+	// below the countries.
+	c, none := strings.Index(out, "Countries (2)"), strings.Index(out, "No IP entries on this rule.")
+	if none < 0 || c > none {
+		t.Errorf("no IP entries not said below the countries (countries %d, none %d):\n%s", c, none, out)
+	}
+}
+
+func TestRenderCountriesRefusesAClassFromAnOddCode(t *testing.T) {
+	out := runEntriesScript(t, `
+for (const cc of ['x" onmouseover', "ITA", "", null]) {
+  console.log("ROW " + renderEntries({rule_id:"r", analysed:true, incomplete:false, entries:[],
+    countries:[{cc, comment:"c"}]}));
+}`)
+	if strings.Contains(out, " flag") || strings.Contains(out, "onmouseover=") || strings.Contains(out, `" onmouseover`) {
+		t.Errorf("an odd code reached a class attribute:\n%s", out)
+	}
+	if !strings.Contains(out, "X&quot; ONMOUSEOVER") || !strings.Contains(out, "ITA") {
+		t.Errorf("odd code text not shown escaped:\n%s", out)
+	}
+}
+
+func TestRenderEntriesPutsCountriesAboveTheTable(t *testing.T) {
+	out := runEntriesScript(t, `
+const e = {ip:"198.51.100.1/32", canonical:"198.51.100.1/32", managed:false};
+console.log("WITH " + renderEntries({rule_id:"r", analysed:true, incomplete:false, entries:[e],
+  countries:[{cc:"it", comment:""}]}));
+console.log("NONE " + renderEntries({rule_id:"r", analysed:true, incomplete:false, entries:[e], countries:[]}));`)
+	with := out[strings.Index(out, "WITH "):strings.Index(out, "NONE ")]
+	none := out[strings.Index(out, "NONE "):]
+	c, bar, tbl := strings.Index(with, "Countries ("), strings.Index(with, `class="entriesBar"`), strings.Index(with, "<table")
+	if c < 0 || bar < 0 || tbl < 0 || !(c < bar && bar < tbl) {
+		t.Errorf("order wrong (countries %d, bar %d, table %d):\n%s", c, bar, tbl, with)
+	}
+	if strings.Contains(none, "Countries") || strings.Contains(none, " flag") {
+		t.Errorf("a block without countries:\n%s", none)
 	}
 }
 
@@ -876,23 +927,61 @@ console.log("C:" + renderEntries({...base, entries:[mk("x<b>.example.com", "<i>y
 	parts := strings.Split(out, "A:")[1]
 	a, rest, _ := strings.Cut(parts, "B:")
 	b, c, _ := strings.Cut(rest, "C:")
-	for _, want := range []string{"old.example.com", "wanted by home.example.com", "Lavoro → Lavoro Amm", "rule", "not the one that now wants it"} {
-		if !strings.Contains(a, want) {
-			t.Errorf("differing owner lacks %q:\n%s", want, a)
+	// The owner differs but still wants the address (no relabel_to): the
+	// old cryptic line is gone and nothing replaces it.
+	for _, bad := range []string{"not the one that now wants it", "wanted by", "Added for", "marker is updated"} {
+		if strings.Contains(a, bad) {
+			t.Errorf("owner still wanting it must draw no line, found %q:\n%s", bad, a)
 		}
-	}
-	if strings.Contains(b, "not the one that now wants it") {
-		t.Errorf("same owner must not say they differ:\n%s", b)
 	}
 	// Same owner, reached only as the rule's own source: the line says
 	// nothing the Owner column does not, and is left out.
-	if strings.Contains(b, "wanted by") {
+	if strings.Contains(b, "wanted by") || strings.Contains(b, "Added for") {
 		t.Errorf("same owner via the rule itself must not repeat who wants it:\n%s", b)
 	}
 	for _, bad := range []string{"<i>", "<u>", "<b>"} {
 		if strings.Contains(c, bad) {
 			t.Errorf("unescaped %q:\n%s", bad, c)
 		}
+	}
+}
+
+// relabel_to is the loop's own verdict that the marker's source no longer
+// wants the entry: the line says for whom it was added, for whom it is
+// kept now, and that the marker follows on the next cycle. Escaped.
+func TestEntriesViewRendersTheRelabelLine(t *testing.T) {
+	out := runEntriesScript(t, `
+const mk = (owner, kind, to, via) => ({ip:"203.0.113.7/32", canonical:"203.0.113.7/32", comment:"", managed:true,
+  owner:owner, owner_kind:kind, wanted_by:to, relabel_to:to, via:via, findings:[]});
+const base = {rule_id:"r", analysed:true, incomplete:false, countries:[]};
+console.log("A:" + renderEntries({...base, entries:[mk("nb.example.com", "fqdn", "in.example.com", ["Lavoro → Lavoro Amm"])]}));
+console.log("B:" + renderEntries({...base, entries:[mk("gone.example.com", "fqdn", "static", ["rule"])]}));
+console.log("C:" + renderEntries({...base, entries:[mk("x<b>.example.com", "fqdn", "<i>y</i>", ["<u>t</u>"])]}));
+console.log("D:" + renderEntries({...base, entries:[mk("", "unknown", "in.example.com", ["rule"])]}));`)
+	parts := strings.Split(out, "A:")[1]
+	a, rest, _ := strings.Cut(parts, "B:")
+	b, rest, _ := strings.Cut(rest, "C:")
+	c, d, _ := strings.Cut(rest, "D:")
+	want := "Added for nb.example.com; now kept for in.example.com via Lavoro → Lavoro Amm. The marker is updated on the next cycle."
+	if !strings.Contains(a, want) {
+		t.Errorf("relabel line missing, want %q:\n%s", want, a)
+	}
+	if strings.Contains(a, "not the one that now wants it") {
+		t.Errorf("the old line is still drawn:\n%s", a)
+	}
+	if !strings.Contains(b, "Added for gone.example.com; now kept for a static address via rule. The marker is updated on the next cycle.") {
+		t.Errorf("relabel to static reads wrong:\n%s", b)
+	}
+	for _, bad := range []string{"<i>", "<u>", "<b>"} {
+		if strings.Contains(c, bad) {
+			t.Errorf("unescaped %q:\n%s", bad, c)
+		}
+	}
+	if !strings.Contains(c, "&lt;i&gt;y&lt;/i&gt;") {
+		t.Errorf("escaped target missing:\n%s", c)
+	}
+	if !strings.Contains(d, "Added without a named source; now kept for in.example.com") {
+		t.Errorf("empty owner reads wrong:\n%s", d)
 	}
 }
 
@@ -2156,7 +2245,7 @@ picks.forEach(p => console.log("pick " + p.join("/") + " " + JSON.stringify(S.ro
 console.log("req " + JSON.stringify([S.rowRemoveRequest("fqdn", "a.example", "r1"), S.rowRemoveRequest("provider", "cloudflare", "r1"),
   S.rowRemoveRequest("static", "10.0.0.0/24", "r1"), S.rowRemoveRequest("template", "t1", "r1")]));`)
 	for _, want := range []string{
-		"fqdn=remove", "provider=remove", "static=remove", "template=open,detach,unpack", "missing=detach",
+		"fqdn=remove", "provider=remove", "static=edit_note,remove", "template=open,detach,unpack", "missing=detach",
 		`pick remove/ {"confirm":"remove"}`, `pick confirm/remove {"run":"remove"}`, `pick cancel/remove {"close":true}`,
 		`pick detach/ {"confirm":"detach"}`, `pick confirm/detach {"run":"detach"}`, `pick open/ {"run":"open"}`,
 		`pick confirm/ {"close":true}`, `pick bogus/ {"close":true}`,
@@ -2516,7 +2605,8 @@ console.log("BAR " + E.renderEntries(fixture, {filter:"review"}));`)
 		`class="ui blue button" data-filter="review" data-focus="filter:review" aria-pressed="true">To review <span class="filterCount">4</span>`,
 		`>Managed <span class="filterCount">4</span>`,
 		`>Manual <span class="filterCount">3</span>`,
-		"Countries: IT",
+		"Countries (1)",
+		`<strong class="countryCode">IT</strong>`,
 	} {
 		if !strings.Contains(bar, want) {
 			t.Errorf("filtered view lacks %q:\n%s", want, bar)
@@ -2739,15 +2829,16 @@ console.log("job " + P.renderJobOutcomes({state:"done", outcomes:[
 // The wiring of the adoption: Adopt on a candidate and Adopt selected both
 // preview adopt_manual with the stored entries, confirm with Adopt through
 // api/adopt-manual with the preview's revision and entries, follow the job,
-// and close the dialog on a refusal (a 409 says the entries changed).
+// and close the dialog on a 409 (the entries changed); other refusals keep it
+// (TestAdoptRefusalKeepsTheDialogUnlessStale).
 func TestAdoptManualWiring(t *testing.T) {
 	app := appJS(t)
 	f := funcBody(t, app, "adoptManual")
 	for _, want := range []string{
 		`apiPost("./api/preview", { op: "adopt_manual", rule_id: rule, cidrs: ips.join(",") }`,
 		"adoptManualTitle(", "renderAdoptManual(", `"Adopt", function`,
-		`apiPost("./api/adopt-manual", { rule_id: rule, cidrs: ips.join(","), revision: preview.revision, entries: preview.entries }`,
-		"followJob(resp.job", `"Adopt failed", closeDialog)`,
+		`apiPost("./api/adopt-manual", { rule_id: rule, cidrs: ips.join(","), revision: preview.revision, entries: preview.entries, notes: adoptNotesJSON() }`,
+		"followJob(resp.job", `"Adopt failed", function (err, status)`,
 	} {
 		if !strings.Contains(f, want) {
 			t.Errorf("adoptManual lacks %s:\n%s", want, f)
@@ -5165,5 +5256,243 @@ console.log(P.renderAdoptManual({revision:"v", no_whitelist_change:true, rules:[
 		if !strings.Contains(l, "“Mario &amp; Co”") || strings.Contains(l, "&amp;amp;") {
 			t.Errorf("line %d does not show the comment decoded once:\n%s", i, l)
 		}
+	}
+}
+
+// --- editing a static's note from the Sources table ---------------------------
+
+// Edit note is offered on a static the page owns (the rule's own, or a
+// template's on its own page) and nowhere else: a static the rule reaches
+// through a template has no menu at all, the template's Open leads to it.
+func TestRowActionsOfferEditNoteOnStatics(t *testing.T) {
+	out := runSourcesScript(t, sourcesFixtureTemplates+`
+const acts = k => S.rowActions(k, false).map(a => a.value).join(",");
+["fqdn", "provider", "static", "template", "templatePage"].forEach(k => console.log(k + "=" + acts(k)));
+console.log("label " + S.rowActions("static", false)[0].label);
+console.log("pick " + JSON.stringify(S.rowMenuPick("edit_note", null)) + JSON.stringify(S.rowMenuPick("edit_note", null, true)));
+const cfg = {rule_id:"r", templates:["B"], static:[{cidr:"192.0.2.0/24", note:"own"}]};
+const html = S.renderSourcesTable(S.sourcesTableModel(cfg, null, templates, [], 0), {expandedTemplates:new Set(["B"])});
+const rows = html.split("<tr ").filter(r => r.indexOf("srcChild") >= 0);
+console.log("childRows " + rows.length + " childMenus " + rows.filter(r => r.indexOf("rowMenu") >= 0).length);
+console.log("ownEdit " + (html.match(/data-value="edit_note"/g) || []).length);`)
+	for _, want := range []string{"fqdn=remove", "provider=remove", "static=edit_note,remove", "template=open,detach,unpack",
+		"templatePage=rename,export,unpack_all,delete", "label Edit note",
+		`pick {"run":"edit_note"}{"run":"edit_note"}`, "childMenus 0", "ownEdit 1"} {
+		if !strings.Contains(out, want+"\n") && !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(out, "childRows ") || strings.Contains(out, "childRows 0 ") {
+		t.Errorf("the fixture drew no template-reached rows:\n%s", out)
+	}
+}
+
+// The editor puts the operator's text and the address through esc(), takes
+// Enter as Save and Escape as Cancel, and every control it draws has a
+// data-focus key, on the rule page and on the template page alike.
+func TestNoteEditorEscapes(t *testing.T) {
+	out := runTemplatePageScript(t, `
+const note = '"><img src=x onerror=1> <b>n</b>';
+const cidr = '192.0.2.1/32" onfocus="x';
+console.log(S.noteEditorHTML(cidr, note));
+const cfg = {rule_id:"r", static:[{cidr:cidr, note:note}, {cidr:"198.51.100.0/24", note:"keep"}]};
+console.log("RULE " + S.renderSourcesTable(S.sourcesTableModel(cfg, null, [], [], 0), {noteEditing: cidr}));
+const tpl = {id:"t", name:"T", static:[{cidr:cidr, note:note}, {cidr:"198.51.100.0/24", note:"keep"}]};
+console.log("TPL " + P.renderTemplateSourcesTable(P.templatePageModel(tpl, [tpl], [], []), {noteEditing: cidr}));
+console.log("keys " + ["Enter", "Escape", "a", "Tab"].map(k => S.noteEditorKey(k)).join(","));`)
+	for _, bad := range []string{"<img", "<b>n", `onfocus="x`} {
+		if strings.Contains(out, bad) {
+			t.Errorf("unescaped %q:\n%s", bad, out)
+		}
+	}
+	for _, want := range []string{
+		`value="&quot;&gt;&lt;img src=x onerror=1&gt; &lt;b&gt;n&lt;/b&gt;"`, `data-cidr="192.0.2.1/32&quot; onfocus=&quot;x"`,
+		"noteSave", "noteCancel", "noteInput", "keys save,cancel,,",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	// Only the row being edited turns into an editor.
+	for _, label := range []string{"RULE ", "TPL "} {
+		seg := strings.Split(out, label)[1]
+		if i := strings.Index(seg, "TPL "); i >= 0 {
+			seg = seg[:i]
+		}
+		if strings.Count(seg, `<input`) != 1 || !strings.Contains(seg, "keep") {
+			t.Errorf("%s: want exactly one editor and the other note intact:\n%s", label, seg)
+		}
+	}
+	tags := regexp.MustCompile(`<(a|button|summary|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`).FindAllString(out, -1)
+	kinds := map[string]bool{}
+	for _, tag := range tags {
+		kinds[strings.Fields(strings.TrimPrefix(tag, "<"))[0]] = true
+		if !strings.Contains(tag, "data-focus=") {
+			t.Errorf("focusable element without data-focus: %s", tag)
+		}
+	}
+	for _, k := range []string{"input", "button", "div"} {
+		if !kinds[k] {
+			t.Errorf("the fixture draws no <%s>; this guard no longer covers it", k)
+		}
+	}
+}
+
+// While a note is being typed the table is busy, like an open row menu: the
+// poll must not redraw it over the text.
+func TestNoteEditorKeepsBusy(t *testing.T) {
+	out := runSourcesScript(t, `
+const b = s => console.log(JSON.stringify(s) + "=" + S.tableBusy(s));
+b({menuOpen:false, noteEditing:null});
+b({menuOpen:true, noteEditing:null});
+b({menuOpen:false, noteEditing:"192.0.2.1/32"});
+b({menuOpen:true, noteEditing:"192.0.2.1/32"});
+b({});`)
+	for _, want := range []string{`{"menuOpen":false,"noteEditing":null}=false`, `{"menuOpen":true,"noteEditing":null}=true`,
+		`{"menuOpen":false,"noteEditing":"192.0.2.1/32"}=true`, `{}=false`} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	app, err := os.ReadFile("www/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"tableBusy(", "api/static/note", "noteEditorKey("} {
+		if !strings.Contains(string(app), want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+}
+
+// --- notes in the adopt dialog -------------------------------------------------
+
+// Each static to add is a note input prefilled with the derived note, keyed
+// by the stored form (opts.stored maps the canonical form to it), with the
+// placeholder when the comment was empty; the values are escaped, the input
+// carries data-focus, and the preview's own note text is gone.
+func TestAdoptDialogNoteInputs(t *testing.T) {
+	out := runPreviewScript(t, `
+const p = {revision:"v", no_whitelist_change:true, rules:[], copy:{added:{static:[
+  {cidr:"10.40.0.7/32", note:'say "hi" <b>&'}, {cidr:"10.40.0.8/32", note:""}]}}};
+console.log(P.renderAdoptManual(p, {ruleName, stored:{"10.40.0.7/32":"10.40.0.7"}}));`)
+	for _, want := range []string{
+		`class="adoptNote"`, `data-ip="10.40.0.7"`, `data-focus="adopt-note:10.40.0.7"`,
+		`value="say &quot;hi&quot; &lt;b&gt;&amp;"`,
+		`data-ip="10.40.0.8/32"`, `placeholder="add a description"`, `maxlength="200"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dialog lacks %s:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "<b>&") || strings.Contains(out, "· say") {
+		t.Errorf("a note is drawn raw or twice:\n%s", out)
+	}
+}
+
+// Confirm sends every input's current value as notes (JSON, keyed by the
+// stored form), and typing in one does not run the preview again.
+func TestAdoptConfirmSendsNotes(t *testing.T) {
+	app := appJS(t)
+	f := funcBody(t, app, "adoptManual")
+	if !strings.Contains(f, "notes: adoptNotesJSON()") {
+		t.Errorf("the confirmation does not send the notes:\n%s", f)
+	}
+	if !strings.Contains(f, "{ duplicates, stored }") {
+		t.Errorf("adoptManual does not pass the stored forms to the dialog:\n%s", f)
+	}
+	g := funcBody(t, app, "adoptNotesJSON")
+	for _, want := range []string{`.adoptNote`, `data-ip`, "JSON.stringify"} {
+		if !strings.Contains(g, want) {
+			t.Errorf("adoptNotesJSON lacks %s:\n%s", want, g)
+		}
+	}
+	if strings.Contains(app, `".adoptNote"`+", preview") || strings.Contains(app, `.on("input", ".adoptNote"`) {
+		t.Error("editing a note must not be wired to anything")
+	}
+}
+
+// Carried from the note editor's review: the editor closes after the reload
+// whether or not it succeeds, and a second Save while one is in flight is
+// ignored.
+func TestNoteSaveIsGuardedAndAlwaysClosesTheEditor(t *testing.T) {
+	f := funcBody(t, appJS(t), "saveNoteEdit")
+	if !strings.Contains(f, ".always(") || strings.Contains(f, ".done(") {
+		t.Errorf("the editor must close with .always:\n%s", f)
+	}
+	if !strings.Contains(f, "noteSaving") {
+		t.Errorf("no in-flight guard on Save:\n%s", f)
+	}
+}
+
+// Both note inputs sit in a Fomantic `ui mini input`: Zoraxy's darktheme.css
+// themes `.ui.input input` and nothing bare, so a bare input is a white box in
+// dark mode (seen in real Zoraxy 3.3.5, 20/12/2026).
+func TestNoteInputsAreFomanticInputs(t *testing.T) {
+	editor := runTemplatePageScript(t, `console.log(S.noteEditorHTML("10.40.0.9/32", "n"));`)
+	if !regexp.MustCompile(`<span class="ui mini input"><input type="text" class="noteInput"`).MatchString(editor) {
+		t.Errorf("the static note editor's input is not inside a ui input:\n%s", editor)
+	}
+	dialog := runPreviewScript(t, `
+const p = {revision:"v", no_whitelist_change:true, rules:[], copy:{added:{static:[{cidr:"10.40.0.8/32", note:""}]}}};
+console.log(P.renderAdoptManual(p, {ruleName, stored:{}}));`)
+	if !regexp.MustCompile(`<span class="ui mini input"><input type="text" class="adoptNote"`).MatchString(dialog) {
+		t.Errorf("the adopt dialog's note input is not inside a ui input:\n%s", dialog)
+	}
+}
+
+// A pasted tab or newline in a note is not a refusal: the panel turns every
+// control character into a space before posting, as noteFromComment does
+// server side, both in the adopt dialog and in the Sources note editor.
+func TestNoteTextFoldsControlCharacters(t *testing.T) {
+	out := runNodeScript(t, `const { noteText } = require("./www/html.js");
+console.log(JSON.stringify([noteText("a\tb"), noteText("x\r\ny"), noteText("p\u0085q\u007fr\u0001s"), noteText("plain é"), noteText(null)]));`)
+	if strings.TrimSpace(out) != `["a b","x  y","p q r s","plain é",""]` {
+		t.Errorf("noteText = %s", out)
+	}
+	app := appJS(t)
+	if g := funcBody(t, app, "adoptNotesJSON"); !strings.Contains(g, "noteText(") {
+		t.Errorf("adoptNotesJSON posts the raw value:\n%s", g)
+	}
+	if g := funcBody(t, app, "saveNoteEdit"); !strings.Contains(g, "noteText(") {
+		t.Errorf("saveNoteEdit posts the raw value:\n%s", g)
+	}
+}
+
+// A refused adoption keeps the dialog, and every note typed in it, open with
+// Adopt usable again; only a 409 (the preview is stale) closes it.
+func TestAdoptRefusalKeepsTheDialogUnlessStale(t *testing.T) {
+	f := funcBody(t, appJS(t), "adoptManual")
+	if strings.Contains(f, `"Adopt failed", closeDialog)`) {
+		t.Errorf("any refusal closes the dialog and loses the typed notes:\n%s", f)
+	}
+	for _, want := range []string{"409", "closeDialog()", `$("#dialogConfirmBtn").prop("disabled", false)`} {
+		if !strings.Contains(f, want) {
+			t.Errorf("adoptManual's refusal handler lacks %s:\n%s", want, f)
+		}
+	}
+}
+
+// The owner still wants the address beside the first source that does (no
+// relabel_to): "Comes from" names the owner with its own template paths, as
+// it does when the two agree, never the wanting source's.
+func TestEntriesViewShowsTheOwnersOwnPaths(t *testing.T) {
+	out := runEntriesScript(t, `
+const mk = o => ({ip:"203.0.113.7/32", canonical:"203.0.113.7/32", comment:"", managed:true, owner_kind:"fqdn", findings:[], ...o});
+const base = {rule_id:"r", analysed:true, incomplete:false, countries:[]};
+console.log("A:" + renderEntries({...base, entries:[mk({owner:"tpl.example.com", wanted_by:"home.example.com", via:["rule"], owner_via:["Lavoro → <b>Amm</b>"]})]}));
+console.log("B:" + renderEntries({...base, entries:[mk({owner:"tpl.example.com", wanted_by:"home.example.com", via:["Other"], owner_via:["rule", "Lavoro"]})]}));
+console.log("C:" + renderEntries({...base, entries:[mk({owner:"gone.example.com", wanted_by:"home.example.com", relabel_to:"home.example.com", via:["rule"], owner_via:["Lavoro"]})]}));`)
+	parts := strings.Split(out, "A:")[1]
+	a, rest, _ := strings.Cut(parts, "B:")
+	b, c, _ := strings.Cut(rest, "C:")
+	if !strings.Contains(a, "via Lavoro → &lt;b&gt;Amm&lt;/b&gt;") || strings.Contains(a, "<b>Amm") {
+		t.Errorf("the owner's own path is missing or unescaped:\n%s", a)
+	}
+	if !strings.Contains(b, "directly and via Lavoro") || strings.Contains(b, "Other") {
+		t.Errorf("want the owner's paths, not the wanting source's:\n%s", b)
+	}
+	if strings.Contains(c, "via Lavoro") {
+		t.Errorf("a relabelled entry shows its old owner's paths:\n%s", c)
 	}
 }

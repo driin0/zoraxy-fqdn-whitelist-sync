@@ -363,3 +363,25 @@ func TestAnalyseDecidesNoSourcesOnTheEffectiveRule(t *testing.T) {
 		t.Errorf("state = %q, want no_sources", v.State)
 	}
 }
+
+// When the marker's owner still wants the address but is not the first
+// source that does, the view carries the owner's own paths beside the
+// wanting source's, so the panel can say how the owner reaches the rule.
+func TestAnalyseCarriesTheOwnersOwnPaths(t *testing.T) {
+	cfg := &Config{Templates: []TemplateConfig{{ID: "t_aaaaaaaaaa", Name: "Lavoro", FQDNs: []string{"tpl.example.com"}}}}
+	rule := RuleConfig{FQDNs: []string{"home.example.com"}, Templates: []string{"t_aaaaaaaaaa"}}
+	res := &ReconcileResult{Desired: map[string]string{"203.0.113.7/32": "home.example.com", "203.0.113.8/32": "home.example.com"}}
+	ips := []WhitelistEntry{
+		ipEntry("203.0.113.7/32", MarkerPrefix+"tpl.example.com"),
+		ipEntry("203.0.113.8/32", MarkerPrefix+"home.example.com"),
+	}
+	v := viewOf(t, cfg, rule, ips, res)
+	e := entryByIP(t, v, "203.0.113.7/32")
+	if !reflect.DeepEqual(e.Via, []string{"rule"}) || !reflect.DeepEqual(e.OwnerVia, []string{"Lavoro"}) {
+		t.Errorf("via %v owner_via %v, want [rule] and [Lavoro]", e.Via, e.OwnerVia)
+	}
+	same := entryByIP(t, v, "203.0.113.8/32")
+	if b, _ := json.Marshal(same); !strings.Contains(string(b), `"owner_via":[]`) {
+		t.Errorf("owner_via must be an empty array when the owner is the wanting source: %s", b)
+	}
+}

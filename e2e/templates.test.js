@@ -215,9 +215,11 @@ test("release restores the original comment and the entry stays", opts, async ()
 // ---- the grace fix ------------------------------------------------------------
 
 // The office IP was a static first, so its entry carries the static marker;
-// then the FQDN took it over and the static went. Markers are never
-// rewritten, so during a DNS outage the FQDN's grace must hold an entry whose
-// marker names someone else.
+// then the FQDN took it over too. The static goes while the FQDN's DNS is
+// timing out: at the start of that cycle the marker still names the static,
+// so the FQDN's grace must hold an entry whose marker names someone else.
+// What this proves is that grace keeps the entry by address, whatever its
+// marker; which plugin marker the entry ends with is not what it checks.
 test("an office IP moved from a static to an FQDN survives a DNS timeout within grace", opts, async () => {
     await k.post("/api/source/add", { rule_id: RULE, kind: "static", value: "10.64.0.9" });
     await k.cycle();
@@ -225,19 +227,20 @@ test("an office IP moved from a static to an FQDN survives a DNS timeout within 
 
     answers[OFFICE_FQDN] = "10.64.0.9";
     await k.post("/api/source/add", { rule_id: RULE, kind: "fqdn", value: OFFICE_FQDN });
-    await k.cycle();
-    await k.post("/api/source/remove", { rule_id: RULE, kind: "static", value: "10.64.0.9/32" });
     let st = await k.cycle();
+    // The static still wants it, so its marker stays.
     assert.deepStrictEqual(await comments(RULE, "10.64.0.9/32"), [STATIC_MARKER],
         "the entry is no longer the static's: the case under test did not arise");
     assert.strictEqual(st.results.find(r => r.RuleID === RULE).Desired["10.64.0.9/32"], OFFICE_FQDN);
 
     answers[OFFICE_FQDN] = SILENT;
+    await k.post("/api/source/remove", { rule_id: RULE, kind: "static", value: "10.64.0.9/32" });
     st = await k.cycle();
     const res = st.results.find(r => r.RuleID === RULE);
     assert.ok(res.Grace && res.Grace[OFFICE_FQDN], "the FQDN is not in grace: " + JSON.stringify(res));
-    assert.deepStrictEqual(await comments(RULE, "10.64.0.9/32"), [STATIC_MARKER],
-        "the office IP was revoked during the DNS outage, inside the grace window");
+    const held = await comments(RULE, "10.64.0.9/32");
+    assert.strictEqual(held.length, 1, "the office IP was revoked during the DNS outage, inside the grace window");
+    assert.ok(held[0].startsWith("fqdn-sync:"), "the office IP is no longer the plugin's: " + held[0]);
 
     // The control: the same outage with no grace window revokes it, so the
     // survival above is the grace and not a cycle that removes nothing.

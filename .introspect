@@ -30,7 +30,7 @@
   {
    "method": "POST",
    "endpoint": "/plugin/api/whitelist/ip/add",
-   "reason": "Add resolved FQDN addresses, published CDN provider ranges, and static addresses configured in the plugin to the whitelist, and, when an administrator asks in the panel, rewrite the comment of an existing entry to adopt it as a plugin static or hand it back"
+   "reason": "Add resolved FQDN addresses, published CDN provider ranges, and static addresses configured in the plugin to the whitelist, rewrite the marker of a plugin entry to name the source that now wants it, and, when an administrator asks in the panel, rewrite the comment of an existing entry to adopt it as a plugin static or hand it back"
   },
   {
    "method": "POST",

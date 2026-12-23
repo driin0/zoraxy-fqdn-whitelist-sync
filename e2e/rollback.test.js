@@ -62,7 +62,8 @@ const comments = async (ruleID, ip) => find(await zx.whitelist(ruleID), ip).map(
 //   - the default rule's own FQDN own.rollback.test, which v1.2.1 reads too
 //   - a shared address: the default rule's own FQDN shared.rollback.test
 //     resolved to 10.74.0.1 first, the static 10.74.0.1 came after (so the
-//     entry carries the FQDN's marker), then the FQDN moved to 10.74.0.2.
+//     entry carries the FQDN's marker), then the FQDN moved to 10.74.0.2 and
+//     the cycle relabelled the entry for the static that still wants it.
 //     v1.2.1 decides by address, not by owner: it revokes 10.74.0.1.
 // It returns the second rule's id.
 async function setup() {
@@ -112,7 +113,9 @@ async function setup() {
     assert.deepStrictEqual(await comments(RULE, "10.73.0.5/32"), [STATIC_MARKER]);
     assert.deepStrictEqual(await comments(RULE, "10.72.0.1/32"), [`${STATIC_MARKER} Mario &amp; Co`]);
     assert.deepStrictEqual(await comments(RULE, "10.71.0.2/32"), [`fqdn-sync:${OWN_FQDN}`]);
-    assert.deepStrictEqual(await comments(RULE, "10.74.0.1/32"), [`fqdn-sync:${SHARED_FQDN}`], "the shared address lost its first marker");
+    // The FQDN no longer wants the address and the static does: the marker
+    // was rewritten in place to name the static.
+    assert.deepStrictEqual(await comments(RULE, "10.74.0.1/32"), [STATIC_MARKER], "the shared address was not relabelled for the static");
     assert.deepStrictEqual(await comments(RULE, "10.74.0.2/32"), [`fqdn-sync:${SHARED_FQDN}`], "the shared FQDN did not move");
     return rule2;
 }
@@ -155,8 +158,8 @@ test("without prepare rollback, v1.2.1 revokes statics, template entries and ado
     // The administrator's own entry, adopted, is lost with the rest: the harm
     // prepare rollback exists to prevent.
     assert.deepStrictEqual(await comments(RULE, "10.72.0.1/32"), []);
-    // The static under its own FQDN's marker goes too: v1.2.1 decides by
-    // address, and its FQDN no longer answers it.
+    // The shared address goes too: v1.2.1 decides by address, and the FQDN
+    // that first wrote it no longer answers it.
     assert.deepStrictEqual(await comments(RULE, "10.74.0.1/32"), [], "v1.2.1 kept the shared address");
     // What v1.2.1 knows it keeps.
     assert.deepStrictEqual(await comments(RULE, "10.71.0.2/32"), [`fqdn-sync:${OWN_FQDN}`]);
@@ -173,7 +176,7 @@ test("after prepare rollback, v1.2.1 leaves every rule's whitelist unchanged", o
     const job = await k.waitJob(queued.job);
     assert.deepStrictEqual(job.outcomes.filter(o => o.result === "failed"), [], JSON.stringify(job));
     // Released: the entries v1.2.1 would revoke, the adopted one with its
-    // original comment back, the static under the own FQDN's marker. Kept
+    // original comment back, the shared address. Kept
     // marked: the rule's own FQDNs' current addresses.
     for (const r of [RULE, rule2]) {
         assert.deepStrictEqual(await comments(r, "10.70.0.0/24"), ["released from fqdn-sync"]);

@@ -174,18 +174,18 @@ const expandedTemplates = new Set();
 // choice, perhaps confirming a removal: a redraw would close it, so the
 // drawing waits for the next poll. The focused control is found again after
 // a redraw by its data-focus key.
-function renderTable() {
+function renderTable(force) {
     if (currentRoute && currentRoute.kind === "template") {
-        renderTemplateTable();
+        renderTemplateTable(force);
         return;
     }
     const $t = $("#fqdnTable");
-    if ($t.find(".rowMenu.active").length > 0) return;
+    if (!force && tableBusy({ menuOpen: $t.find(".rowMenu.active").length > 0, noteEditing: noteEditingCidr() })) return;
     const prefix = currentRule + "\u0000";
     const openTemplates = new Set(Array.from(expandedTemplates)
         .filter(k => k.indexOf(prefix) === 0).map(k => k.slice(prefix.length)));
     const model = sourcesTableModel(cfgRule(currentRule), resultFor(currentRule), stateTemplates(), stateProviders());
-    const html = renderSourcesTable(model, { expanded: expandedSources, expandedTemplates: openTemplates, unreachable: !!unreachable });
+    const html = renderSourcesTable(model, { expanded: expandedSources, expandedTemplates: openTemplates, unreachable: !!unreachable, noteEditing: noteEditingCidr() });
     if (drawKeepingFocus($t, html)) initRowMenus($t);
 }
 
@@ -193,13 +193,73 @@ function renderTable() {
 // only when its HTML changes, never while one of its menus is open, the focus
 // found again by its data-focus key. Addresses are those of the rules the
 // template reaches.
-function renderTemplateTable() {
+function renderTemplateTable(force) {
     const tpl = editedTemplate();
     const $t = $("#templateTable");
-    if (!tpl || $t.find(".rowMenu.active").length > 0) return;
+    if (!tpl) return;
+    if (!force && tableBusy({ menuOpen: $t.find(".rowMenu.active").length > 0, noteEditing: noteEditingCidr() })) return;
     const results = reachedResults(tpl.id, cfgRules(), stateTemplates(), stateResults());
-    const html = renderTemplateSourcesTable(templatePageModel(tpl, stateTemplates(), stateProviders(), results), { expanded: expandedSources });
+    const html = renderTemplateSourcesTable(templatePageModel(tpl, stateTemplates(), stateProviders(), results), { expanded: expandedSources, noteEditing: noteEditingCidr() });
     if (drawKeepingFocus($t, html)) initRowMenus($t);
+}
+
+// --- editing a static's note ---
+// The static whose note is open in the table: {rule, template, cidr}, one of
+// rule/template set, the page it belongs to. It ends with the page: on any
+// other page it reads as null, and the table is not busy.
+let noteEditing = null;
+
+function noteEditingCidr() {
+    if (!noteEditing) return null;
+    const here = currentRoute && currentRoute.kind === "template"
+        ? noteEditing.template === currentTemplate && currentTemplate
+        : noteEditing.rule === currentRule && currentRule && !noteEditing.template;
+    if (!here) { noteEditing = null; return null; }
+    return noteEditing.cidr;
+}
+
+function noteTable() { return $(currentRoute && currentRoute.kind === "template" ? "#templateTable" : "#fqdnTable"); }
+
+// The stored note of a static the current page owns.
+function storedNote(cidr) {
+    const owner = currentRoute && currentRoute.kind === "template" ? editedTemplate() : cfgRule(currentRule);
+    const s = ((owner && owner.static) || []).find(x => x.cidr === cidr);
+    return s ? s.note || "" : null;
+}
+
+function startNoteEdit(cidr) {
+    if (storedNote(cidr) === null) return;
+    noteEditing = currentRoute && currentRoute.kind === "template"
+        ? { template: currentTemplate, cidr: cidr } : { rule: currentRule, cidr: cidr };
+    renderTable(true);
+    noteTable().find(".noteInput").first().trigger("focus").trigger("select");
+}
+
+function endNoteEdit(cidr) {
+    noteEditing = null;
+    renderTable(true);
+    noteTable().find("[data-focus]").filter(function () { return this.getAttribute("data-focus") === "menu:static:" + cidr; }).first().trigger("focus");
+}
+
+// Posts the note through the existing endpoint. On failure the input stays,
+// with what was typed, and the toast carries the server's message.
+let noteSaving = false; // a Save is in flight: Enter then a click must not post twice
+
+function saveNoteEdit($row) {
+    if (!noteEditing || noteSaving) return;
+    noteSaving = true;
+    const cidr = noteEditing.cidr;
+    const params = noteEditing.template ? { template_id: noteEditing.template } : { rule_id: noteEditing.rule };
+    params.cidr = cidr;
+    params.note = noteText($row.find(".noteInput").first().val());
+    apiPost("./api/static/note", params, () => {
+        notify("Note saved", true);
+        noteEditing = null;
+        noteSaving = false;
+        // Closed after the reload whatever it answers: a failed GET must not
+        // leave a stale editor behind.
+        loadState().always(() => endNoteEdit(cidr));
+    }, "Saving the note failed", () => { noteSaving = false; });
 }
 
 // Each row's ⋯ is a Semantic dropdown. Remove and Detach ask inside the menu
@@ -271,6 +331,7 @@ function rowMenuChoice($dd, value) {
         navigateTo({ kind: "template", id: id });
         return;
     }
+    if (pick.run === "edit_note") { startNoteEdit(id); return; }
     if (pick.run === "rename") { startRename(id); return; }
     if (pick.run === "delete") { deleteTemplate(); return; }
     if (pick.run === "unpack_all") { unpackEverywhere(); return; }
@@ -879,8 +940,9 @@ function confirmChange(endpoint, params, revision, done) {
 // rule become statics of the rule and the plugin's, in one confirmed step.
 // Preview first; Adopt confirms with the preview's revision and the
 // fingerprint of the entries it read, then the panel follows the adopt job.
-// A refusal closes the dialog with the server's words: a 409 says the
-// configuration or the rule's entries changed since the preview. While the
+// A refusal is toasted with the server's words. A 409 (the configuration or
+// the rule's entries changed since the preview) closes the dialog; any other
+// keeps it open, with the notes typed in it, and Adopt usable again. While the
 // preview is in flight Adopt and Adopt selected are drawn disabled
 // (adoptPreviewInFlight); a refusal, e.g. an entry no longer a candidate, is
 // toasted with its reason. The dialog names the duplicate spellings the job
@@ -898,17 +960,39 @@ function adoptManual(rule, ips) {
         settled();
         const ruleName = ruleNameOf(rule) || rule;
         const added = (preview.copy && preview.copy.added && preview.copy.added.static) || [];
-        const opts = Object.assign({}, previewNames("adopt_manual"), { duplicates });
+        // Each note input is keyed by the stored form the operator picked.
+        const stored = {};
+        ((entriesViewCache && entriesViewCache.entries) || []).forEach(e => {
+            if (ips.indexOf(e.ip) >= 0 && e.canonical && !(e.canonical in stored)) stored[e.canonical] = e.ip;
+        });
+        const opts = Object.assign({}, previewNames("adopt_manual"), { duplicates, stored });
         openDialog(adoptManualTitle(ips.length, ruleName), renderAdoptManual(preview, opts), "Adopt", function () {
-            apiPost("./api/adopt-manual", { rule_id: rule, cidrs: ips.join(","), revision: preview.revision, entries: preview.entries },
+            apiPost("./api/adopt-manual", { rule_id: rule, cidrs: ips.join(","), revision: preview.revision, entries: preview.entries, notes: adoptNotesJSON() },
                 function (resp) {
                     ips.forEach(ip => entriesSelection.delete(ip));
                     loadState();
                     followJob(resp.job, adoptManualTitle(ips.length, ruleName),
                         { ruleName: ruleNameOf, asked: added.map(st => st.cidr) });
-                }, "Adopt failed", closeDialog);
+                }, "Adopt failed", function (err, status) {
+                    // Stale preview: close, the operator starts again. Any
+                    // other refusal (a note refused, say) keeps the dialog and
+                    // what was typed in it, with Adopt usable again.
+                    if (status === 409) { closeDialog(); return; }
+                    $("#dialogConfirmBtn").prop("disabled", false);
+                });
         });
     }, "Preview failed", settled);
+}
+
+// The adopt dialog's note inputs, as the JSON adopt_manual takes: every
+// entry's current value, keyed by its stored form. Read when Adopt is
+// clicked, so typing never touches the preview.
+function adoptNotesJSON() {
+    const notes = {};
+    $("#dialogBody .adoptNote").each(function () {
+        notes[this.getAttribute("data-ip")] = noteText($(this).val());
+    });
+    return JSON.stringify(notes);
 }
 
 // --- the rule's ⋯: copy and save as template (copy.js) ---------------------
@@ -1355,6 +1439,16 @@ $(function () {
     };
     document.getElementById("fqdnTable").addEventListener("toggle", rememberAddrs, true);
     document.getElementById("templateTable").addEventListener("toggle", rememberAddrs, true);
+
+    // A static's note, edited in its row: Save or Enter posts it, Cancel or
+    // Escape puts the stored note back.
+    $("#fqdnTable, #templateTable").on("click", ".noteSave", function () { saveNoteEdit($(this).closest(".noteEditor")); });
+    $("#fqdnTable, #templateTable").on("click", ".noteCancel", function () { endNoteEdit($(this).attr("data-cidr")); });
+    $("#fqdnTable, #templateTable").on("keydown", ".noteInput", function (ev) {
+        const act = noteEditorKey(ev.key);
+        if (act === "save") { ev.preventDefault(); saveNoteEdit($(this).closest(".noteEditor")); }
+        if (act === "cancel") { ev.preventDefault(); endNoteEdit($(this).attr("data-cidr")); }
+    });
 
     $("#refreshBtn").on("click", function () {
         // /api/refresh has no application error path of its own — it always

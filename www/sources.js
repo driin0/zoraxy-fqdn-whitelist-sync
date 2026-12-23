@@ -262,7 +262,9 @@ function sourcesTableModel(cfg, res, templates, available, now) {
 
 // --- the row menu -----------------------------------------------------------------
 
-// What a row's ⋯ offers: Remove for a source; Open, Detach and Unpack here
+// What a row's ⋯ offers: Remove for a source, and Edit note first for a static
+// (the rule's own, or a template's on its page: a static a rule reaches through
+// a template has no ⋯ at all); Open, Detach and Unpack here
 // for a template (on a rule and on a parent template's page alike), Detach
 // only for one that no longer exists. "templatePage" is the template page's
 // own ⋯, next to its name: Rename, Export (the template and every template it
@@ -277,6 +279,7 @@ function rowActions(kind, missing) {
         return missing ? [{ value: "detach", label: "Detach" }]
             : [{ value: "open", label: "Open" }, { value: "detach", label: "Detach" }, { value: "unpack", label: "Unpack here" }];
     }
+    if (kind === "static") return [{ value: "edit_note", label: "Edit note" }, { value: "remove", label: "Remove" }];
     return [{ value: "remove", label: "Remove" }];
 }
 
@@ -303,7 +306,7 @@ function rowConfirmItemsHTML(action, name) {
 // and the rule's ⋯ (copy.js) open their own dialog, which is the question.
 // The two exports only download a file: nothing to ask.
 const ROW_RUN_AT_ONCE = ["open", "rename", "delete", "unpack", "unpack_all", "copy_sources", "copy_manual", "template_from_rule",
-    "export", "export_rule"];
+    "export", "export_rule", "edit_note"];
 
 function rowMenuPick(value, pending, previewed) {
     if (ROW_RUN_AT_ONCE.indexOf(value) >= 0) return { run: value };
@@ -366,8 +369,36 @@ function sourceRowHTML(src, name, st, sub, actions, opts) {
         '<td class="rowActions">' + (actions || "") + "</td></tr>";
 }
 
-function staticSub(note) {
+function staticSub(note, editing, cidr) {
+    if (editing) return "Static · " + noteEditorHTML(cidr, note);
     return "Static" + (note ? " · " + srcEsc(note) : "");
+}
+
+// --- editing a static's note ------------------------------------------------------
+
+// The note line of a static row while it is being edited: the input, prefilled
+// with the stored note, and Save and Cancel. cidr is the stored canonical form,
+// which the handlers send back. Everything through esc().
+function noteEditorHTML(cidr, note) {
+    const c = srcEsc(cidr);
+    return '<span class="noteEditor">' +
+        '<span class="ui mini input"><input type="text" class="noteInput" value="' + srcEsc(note || "") + '" data-cidr="' + c + '"' +
+        ' aria-label="Note for ' + c + '" placeholder="Note" data-focus="note:input:' + c + '"></span>' +
+        ' <button class="ui mini basic button noteSave" type="button" data-cidr="' + c + '" data-focus="note:save:' + c + '">Save</button>' +
+        ' <button class="ui mini basic button noteCancel" type="button" data-cidr="' + c + '" data-focus="note:cancel:' + c + '">Cancel</button>' +
+        "</span>";
+}
+
+// What a key does in the note input: Enter saves, Escape cancels.
+function noteEditorKey(key) {
+    return key === "Enter" ? "save" : key === "Escape" ? "cancel" : "";
+}
+
+// Whether the poll must leave a sources table alone: a row menu is open, or a
+// note is being typed. A redraw would close the one and put the stored note
+// back over the other.
+function tableBusy(s) {
+    return !!(s && (s.menuOpen || (s.noteEditing !== null && s.noteEditing !== undefined)));
 }
 
 function templateRowHTML(row, opts) {
@@ -428,7 +459,7 @@ function renderSourcesTable(model, opts) {
     }
     return rows.map(row => {
         if (row.kind === "template") return templateRowHTML(row, o);
-        const sub = row.kind === "static" ? staticSub(row.note) : "";
+        const sub = row.kind === "static" ? staticSub(row.note, o.noteEditing === row.value, row.value) : "";
         return sourceRowHTML(row, row.name, row.status, sub, rowMenuHTML(row), { expanded: o.expanded });
     }).join("");
 }
@@ -445,7 +476,7 @@ if (typeof module !== "undefined" && module.exports) {
         statusLabel, shortenAddress, addressListHTML, offlineNote,
         fqdnStatus, providerStatus, sourceStatus, effectiveSources,
         templateRowModel, sourcesTableModel, renderSourcesTable, renderStaticRow,
-        rowActions, rowMenuItemsHTML, rowConfirmItemsHTML, rowMenuPick, rowRemoveRequest, rowMenuHTML,
+        rowActions, noteEditorHTML, noteEditorKey, tableBusy, rowMenuItemsHTML, rowConfirmItemsHTML, rowMenuPick, rowRemoveRequest, rowMenuHTML,
         SOURCE_ICON, SOURCE_NOUN,
     };
 }
