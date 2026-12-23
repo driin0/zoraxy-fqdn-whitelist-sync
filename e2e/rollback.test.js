@@ -88,6 +88,11 @@ async function setup() {
         await k.previewAndApply("/api/template/attach", "attach", { rule_id: r, id: office });
     }
     await k.post("/api/source/add", { rule_id: RULE, kind: "static", value: "10.73.0.5" });
+    // The add above starts a cycle on its config, without the static below.
+    // Let it finish first: one that resolved the shared FQDN after the answer
+    // moved would find 10.74.0.1 wanted by nobody and revoke it, and the
+    // static would bring it back under its own marker.
+    await k.cycle();
     assert.deepStrictEqual(await comments(RULE, "10.74.0.1/32"), [`fqdn-sync:${SHARED_FQDN}`]);
     await k.post("/api/source/add", { rule_id: RULE, kind: "static", value: "10.74.0.1" });
     answers[SHARED_FQDN] = "10.74.0.2";

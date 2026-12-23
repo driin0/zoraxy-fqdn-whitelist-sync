@@ -268,6 +268,19 @@ function rowMenuChoice($dd, value) {
     }
     if (pick.run === "rename") { startRename(id); return; }
     if (pick.run === "delete") { deleteTemplate(); return; }
+    if (pick.run === "dissolve_all") { dissolveEverywhere(); return; }
+    // The rule's ⋯ (copy.js): each opens its dialog with a picker.
+    if (COPY_OPS[pick.run]) { openCopyDialog(pick.run); return; }
+    if (pick.run === "dissolve") {
+        // Into the page the row is on: the rule, or the parent template.
+        const parent = onTemplate ? editedTemplate() : null;
+        if (onTemplate && !parent) return;
+        const req = parent
+            ? dissolveRequest(id, templateName(id, stateTemplates()), { template_id: parent.id }, parent.name)
+            : dissolveRequest(id, templateName(id, stateTemplates()), { rule_id: rule }, ruleNameOf(rule) || rule);
+        previewChange(req.op, req.params, req.endpoint, req.title);
+        return;
+    }
     if (onTemplate) {
         const tpl = editedTemplate();
         if (!tpl) return;
@@ -384,9 +397,22 @@ function deleteTemplate() {
     const tpl = editedTemplate();
     if (!tpl) return;
     previewChange("template_delete", { id: tpl.id }, "./api/template/delete", "Delete template " + tpl.name, null, function (err) {
+        // The way out of a refusal: its sources move into every user, then
+        // it is deleted. The button opens that preview.
         openDialog("Cannot delete " + tpl.name,
-            renderDeleteRefusal(err, templateReferrerItems(tpl.id, cfgRules(), stateTemplates(), rulesCache)), null, null);
+            renderDeleteRefusal(err, templateReferrerItems(tpl.id, cfgRules(), stateTemplates(), rulesCache)),
+            "Dissolve everywhere", dissolveEverywhere, "Close");
     });
+}
+
+// Dissolve the template shown into every rule and template that uses it, then
+// delete it: previewed, like any template change. Once it is gone the next
+// state answer moves the route to the fallback page.
+function dissolveEverywhere() {
+    const tpl = editedTemplate();
+    if (!tpl) { closeDialog(); return; }
+    const req = dissolveAllRequest(tpl);
+    previewChange(req.op, req.params, req.endpoint, req.title, null, closeDialog);
 }
 
 // The rule's header, its tabs and which tab's pane is shown. Until /api/state
@@ -704,6 +730,7 @@ function openDialog(title, bodyHTML, confirmLabel, onConfirm, cancelLabel) {
 function closeDialog() {
     dialogSeq++;
     dialogConfirm = null;
+    copyFlow = null;
     hideDialog();
     $("#dialogBody").empty();
 }
@@ -722,13 +749,28 @@ function previewChange(op, params, endpoint, title, done, onFail) {
 
 function ruleNameOf(id) { const r = ruleInfo(id); return r ? r.name : null; }
 
+// How a preview names rules, templates and providers; op words a copy
+// report for the operation it previews.
+function previewNames(op) {
+    return {
+        op: op,
+        ruleName: ruleNameOf,
+        templateName: id => templateName(id, stateTemplates()),
+        providerName: id => providerName(id, stateProviders()),
+    };
+}
+
 // An attach to a rule can adopt the manual entries equal to the template's
 // statics in the same confirmation: api/adopt saves the attach under the
 // preview's revision first, then queues the adoption. Any other change, or an
 // attach with nothing ticked, is saved as itself.
 function openPreview(op, params, endpoint, title, preview, done) {
     const adoption = op === "attach" && params.rule_id ? { templateName: templateName(params.id, stateTemplates()) } : null;
-    openDialog(title, renderPreview(preview, { ruleName: ruleNameOf, adoption: adoption }), "Confirm", function () {
+    // Dissolve here names where the sources go: the rule, or the parent template.
+    const target = params.rule_id ? (ruleNameOf(params.rule_id) || params.rule_id)
+        : params.template_id ? templateName(params.template_id, stateTemplates()) : "";
+    const intro = op === "dissolve" || op === "dissolve_all" ? dissolveIntro(op, target) : "";
+    openDialog(title, intro + renderPreview(preview, $.extend(previewNames(op), { adoption: adoption })), previewConfirmLabel(op), function () {
         const cidrs = adoption
             ? $("#dialogBody .adoptCidr:checked").map(function () { return $(this).attr("data-cidr"); }).get()
             : [];
@@ -785,13 +827,88 @@ function followJob(id, title, opts) {
     setTimeout(tick, 300);
 }
 
+// done receives the answer: Save as template opens the template it made. A
+// refusal closes the dialog with the server's words -- a stale revision, or
+// manual entries changed since the preview -- and the operator previews again.
 function confirmChange(endpoint, params, revision, done) {
-    apiPost(endpoint, $.extend({}, params, { revision: revision }), function () {
+    apiPost(endpoint, $.extend({}, params, { revision: revision }), function (resp) {
         closeDialog();
         notify("Saved", true);
-        if (done) done();
+        if (done) done(resp);
         loadState();
     }, "Save failed", closeDialog);
+}
+
+// --- the rule's ⋯: copy and save as template (copy.js) ---------------------
+//
+// One dialog: a picker, Preview, then Confirm. Confirm waits for a preview
+// that adds something (copyConfirmable), and any change to the picker takes
+// the preview back. The dialog is drawn once on opening; the poll never
+// touches #dialogBody, so the picker keeps what the operator chose. copyFlow
+// is the dialog's own state, null when another dialog is shown.
+let copyFlow = null; // {op, rule, dialog, seq, params, preview}
+
+function openCopyDialog(op) {
+    const rule = currentRule;
+    const choices = copyPickerChoices(rulesCache, currentRule);
+    openDialog(COPY_OPS[op].title, copyDialogHTML(op, choices), COPY_OPS[op].confirm, copyConfirm);
+    $("#dialogConfirmBtn").prop("disabled", true);
+    copyFlow = { op: op, rule: rule, dialog: dialogSeq, seq: 0, params: null, preview: null };
+    $("#dialogBody").find(".copyFrom, .copyName").first().trigger("focus");
+}
+
+function copyPicked() {
+    return {
+        from: String($("#dialogBody .copyFrom").val() || ""),
+        name: String($("#dialogBody .copyName").val() || ""),
+        withManual: $("#dialogBody .copyWithManual").prop("checked") === true,
+    };
+}
+
+// A changed choice is a different change: the old preview no longer says
+// what Confirm would save.
+function copyPickerChanged() {
+    if (!copyFlow || copyFlow.dialog !== dialogSeq) return;
+    copyFlow.seq++;
+    copyFlow.preview = null;
+    copyFlow.params = null;
+    $("#dialogBody .copyResult").empty();
+    $("#dialogConfirmBtn").prop("disabled", true);
+}
+
+function copyRunPreview() {
+    if (!copyFlow || copyFlow.dialog !== dialogSeq) return;
+    const flow = copyFlow;
+    const params = copyParams(flow.op, flow.rule, copyPicked());
+    if (!params) {
+        notify(flow.op === "template_from_rule" ? "Enter a template name" : "Choose a rule", false);
+        return;
+    }
+    copyPickerChanged();
+    const seq = flow.seq;
+    $("#dialogBody .copyResult").html('<div class="muted">Previewing…</div>');
+    apiPost("./api/preview", $.extend({ op: flow.op }, params), function (preview) {
+        // An answer to an older choice, or to a dialog since closed, is dropped.
+        if (flow !== copyFlow || seq !== copyFlow.seq || flow.dialog !== dialogSeq) return;
+        flow.params = params;
+        flow.preview = preview;
+        $("#dialogBody .copyResult").html(renderPreview(preview, previewNames(flow.op)));
+        $("#dialogConfirmBtn").prop("disabled", !copyConfirmable(preview));
+    }, "Preview failed", function (err) {
+        if (flow !== copyFlow || seq !== copyFlow.seq || flow.dialog !== dialogSeq) return;
+        $("#dialogBody .copyResult").html('<div class="ui warning message">' + esc(err) + "</div>");
+    });
+}
+
+function copyConfirm() {
+    const flow = copyFlow;
+    if (!flow || !flow.preview || !copyConfirmable(flow.preview)) return;
+    const preview = flow.preview;
+    const done = flow.op === "template_from_rule"
+        // After the state that knows it, or the route would not resolve.
+        ? function (resp) { if (resp && resp.id) loadState().done(() => navigateTo({ kind: "template", id: resp.id })); }
+        : null;
+    confirmChange(COPY_OPS[flow.op].endpoint, copyConfirmParams(flow.params, preview), preview.revision, done);
 }
 
 $(function () {
@@ -928,6 +1045,18 @@ $(function () {
     // A link in the dialog (a refused delete names who uses the template)
     // goes to that page, and the dialog is done.
     $("#dialogBody").on("click", "a[href^='#']", closeDialog);
+
+    // The copy dialogs' picker (copy.js copyDialogHTML).
+    $("#dialogBody").on("change input", ".copyFrom, .copyName, .copyWithManual", copyPickerChanged);
+    $("#dialogBody").on("click", ".copyPreviewBtn", copyRunPreview);
+    $("#dialogBody").on("keydown", ".copyName", function (ev) {
+        if (ev.key === "Enter") { ev.preventDefault(); copyRunPreview(); }
+    });
+
+    // The rule's ⋯ in the header: drawn once, opened and answered like a
+    // row's ⋯ (initRowMenus, rowMenuChoice).
+    $("#ruleMenuSlot").html(ruleMenuHTML());
+    initRowMenus($("#ruleMenuSlot"));
 
     $("#dialogConfirmBtn").on("click", function () {
         if (!dialogConfirm) return;

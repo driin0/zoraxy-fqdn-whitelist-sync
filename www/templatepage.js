@@ -217,18 +217,19 @@ function templateReferrerItems(id, cfgRules, templates, rules) {
             .map(t => ({ kind: "template", id: t.id, name: t.name })));
 }
 
-// The dialog of a refused delete: the server's own words, then who uses the
-// template, each linking to its page, where it can be detached.
+// The dialog of a refused delete: who uses the template, each linking to its
+// page, where it can be detached; the dialog's button dissolves it instead.
+// The server's in-use refusal names users by id, so when the panel can list
+// them by name the list replaces it; any other refusal is shown as said.
 function renderDeleteRefusal(err, referrers) {
     const refs = referrers || [];
-    let html = "<p>" + tpEsc(err) + "</p>";
-    if (refs.length > 0) {
-        html += "<p>Used directly by:</p><ul>" + refs.map(r =>
-            '<li><a href="' + tpEsc(tpHref({ kind: r.kind, id: r.id })) + '" data-focus="ref:' + tpEsc(r.kind + ":" + r.id) + '">' +
-            tpEsc(r.name) + '</a> <span class="muted">' + (r.kind === "rule" ? "rule" : "template") + "</span></li>").join("") +
-            '</ul><p class="muted">Detach it from each of these first.</p>';
-    }
-    return html;
+    const inUse = /is still used/.test(String(err));
+    if (refs.length === 0) return "<p>" + tpEsc(err) + "</p>";
+    return (inUse ? "" : "<p>" + tpEsc(err) + "</p>") + "<p>It is still used directly by:</p><ul>" + refs.map(r =>
+        '<li><a href="' + tpEsc(tpHref({ kind: r.kind, id: r.id })) + '" data-focus="ref:' + tpEsc(r.kind + ":" + r.id) + '">' +
+        tpEsc(r.name) + '</a> <span class="muted">' + (r.kind === "rule" ? "rule" : "template") + "</span></li>").join("") +
+        '</ul><p class="muted">Detach it from each of these, or dissolve it everywhere: its sources become each one\'s own ' +
+        "and it is deleted, with no whitelist change.</p>";
 }
 
 // Whether the poll must leave the template's heading alone: its ⋯ is open,

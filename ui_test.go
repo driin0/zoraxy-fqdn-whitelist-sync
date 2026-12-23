@@ -2128,7 +2128,7 @@ picks.forEach(p => console.log("pick " + p.join("/") + " " + JSON.stringify(S.ro
 console.log("req " + JSON.stringify([S.rowRemoveRequest("fqdn", "a.example", "r1"), S.rowRemoveRequest("provider", "cloudflare", "r1"),
   S.rowRemoveRequest("static", "10.0.0.0/24", "r1"), S.rowRemoveRequest("template", "t1", "r1")]));`)
 	for _, want := range []string{
-		"fqdn=remove", "provider=remove", "static=remove", "template=open,detach", "missing=detach",
+		"fqdn=remove", "provider=remove", "static=remove", "template=open,detach,dissolve", "missing=detach",
 		`pick remove/ {"confirm":"remove"}`, `pick confirm/remove {"run":"remove"}`, `pick cancel/remove {"close":true}`,
 		`pick detach/ {"confirm":"detach"}`, `pick confirm/detach {"run":"detach"}`, `pick open/ {"run":"open"}`,
 		`pick confirm/ {"close":true}`, `pick bogus/ {"close":true}`,
@@ -2797,7 +2797,8 @@ console.log(P.renderTemplateHeading(tpl, summary, {renaming: true}));
 console.log(P.renderReaches(P.templateReachChips(tpl.id, cfgRules, templates, results, rules)));
 console.log(P.renderReaches([]));
 console.log(P.renderTemplateSourcesTable(P.templatePageModel(tpl, templates, available, P.reachedResults(tpl.id, cfgRules, templates, results)), {}));
-console.log(P.renderDeleteRefusal('template "<b>Tpl</b>" is still used by rule "r<1>": detach it first <script>', P.templateReferrerItems(tpl.id, cfgRules, templates, rules)));`)
+console.log(P.renderDeleteRefusal('template "<b>Tpl</b>" is still used by rule "r<1>": detach it first <script>', P.templateReferrerItems(tpl.id, cfgRules, templates, rules)));
+console.log(P.renderDeleteRefusal('Zoraxy answered <script>', P.templateReferrerItems(tpl.id, cfgRules, templates, rules)));`)
 	for _, bad := range []string{"<b>Tpl", "<u>", "<i>Rule", "<s>", "<em>", "<img", `/32" onclick`, "x<b>.", "<script>", `"t"1"`, "r<1>"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("unescaped %q:\n%s", bad, out)
@@ -2843,7 +2844,7 @@ console.log("req " + JSON.stringify([P.templateRowRequest("template", "LA", tpl,
   P.templateRowRequest("static", "192.0.2.7/32", tpl, templates, available)]));
 console.log("refs " + JSON.stringify(P.templateReferrerItems("L", cfgRules, templates, rules)));`)
 	for _, want := range []string{
-		"page=rename,delete",
+		"page=rename,dissolve_all,delete",
 		`pick rename//false {"run":"rename"}`, `pick delete//false {"run":"delete"}`,
 		`pick remove//true {"run":"remove"}`, `pick detach//true {"run":"detach"}`,
 		`pick remove//false {"confirm":"remove"}`, `pick open//true {"run":"open"}`,
@@ -3648,5 +3649,418 @@ func TestNarrowFrameFindingsStayFixed(t *testing.T) {
 	start := funcBody(t, string(r), "startRouter")
 	if !strings.Contains(start, `$("#navRules, #navTemplates").on("click", "a.navRule, a.navTemplate"`) || !strings.Contains(start, `this.getAttribute("href") !== location.hash`) {
 		t.Errorf("the compact list does not close on the link to the page already shown:\n%s", start)
+	}
+}
+
+// --- copy, save as template and dissolve from the menus ------
+
+func runCopyScript(t *testing.T, body string) string {
+	t.Helper()
+	return runNodeScript(t, `const C = require("./www/copy.js");
+const P = require("./www/preview.js");
+const S = require("./www/sources.js");
+`+body)
+}
+
+// A copy report in the five groups of the brief, in its order: what will be
+// added, by kind; what is already there; the note conflicts; what was skipped
+// with its reason; the notes shortened. Templates and providers are named.
+func TestCopyReportRendersEveryGroup(t *testing.T) {
+	out := runCopyScript(t, `
+const report = {
+  added: {templates:["t1"], fqdns:["vpn.example.net"], providers:["cloudflare"], static:[{cidr:"192.0.2.0/24", note:"office"}]},
+  already_present: {templates:[], fqdns:["old.example.net"], providers:[], static:[{cidr:"198.51.100.7/32", note:""}]},
+  note_conflicts: [{cidr:"198.51.100.7/32", kept:"home", discarded:"house"}],
+  skipped: [{entry:"203.0.113.*", reason:"not an address or CIDR"}],
+  shortened_notes: ["192.0.2.0/24"],
+};
+const opts = {templateName: id => id === "t1" ? "Lavoro" : id, providerName: id => id === "cloudflare" ? "Cloudflare" : id};
+console.log(P.renderCopyReport(report, opts));
+console.log("---");
+console.log(P.renderPreview({revision:"r", no_whitelist_change:true, rules:[], copy:report}, opts));`)
+	parts := strings.SplitN(out, "---", 2)
+	rep, prev := parts[0], parts[1]
+	order := []string{"Will be added (4)", "Lavoro", "vpn.example.net", "Cloudflare", "192.0.2.0/24", "office",
+		"Already there (2)", "old.example.net", "198.51.100.7/32",
+		"kept «home», dropped «house»",
+		"Skipped (1)", "203.0.113.*", "not an address or CIDR",
+		"Notes shortened (1)"}
+	last := -1
+	for _, want := range order {
+		i := strings.Index(rep[last+1:], want)
+		if i < 0 {
+			t.Fatalf("report lacks %q after position %d:\n%s", want, last, rep)
+		}
+		last += 1 + i
+	}
+	for _, kind := range []string{"Template", "FQDN", "Provider", "Static"} {
+		if !strings.Contains(rep, kind) {
+			t.Errorf("report does not name the kind %s:\n%s", kind, rep)
+		}
+	}
+	if strings.Contains(rep, "Nothing to add") {
+		t.Errorf("a report that adds something says nothing to add:\n%s", rep)
+	}
+	// Appended to the preview, under its headline.
+	no, will := strings.Index(prev, "No whitelist changes"), strings.Index(prev, "Will be added")
+	if no < 0 || will < 0 || no > will {
+		t.Errorf("the no-whitelist-change headline must come first, then the report:\n%s", prev)
+	}
+	// Nothing added: said, and the empty groups are not drawn.
+	out = runCopyScript(t, `
+const empty = {templates:[], fqdns:[], providers:[], static:[]};
+console.log(P.renderCopyReport({added:empty, already_present:empty, note_conflicts:[], skipped:[], shortened_notes:[]}, {}));
+console.log("---");
+console.log(P.renderPreview({revision:"r", no_whitelist_change:true, rules:[]}, {}));`)
+	parts = strings.SplitN(out, "---", 2)
+	if !strings.Contains(parts[0], "Nothing to add") {
+		t.Errorf("an empty report does not say nothing to add:\n%s", parts[0])
+	}
+	for _, gone := range []string{"Already there", "Skipped", "Notes shortened", "kept «"} {
+		if strings.Contains(parts[0], gone) {
+			t.Errorf("an empty report draws %q:\n%s", gone, parts[0])
+		}
+	}
+	if strings.Contains(parts[1], "Will be added") || strings.Contains(parts[1], "Nothing to add") {
+		t.Errorf("a preview without a copy report draws one:\n%s", parts[1])
+	}
+}
+
+func TestCopyReportEscapes(t *testing.T) {
+	out := runCopyScript(t, `
+const x = "<img src=x onerror=y>";
+const report = {
+  added: {templates:["<b>t</b>"], fqdns:[x], providers:[x], static:[{cidr:x, note:x}]},
+  already_present: {templates:[x], fqdns:[x], providers:[x], static:[{cidr:x, note:x}]},
+  note_conflicts: [{cidr:x, kept:x, discarded:x}],
+  skipped: [{entry:x, reason:x}],
+  shortened_notes: [x],
+};
+console.log(P.renderCopyReport(report, {templateName: id => id, providerName: id => id}));
+console.log(P.renderCopyReport(report, {}));`)
+	for _, bad := range []string{"<img", "<b>t"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("unescaped %q:\n%s", bad, out)
+		}
+	}
+	if !strings.Contains(out, "&lt;img src=x onerror=y&gt;") || !strings.Contains(out, "&lt;b&gt;t&lt;/b&gt;") {
+		t.Errorf("escaped values missing:\n%s", out)
+	}
+}
+
+// A template row's ⋯ offers Dissolve here beside Open and Detach, on a rule
+// and on a parent template's page alike; a missing template can only be
+// detached. Its preview is its confirmation, so the menu asks nothing.
+func TestRowActionsOfferDissolveHere(t *testing.T) {
+	out := runCopyScript(t, `
+console.log("labels " + S.rowActions("template", false).map(a => a.label).join(","));
+console.log("missing " + S.rowActions("template", true).map(a => a.value).join(","));
+console.log("pick " + JSON.stringify([S.rowMenuPick("dissolve", null, false), S.rowMenuPick("dissolve", null, true)]));
+console.log("rule " + JSON.stringify(C.dissolveRequest("t1", "Lavoro", {rule_id:"r1"}, "Ufficio")));
+console.log("tpl " + JSON.stringify(C.dissolveRequest("t1", "Lavoro", {template_id:"p1"}, "Partner")));
+console.log("label " + C.previewConfirmLabel("dissolve") + "|" + C.previewConfirmLabel("attach"));`)
+	for _, want := range []string{
+		"labels Open,Detach,Dissolve here",
+		"missing detach",
+		`pick [{"run":"dissolve"},{"run":"dissolve"}]`,
+		`rule {"op":"dissolve","params":{"rule_id":"r1","id":"t1"},"endpoint":"./api/template/dissolve","title":"Dissolve Lavoro into Ufficio"}`,
+		`tpl {"op":"dissolve","params":{"template_id":"p1","id":"t1"},"endpoint":"./api/template/dissolve","title":"Dissolve Lavoro into Partner"}`,
+		"label Dissolve here|Confirm",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The template page's ⋯: Rename, Dissolve everywhere, Delete; a refused
+// Delete offers Dissolve everywhere, which opens its preview.
+func TestTemplatePageActionsOfferDissolveEverywhere(t *testing.T) {
+	out := runCopyScript(t, `
+console.log("labels " + S.rowActions("templatePage", false).map(a => a.label).join(","));
+console.log("pick " + JSON.stringify(S.rowMenuPick("dissolve_all", null, true)));
+console.log("req " + JSON.stringify(C.dissolveAllRequest({id:"t1", name:"Lavoro"})));
+console.log("label " + C.previewConfirmLabel("dissolve_all"));`)
+	for _, want := range []string{
+		"labels Rename,Dissolve everywhere,Delete",
+		`pick {"run":"dissolve_all"}`,
+		`req {"op":"dissolve_all","params":{"id":"t1"},"endpoint":"./api/template/dissolve-all","title":"Dissolve Lavoro everywhere"}`,
+		"label Dissolve everywhere",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	// Wiring: the refusal's dialog has the button, and it opens the preview.
+	del := funcBody(t, appJS(t), "deleteTemplate")
+	for _, want := range []string{`"Dissolve everywhere", dissolveEverywhere,`} {
+		if !strings.Contains(del, want) {
+			t.Errorf("wiring: the delete refusal lacks %s:\n%s", want, del)
+		}
+	}
+	if !strings.Contains(funcBody(t, appJS(t), "dissolveEverywhere"), "dissolveAllRequest(") {
+		t.Error("wiring: dissolveEverywhere does not preview through dissolveAllRequest")
+	}
+}
+
+// The copy picker offers every Zoraxy rule except the one on screen, and
+// never a template (the panel's targets for copy are rules only).
+func TestCopyPickerExcludesThisRule(t *testing.T) {
+	out := runCopyScript(t, `
+const rules = [{id:"r1", name:"Ufficio"}, {id:"r2", name:"Casa"}, {id:"r3", name:""}];
+console.log(JSON.stringify(C.copyPickerChoices(rules, "r1")));
+console.log(JSON.stringify(C.copyPickerChoices([{id:"r1", name:"Ufficio"}], "r1")));
+console.log(C.copyDialogHTML("copy_sources", C.copyPickerChoices([{id:"r1", name:"Ufficio"}], "r1")));`)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if lines[0] != `[{"id":"r2","name":"Casa"},{"id":"r3","name":"r3"}]` {
+		t.Errorf("choices = %s", lines[0])
+	}
+	if lines[1] != `[]` {
+		t.Errorf("choices with one rule = %s", lines[1])
+	}
+	if !strings.Contains(out, "No other rule") || strings.Contains(out, "<select") {
+		t.Errorf("no other rule: the picker should say so and offer nothing:\n%s", out)
+	}
+}
+
+// What the copy dialogs send and when Confirm is offered: a choice is needed
+// before a preview; a preview that would add nothing cannot be confirmed (an
+// empty change is never saved); the confirmation carries the preview's
+// entries fingerprint when it has one.
+func TestCopyDialogDecisions(t *testing.T) {
+	out := runCopyScript(t, `
+const empty = {templates:[], fqdns:[], providers:[], static:[]};
+const report = (added) => ({added: Object.assign({}, empty, added), already_present: empty, note_conflicts:[], skipped:[], shortened_notes:[]});
+console.log("p " + JSON.stringify([
+  C.copyParams("copy_sources", "r1", {from:"r2"}),
+  C.copyParams("copy_manual", "r1", {from:"r2"}),
+  C.copyParams("copy_sources", "r1", {from:""}),
+  C.copyParams("template_from_rule", "r1", {name:"  Lavoro  ", withManual:false}),
+  C.copyParams("template_from_rule", "r1", {name:"Lavoro", withManual:true}),
+  C.copyParams("template_from_rule", "r1", {name:"   "}),
+]));
+console.log("ok " + [
+  C.copyConfirmable({copy: report({fqdns:["a.example.net"]})}),
+  C.copyConfirmable({copy: report({})}),
+  C.copyConfirmable({copy: report({static:[{cidr:"192.0.2.1/32", note:""}]})}),
+  C.copyConfirmable(null),
+  C.copyConfirmable({}),
+].join(","));
+console.log("c " + JSON.stringify([
+  C.copyConfirmParams({rule_id:"r1", from_rule:"r2"}, {revision:"x", entries:"abc"}),
+  C.copyConfirmParams({rule_id:"r1", from_rule:"r2"}, {revision:"x"}),
+]));
+console.log("ops " + ["copy_sources", "copy_manual", "template_from_rule"].map(op => C.COPY_OPS[op].endpoint).join(","));`)
+	for _, want := range []string{
+		`p [{"rule_id":"r1","from_rule":"r2"},{"rule_id":"r1","from_rule":"r2"},null,` +
+			`{"rule_id":"r1","name":"Lavoro"},{"rule_id":"r1","name":"Lavoro","with_manual":"1"},null]`,
+		"ok true,false,true,false,false",
+		`c [{"rule_id":"r1","from_rule":"r2","entries":"abc"},{"rule_id":"r1","from_rule":"r2"}]`,
+		"ops ./api/copy/sources,./api/copy/manual,./api/template/from-rule",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The rule's ⋯ holds Bring in (two copies) and Reuse (save as template), as
+// in the agreed layout. Every focusable element of
+// the menu and of the copy dialogs carries a data-focus key, and every value
+// is escaped.
+func TestRuleMenuAndCopyDialogsHaveFocusKeys(t *testing.T) {
+	out := runCopyScript(t, `
+console.log(C.ruleMenuHTML());
+const choices = C.copyPickerChoices([{id:"r1", name:"Ufficio"}, {id:'r"2', name:"<b>Casa</b>"}], "r1");
+["copy_sources", "copy_manual", "template_from_rule"].forEach(op => console.log(C.copyDialogHTML(op, choices)));`)
+	order := []string{"Bring in", "Add sources from another rule…", "Add another rule's manual entries as statics…", "Reuse", "Save as template…"}
+	last := -1
+	for _, want := range order {
+		i := strings.Index(html.UnescapeString(out[last+1:]), want)
+		if i < 0 {
+			t.Fatalf("lacks %q in order:\n%s", want, out)
+		}
+		last += 1 + i
+	}
+	if strings.Contains(out, "Export") {
+		t.Errorf("Export must not be drawn here:\n%s", out)
+	}
+	for _, want := range []string{`data-value="copy_sources"`, `data-value="copy_manual"`, `data-value="template_from_rule"`,
+		"Include this rule's manual entries", `value="r&quot;2"`, "&lt;b&gt;Casa&lt;/b&gt;"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %s:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "<b>Casa") || strings.Contains(out, `"r"2"`) {
+		t.Errorf("unescaped value:\n%s", out)
+	}
+	tags := regexp.MustCompile(`<(a|button|summary|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`).FindAllString(out, -1)
+	kinds := map[string]bool{}
+	for _, tag := range tags {
+		kinds[strings.Fields(strings.TrimPrefix(tag, "<"))[0]] = true
+		if !strings.Contains(tag, "data-focus=") {
+			t.Errorf("focusable element without data-focus: %s", tag)
+		}
+	}
+	for _, k := range []string{"div", "select", "input", "button"} {
+		if !kinds[k] {
+			t.Errorf("the fixture draws no <%s>; this guard no longer covers it", k)
+		}
+	}
+}
+
+// Wiring only: the rule's ⋯ has its place in the header (rule pages only),
+// copy.js loads before app.js, the copy dialog previews and confirms through
+// the shared helpers with the preview's revision and entries, Confirm waits
+// for a preview that adds something, Save as template opens the new
+// template's page, and a row's Dissolve here previews through dissolveRequest.
+func TestCopyAndDissolveWiring(t *testing.T) {
+	b, _ := content.ReadFile("www/index.html")
+	page := string(b)
+	if !regexp.MustCompile(`<div class="ruleOnly ruleMenuSlot" id="ruleMenuSlot"[^>]*></div>`).MatchString(page) {
+		t.Error("index.html has no rule-only slot for the rule's ⋯ in the header")
+	}
+	if strings.Index(page, `id="ruleMenuSlot"`) > strings.Index(page, `id="pageHeading"`)+2000 || strings.Index(page, `id="ruleMenuSlot"`) < strings.Index(page, `class="pageHeader"`) {
+		t.Error("the rule's ⋯ is not in the page header")
+	}
+	if p := strings.Index(page, `src="./copy.js"`); p < 0 || p > strings.Index(page, `src="./app.js"`) || p < strings.Index(page, `src="./html.js"`) {
+		t.Error("./copy.js must load after ./html.js and before ./app.js")
+	}
+	app := appJS(t)
+	if !strings.Contains(app, `$("#ruleMenuSlot").html(ruleMenuHTML())`) || !strings.Contains(app, `initRowMenus($("#ruleMenuSlot"))`) {
+		t.Error("wiring: the rule's ⋯ is not drawn once and initialised as a row menu")
+	}
+	open := funcBody(t, app, "openCopyDialog")
+	for _, want := range []string{"copyPickerChoices(rulesCache, currentRule)", "copyDialogHTML(", `$("#dialogConfirmBtn").prop("disabled", true)`} {
+		if !strings.Contains(open, want) {
+			t.Errorf("wiring: openCopyDialog lacks %s:\n%s", want, open)
+		}
+	}
+	prev := funcBody(t, app, "copyRunPreview")
+	for _, want := range []string{`apiPost("./api/preview"`, "copyParams(", "renderPreview(", "copyConfirmable(", "seq !== copyFlow"} {
+		if !strings.Contains(prev, want) {
+			t.Errorf("wiring: copyRunPreview lacks %s:\n%s", want, prev)
+		}
+	}
+	conf := funcBody(t, app, "copyConfirm")
+	for _, want := range []string{"confirmChange(", "copyConfirmParams(", "preview.revision", `navigateTo({ kind: "template", id: resp.id })`} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("wiring: copyConfirm lacks %s:\n%s", want, conf)
+		}
+	}
+	if !strings.Contains(funcBody(t, app, "copyPickerChanged"), `$("#dialogConfirmBtn").prop("disabled", true)`) {
+		t.Error("wiring: changing the picker leaves the old preview confirmable")
+	}
+	if !strings.Contains(funcBody(t, app, "confirmChange"), "done(resp)") {
+		t.Error("wiring: confirmChange does not hand the answer to done (Save as template needs the new id)")
+	}
+	choice := funcBody(t, app, "rowMenuChoice")
+	for _, want := range []string{"dissolveRequest(", "openCopyDialog(", "dissolveEverywhere("} {
+		if !strings.Contains(choice, want) {
+			t.Errorf("wiring: rowMenuChoice lacks %s:\n%s", want, choice)
+		}
+	}
+	if !strings.Contains(funcBody(t, app, "openPreview"), "previewConfirmLabel(op)") {
+		t.Error("wiring: a preview's Confirm is not labelled by its op")
+	}
+}
+
+// Each operation words its report: a copy's sources are not the whitelist's
+// "Added", Save as template saves rather than adds, and its empty result says
+// the rule has nothing to save. Dissolve everywhere lists a source once, with
+// how many users receive it.
+func TestCopyReportWordsEachOperation(t *testing.T) {
+	out := runCopyScript(t, `
+const empty = {templates:[], fqdns:[], providers:[], static:[]};
+const none = {added:empty, already_present:empty, note_conflicts:[], skipped:[], shortened_notes:[]};
+const one = Object.assign({}, none, {added:{templates:[], fqdns:[], providers:[], static:[{cidr:"10.70.0.8/32", note:"VPN"}]}});
+for (const op of ["copy_sources", "copy_manual", "template_from_rule", "dissolve"]) {
+  console.log(op + " NONE " + P.renderCopyReport(none, {op}));
+  console.log(op + " ONE " + P.renderCopyReport(one, {op}));
+}
+const twice = Object.assign({}, none, {added:{templates:[], fqdns:["a.example.net"], providers:[], static:[{cidr:"10.70.0.8/32", note:"VPN"}, {cidr:"10.70.0.8/32", note:"VPN"}]}});
+console.log("ALL " + P.renderCopyReport(twice, {op:"dissolve_all"}));
+console.log("COPY " + P.renderCopyReport(twice, {op:"copy_sources"}));`)
+	lines := map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		if i := strings.Index(l, " "); i > 0 {
+			rest := l[i+1:]
+			if j := strings.Index(rest, " "); j > 0 {
+				lines[l[:i]+" "+rest[:j]] = rest[j+1:]
+			} else {
+				lines[l[:i]] = rest
+			}
+		}
+	}
+	want := map[string]string{
+		"copy_sources NONE":       "Every source of that rule is already here",
+		"copy_sources ONE":        "Sources to add (1)",
+		"copy_manual NONE":        "Every manual entry of that rule is already here, or was skipped",
+		"copy_manual ONE":         "Statics to add (1)",
+		"template_from_rule NONE": "Nothing to save.",
+		"template_from_rule ONE":  "Saved in the template (1)",
+		"dissolve NONE":           "Nothing to move.",
+		"dissolve ONE":            "Moving here (1)",
+	}
+	for k, w := range want {
+		if !strings.Contains(lines[k], w) {
+			t.Errorf("%s lacks %q:\n%s", k, w, lines[k])
+		}
+	}
+	if strings.Contains(lines["template_from_rule NONE"], "Nothing to add") || strings.Contains(lines["template_from_rule ONE"], "Will be added") {
+		t.Errorf("Save as template speaks of adding:\n%s\n%s", lines["template_from_rule NONE"], lines["template_from_rule ONE"])
+	}
+	all := strings.SplitN(out, "ALL ", 2)[1]
+	all = strings.SplitN(all, "\n", 2)[0]
+	if !strings.Contains(all, "Moving to its users (2)") || strings.Count(all, "10.70.0.8/32") != 1 || !strings.Contains(all, "to 2 users") {
+		t.Errorf("dissolve everywhere does not collapse a source its users share:\n%s", all)
+	}
+	copyLine := strings.SplitN(strings.SplitN(out, "COPY ", 2)[1], "\n", 2)[0]
+	if strings.Count(copyLine, "10.70.0.8/32") != 2 || strings.Contains(copyLine, "users") {
+		t.Errorf("only dissolve everywhere collapses:\n%s", copyLine)
+	}
+}
+
+// Dissolve here names where the sources go; the name is escaped.
+func TestDissolveIntroNamesTheTarget(t *testing.T) {
+	out := runCopyScript(t, `
+console.log(C.dissolveIntro("dissolve", "<i>Ufficio</i>"));
+console.log(C.dissolveIntro("dissolve", ""));
+console.log(C.dissolveIntro("dissolve_all", "x"));`)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if !strings.Contains(lines[0], "<b>&lt;i&gt;Ufficio&lt;/i&gt;</b>'s own") || strings.Contains(lines[0], "this page") {
+		t.Errorf("the intro does not name the target:\n%s", lines[0])
+	}
+	if !strings.Contains(lines[1], "this page's own") {
+		t.Errorf("without a name the intro does not fall back to this page:\n%s", lines[1])
+	}
+	if !strings.Contains(lines[2], "every rule and template that uses it") {
+		t.Errorf("dissolve everywhere intro changed:\n%s", lines[2])
+	}
+}
+
+// A refused delete lists the users by name in place of the server's in-use
+// sentence (which names them by id), and offers dissolving as the other way
+// out. Any other refusal is still shown as the server said it.
+func TestDeleteRefusalNamesUsersAndOffersDissolve(t *testing.T) {
+	out := runTemplatePageScript(t, `
+const refs = [{kind:"rule", id:"0f3c-uuid", name:"Partners"}];
+console.log(P.renderDeleteRefusal('template "Contractors" is still used by rule "0f3c-uuid": detach it first', refs));
+console.log(P.renderDeleteRefusal('the whitelist listing failed', refs));
+console.log(P.renderDeleteRefusal('template "Contractors" is still used by rule "0f3c-uuid": detach it first', []));`)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if strings.Contains(lines[0], "still used by rule") || strings.Contains(lines[0], "detach it first") {
+		t.Errorf("the in-use refusal still shows the server's ids:\n%s", lines[0])
+	}
+	for _, w := range []string{">Partners</a>", "or dissolve it everywhere", "no whitelist change"} {
+		if !strings.Contains(lines[0], w) {
+			t.Errorf("the refusal lacks %q:\n%s", w, lines[0])
+		}
+	}
+	if !strings.Contains(lines[1], "the whitelist listing failed") || !strings.Contains(lines[1], ">Partners</a>") {
+		t.Errorf("another refusal is hidden:\n%s", lines[1])
+	}
+	if !strings.Contains(lines[2], "detach it first") {
+		t.Errorf("with no users known the server's words are hidden:\n%s", lines[2])
 	}
 }

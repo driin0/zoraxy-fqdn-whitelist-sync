@@ -295,7 +295,7 @@ func TestAdoptWithAttachSavesTheConfigFirst(t *testing.T) {
 		t.Fatalf("job %q: %+v, %v", id, st, ok)
 	}
 	var job Job
-	api.Jobs.drain(func(j Job) []JobOutcome { job = j; return nil })
+	api.Jobs.drain(func(j Job) []JobOutcome { job = j; return nil }, nil)
 	if job.RuleID != "r1" || strings.Join(job.CIDRs, ",") != "203.0.114.7/32,203.0.114.8/32" {
 		t.Errorf("queued job = %+v", job)
 	}
@@ -318,7 +318,7 @@ func TestJobStatusExpires(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 	q.now = func() time.Time { return now }
 	id := q.Enqueue(Job{Kind: JobAdopt, RuleID: "r1", CIDRs: []string{"203.0.114.7/32"}})
-	q.drain(func(Job) []JobOutcome { return []JobOutcome{{CIDR: "203.0.114.7/32", Result: "done"}} })
+	q.drain(func(Job) []JobOutcome { return []JobOutcome{{CIDR: "203.0.114.7/32", Result: "done"}} }, nil)
 	if st, ok := q.Status(id); !ok || st.State != "done" || len(st.Outcomes) != 1 {
 		t.Fatalf("status = %+v, %v", st, ok)
 	}
@@ -867,5 +867,41 @@ func TestAJobThatWritesMovesTheRevision(t *testing.T) {
 	}
 	if err := s.Apply(OpRemoveStatic(Target{Rule: "r1"}, "203.0.114.7/32"), s.Revision()); err != nil {
 		t.Fatalf("apply under the current revision: %v", err)
+	}
+}
+
+// A prepare-rollback queued before the first cycle has nothing to decide by
+// address and would take the no-last-result fallback: it waits for a result,
+// in order, while the jobs queued after it still run.
+func TestPrepareRollbackWaitsForTheFirstResult(t *testing.T) {
+	q := NewJobQueue()
+	rollback := q.Enqueue(Job{Kind: JobPrepareRollback})
+	adopt := q.Enqueue(Job{Kind: JobAdopt, RuleID: "r1", CIDRs: []string{"203.0.114.7/32"}})
+	haveResult := false
+	hold := func(j Job) bool { return j.Kind == JobPrepareRollback && !haveResult }
+	var ran []JobKind
+	run := func(j Job) []JobOutcome { ran = append(ran, j.Kind); return nil }
+
+	q.drain(run, hold)
+	if len(ran) != 1 || ran[0] != JobAdopt {
+		t.Fatalf("first drain ran %v, want only the adopt job", ran)
+	}
+	if st, _ := q.Status(rollback); st.State != "queued" {
+		t.Errorf("rollback state = %q, want queued", st.State)
+	}
+	if st, _ := q.Status(adopt); st.State != "done" {
+		t.Errorf("adopt state = %q, want done", st.State)
+	}
+	if q.queued() != 1 {
+		t.Errorf("queued = %d, want the held rollback", q.queued())
+	}
+
+	haveResult = true
+	q.drain(run, hold)
+	if len(ran) != 2 || ran[1] != JobPrepareRollback {
+		t.Fatalf("second drain ran %v, want the rollback", ran)
+	}
+	if st, _ := q.Status(rollback); st.State != "done" {
+		t.Errorf("rollback state = %q, want done", st.State)
 	}
 }

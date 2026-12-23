@@ -301,3 +301,324 @@ func TestPreviewRouteRefusals(t *testing.T) {
 		t.Error("a refused preview changed the config")
 	}
 }
+
+const entriesChanged = "the source rule's entries changed since the preview — review it again"
+
+// copyAPI has rules r1 (target) and r2 (source), a template attached to r1,
+// and a never-authorise list that leaves the documentation ranges routable.
+func copyAPI(t *testing.T, ips []WhitelistEntry) (*APIServer, *ConfigStore, *fakeEntries) {
+	t.Helper()
+	api, store := newAPIServer(t, `{"unroutable_cidrs":["10.0.0.0/8"],
+	 "rules":[{"rule_id":"r1","templates":["t_aaaaaaaaaa"]},
+	          {"rule_id":"r2","fqdns":["b.example.com"],"providers":["cloudflare"],"static":[{"cidr":"198.51.100.4/32","note":"lab"}]}],
+	 "templates":[{"id":"t_aaaaaaaaaa","name":"Office","fqdns":["a.example.com"]},
+	              {"id":"t_bbbbbbbbbb","name":"Branch","fqdns":["c.example.com"]}]}`, &fakeLister{})
+	fe := &fakeEntries{ips: ips}
+	api.Entries = fe
+	return api, store, fe
+}
+
+type previewBody struct {
+	Revision          string      `json:"revision"`
+	NoWhitelistChange bool        `json:"no_whitelist_change"`
+	Copy              *CopyReport `json:"copy"`
+	Entries           string      `json:"entries"`
+}
+
+func previewOf(t *testing.T, api *APIServer, form url.Values) previewBody {
+	t.Helper()
+	rec, _ := post(api.handlePreview, form)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview %v: code = %d, body %s", form, rec.Code, rec.Body)
+	}
+	var p previewBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestCopyRoutesRequireARevision(t *testing.T) {
+	api, store, _ := copyAPI(t, []WhitelistEntry{{IP: "203.0.113.7", Comment: "office"}})
+	rev := store.Revision()
+	for name, c := range map[string]struct {
+		h    http.HandlerFunc
+		form url.Values
+	}{
+		"copy_sources":  {api.handleCopy("copy_sources"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}}},
+		"copy_manual":   {api.handleCopy("copy_manual"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}}},
+		"from_rule":     {api.handleTemplateFromRule, url.Values{"rule_id": {"r2"}, "name": {"Saved"}}},
+		"from_rule_man": {api.handleTemplateFromRule, url.Values{"rule_id": {"r2"}, "name": {"Saved"}, "with_manual": {"1"}}},
+		"dissolve":      {api.handleCopy("dissolve"), url.Values{"id": {tplID}, "rule_id": {"r1"}}},
+		"dissolve_all":  {api.handleCopy("dissolve_all"), url.Values{"id": {tplID}}},
+	} {
+		rec, body := post(c.h, c.form)
+		wantRefused(t, rec, http.StatusBadRequest, api)
+		if s, _ := body["error"].(string); !strings.Contains(s, "revision") {
+			t.Errorf("%s: error = %q, want it to name the revision", name, s)
+		}
+		// A stale revision is a conflict.
+		c.form.Set("revision", "stale-0")
+		rec, body = post(c.h, c.form)
+		if name == "copy_manual" || name == "from_rule_man" {
+			// No fingerprint either: the entries check answers first.
+			wantRefused(t, rec, http.StatusConflict, api)
+			continue
+		}
+		wantRefused(t, rec, http.StatusConflict, api)
+		if body["error"] != staleMessage {
+			t.Errorf("%s: error = %v, want the stale message", name, body["error"])
+		}
+	}
+	if store.Revision() != rev {
+		t.Error("a refused write changed the store")
+	}
+}
+
+func TestCopyManualRefusesWhenTheEntriesChanged(t *testing.T) {
+	api, store, fe := copyAPI(t, []WhitelistEntry{{IP: "203.0.113.7", Comment: "office"}})
+	form := url.Values{"op": {"copy_manual"}, "from_rule": {"r2"}, "rule_id": {"r1"}}
+	p := previewOf(t, api, form)
+	if p.Entries == "" {
+		t.Fatal("a copy_manual preview carries no entries fingerprint")
+	}
+	confirm := func(entries string) (*httptest.ResponseRecorder, map[string]any) {
+		return post(api.handleCopy("copy_manual"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"},
+			"revision": {p.Revision}, "entries": {entries}})
+	}
+	rev := store.Revision()
+
+	// Without the fingerprint, and with another one: 409, nothing saved.
+	for _, entries := range []string{"", "0000"} {
+		rec, body := confirm(entries)
+		wantRefused(t, rec, http.StatusConflict, api)
+		if body["error"] != entriesChanged {
+			t.Errorf("entries %q: error = %v", entries, body["error"])
+		}
+	}
+	// The source rule gained an entry since the preview.
+	fe.ips = append(fe.ips, WhitelistEntry{IP: "198.51.100.9", Comment: "new"})
+	rec, body := confirm(p.Entries)
+	wantRefused(t, rec, http.StatusConflict, api)
+	if body["error"] != entriesChanged {
+		t.Errorf("changed entries: error = %v", body["error"])
+	}
+	fe.ips = fe.ips[:1]
+	// A listing failure at confirmation is a bad gateway.
+	fe.ipErr = os.ErrDeadlineExceeded
+	rec, _ = confirm(p.Entries)
+	wantRefused(t, rec, http.StatusBadGateway, api)
+	fe.ipErr = nil
+	if store.Revision() != rev || len(store.Snapshot().Rules[0].Static) != 0 {
+		t.Fatal("a refused confirmation saved")
+	}
+
+	// Unchanged entries: saved.
+	rec, body = confirm(p.Entries)
+	wantOK(t, rec, body, api)
+	if got := store.Snapshot().Rules[0].Static; !reflect.DeepEqual(got, []StaticEntry{{CIDR: "203.0.113.7/32", Note: "office"}}) {
+		t.Errorf("r1 statics = %+v", got)
+	}
+
+	// The never-authorise list is part of the binding: a preview taken
+	// before it changed no longer matches.
+	fe.ips = []WhitelistEntry{{IP: "203.0.113.8", Comment: "second"}}
+	p = previewOf(t, api, form)
+	if err := store.SetUnroutableCIDRs([]string{"10.0.0.0/8", "203.0.113.0/24"}); err != nil {
+		t.Fatal(err)
+	}
+	rec, body = confirm(p.Entries)
+	wantRefused(t, rec, http.StatusConflict, api)
+	if body["error"] != entriesChanged {
+		t.Errorf("changed list: error = %v", body["error"])
+	}
+}
+
+// A fingerprinted route still checks the revision: the right entries do not
+// excuse a configuration that moved since the preview.
+func TestCopyManualRefusesAStaleRevisionWithTheRightEntries(t *testing.T) {
+	api, store, _ := copyAPI(t, []WhitelistEntry{{IP: "203.0.113.7", Comment: "office"}})
+	p := previewOf(t, api, url.Values{"op": {"copy_manual"}, "from_rule": {"r2"}, "rule_id": {"r1"}})
+	if p.Entries == "" {
+		t.Fatal("a copy_manual preview carries no entries fingerprint")
+	}
+	if err := store.SetInterval(MinIntervalSeconds + 7); err != nil {
+		t.Fatal(err)
+	}
+	moved := store.Revision()
+	if moved == p.Revision {
+		t.Fatal("the revision did not move")
+	}
+	rec, body := post(api.handleCopy("copy_manual"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"},
+		"revision": {p.Revision}, "entries": {p.Entries}})
+	wantRefused(t, rec, http.StatusConflict, api)
+	if body["error"] != staleMessage {
+		t.Errorf("error = %v, want the stale message", body["error"])
+	}
+	if store.Revision() != moved || len(store.Snapshot().Rules[0].Static) != 0 {
+		t.Error("a stale confirmation saved")
+	}
+}
+
+func TestPreviewOfCopyManualCarriesTheReport(t *testing.T) {
+	long := strings.Repeat("x", 250)
+	ips := []WhitelistEntry{
+		{IP: "203.0.113.7", Comment: "office &amp; lab"},
+		{IP: "198.51.100.0/24", Comment: long},
+		{IP: "*", Comment: "anyone"},
+		{IP: "2001:db8::1", Comment: "bare"},
+		{IP: "203.0.0.0/7", Comment: "wide"},
+		{IP: "10.1.1.1", Comment: "private"},
+		{IP: "203.0.113.50", Comment: MarkerPrefix + "b.example.com"},
+	}
+	api, store, _ := copyAPI(t, ips)
+	rev := store.Revision()
+	p := previewOf(t, api, url.Values{"op": {"copy_manual"}, "from_rule": {"r2"}, "rule_id": {"r1"}})
+	if p.Copy == nil {
+		t.Fatal("preview carries no copy report")
+	}
+	u, _ := NewUnroutableSet([]string{"10.0.0.0/8"})
+	statics, skipped, _ := manualAsStatics(ips, u)
+	if p.Entries != entriesFingerprint(statics, skipped) {
+		t.Errorf("entries = %q, want the fingerprint of the live entries", p.Entries)
+	}
+	// Both lists come in sort order (address, then length; unparseable
+	// last), not in the order Zoraxy listed them.
+	added := p.Copy.Added.Static
+	if len(added) != 2 || added[0].CIDR != "198.51.100.0/24" || added[1] != (StaticEntry{CIDR: "203.0.113.7/32", Note: "office & lab"}) {
+		t.Errorf("added = %+v", added)
+	}
+	wantSkipped := []Skipped{
+		{Entry: "10.1.1.1", Reason: "in the never-authorise list"},
+		{Entry: "203.0.0.0/7", Reason: "wider than /8"},
+		{Entry: "2001:db8::1", Reason: "bare IPv6 authorises nobody on the source rule: add it by hand if intended"},
+		{Entry: "*", Reason: "not an address or CIDR"},
+	}
+	if !reflect.DeepEqual(p.Copy.Skipped, wantSkipped) {
+		t.Errorf("skipped = %+v, want %+v", p.Copy.Skipped, wantSkipped)
+	}
+	if !reflect.DeepEqual(p.Copy.ShortenedNotes, []string{"198.51.100.0/24"}) {
+		t.Errorf("shortened = %v", p.Copy.ShortenedNotes)
+	}
+	if store.Revision() != rev {
+		t.Error("a preview changed the revision")
+	}
+
+	// copy_sources: the source rule's own sources, no fingerprint.
+	p = previewOf(t, api, url.Values{"op": {"copy_sources"}, "from_rule": {"r2"}, "rule_id": {"r1"}})
+	if p.Entries != "" || p.Copy == nil || !reflect.DeepEqual(p.Copy.Added.FQDNs, []string{"b.example.com"}) ||
+		!reflect.DeepEqual(p.Copy.Added.Providers, []string{"cloudflare"}) {
+		t.Errorf("copy_sources preview = %+v", p)
+	}
+	// A refused preview returns no report.
+	rec, body := post(api.handlePreview, url.Values{"op": {"copy_sources"}, "from_rule": {"r2"}, "template_id": {"t_nope"}})
+	wantRefused(t, rec, http.StatusBadRequest, api)
+	if _, has := body["copy"]; has {
+		t.Error("a refused preview carries a report")
+	}
+}
+
+func TestPreviewOfDissolveSaysNoWhitelistChange(t *testing.T) {
+	api, store, _ := copyAPI(t, nil)
+	for _, form := range []url.Values{
+		{"op": {"dissolve"}, "id": {tplID}, "rule_id": {"r1"}},
+		{"op": {"dissolve_all"}, "id": {tplID}},
+	} {
+		p := previewOf(t, api, form)
+		if !p.NoWhitelistChange {
+			t.Errorf("%v: no_whitelist_change = false", form)
+		}
+		if p.Copy == nil || !reflect.DeepEqual(p.Copy.Added.FQDNs, []string{"a.example.com"}) {
+			t.Errorf("%v: copy = %+v", form, p.Copy)
+		}
+		if p.Entries != "" {
+			t.Errorf("%v: a dissolve carries an entries fingerprint", form)
+		}
+	}
+	rec, body := post(api.handleCopy("dissolve"), url.Values{"id": {tplID}, "rule_id": {"r1"}, "revision": {store.Revision()}})
+	wantOK(t, rec, body, api)
+	cfg := store.Snapshot()
+	if len(cfg.Rules[0].Templates) != 0 || !reflect.DeepEqual(cfg.Rules[0].FQDNs, []string{"a.example.com"}) || templateIndex(cfg, tplID) < 0 {
+		t.Errorf("after dissolve: rule %+v", cfg.Rules[0])
+	}
+	rec, body = post(api.handleCopy("dissolve_all"), url.Values{"id": {"t_bbbbbbbbbb"}, "revision": {store.Revision()}})
+	wantOK(t, rec, body, api)
+	if templateIndex(store.Snapshot(), "t_bbbbbbbbbb") >= 0 {
+		t.Error("dissolve_all left the template")
+	}
+	// Not attached: refused.
+	rec, _ = post(api.handleCopy("dissolve"), url.Values{"id": {tplID}, "rule_id": {"r2"}, "revision": {store.Revision()}})
+	wantRefused(t, rec, http.StatusBadRequest, api)
+}
+
+func TestCopySourcesRefusesTheSameRule(t *testing.T) {
+	api, store, _ := copyAPI(t, nil)
+	rev := store.Revision()
+	for _, op := range []string{"copy_sources", "copy_manual"} {
+		rec, body := post(api.handlePreview, url.Values{"op": {op}, "from_rule": {"r1"}, "rule_id": {"r1"}})
+		wantRefused(t, rec, http.StatusBadRequest, api)
+		if body["error"] != "source and target are the same rule" {
+			t.Errorf("%s preview: error = %v", op, body["error"])
+		}
+		rec, body = post(api.handleCopy(op), url.Values{"from_rule": {"r1"}, "rule_id": {"r1"}, "revision": {rev}})
+		wantRefused(t, rec, http.StatusBadRequest, api)
+		if body["error"] != "source and target are the same rule" {
+			t.Errorf("%s: error = %v", op, body["error"])
+		}
+		rec, _ = post(api.handleCopy(op), url.Values{"rule_id": {"r1"}, "revision": {rev}})
+		wantRefused(t, rec, http.StatusBadRequest, api) // no from_rule
+	}
+	// Copy sources to a rule is a union saved under the revision.
+	rec, body := post(api.handleCopy("copy_sources"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}, "revision": {rev}})
+	wantOK(t, rec, body, api)
+	r1 := store.Snapshot().Rules[0]
+	if !reflect.DeepEqual(r1.FQDNs, []string{"b.example.com"}) || !reflect.DeepEqual(r1.Templates, []string{tplID}) {
+		t.Errorf("r1 after copy = %+v", r1)
+	}
+}
+
+func TestTemplateFromRuleAnswersTheNewID(t *testing.T) {
+	api, store, fe := copyAPI(t, []WhitelistEntry{{IP: "203.0.113.7", Comment: "office"}})
+	rec, body := post(api.handleTemplateFromRule, url.Values{"rule_id": {"r2"}, "name": {"Saved"}, "revision": {store.Revision()}})
+	wantOK(t, rec, body, api)
+	id, _ := body["id"].(string)
+	cfg := store.Snapshot()
+	i := templateIndex(cfg, id)
+	if id == "" || i < 0 {
+		t.Fatalf("id %q not in config", id)
+	}
+	if tpl := cfg.Templates[i]; tpl.Name != "Saved" || !reflect.DeepEqual(tpl.FQDNs, []string{"b.example.com"}) || len(tpl.Static) != 1 {
+		t.Errorf("template = %+v", tpl)
+	}
+
+	// With the manual entries: bound to the preview's fingerprint.
+	form := url.Values{"op": {"template_from_rule"}, "rule_id": {"r2"}, "name": {"With manual"}, "with_manual": {"1"}}
+	p := previewOf(t, api, form)
+	if p.Entries == "" || p.Copy == nil || len(p.Copy.Added.Static) != 2 {
+		t.Fatalf("preview = %+v", p)
+	}
+	confirm := url.Values{"rule_id": {"r2"}, "name": {"With manual"}, "with_manual": {"1"}, "revision": {p.Revision}, "entries": {p.Entries}}
+	fe.ips = nil
+	rec, body = post(api.handleTemplateFromRule, confirm)
+	wantRefused(t, rec, http.StatusConflict, api)
+	if body["error"] != entriesChanged {
+		t.Errorf("error = %v", body["error"])
+	}
+	fe.ips = []WhitelistEntry{{IP: "203.0.113.7", Comment: "office"}}
+	rec, body = post(api.handleTemplateFromRule, confirm)
+	wantOK(t, rec, body, api)
+	id2, _ := body["id"].(string)
+	cfg = store.Snapshot()
+	if i := templateIndex(cfg, id2); i < 0 || len(cfg.Templates[i].Static) != 2 {
+		t.Errorf("template with manual entries = %+v", cfg.Templates)
+	}
+	// Without with_manual, no fingerprint is asked.
+	p = previewOf(t, api, url.Values{"op": {"template_from_rule"}, "rule_id": {"r2"}, "name": {"Plain"}})
+	if p.Entries != "" {
+		t.Errorf("plain preview carries entries %q", p.Entries)
+	}
+	// A listing failure is a bad gateway.
+	fe.ipErr = os.ErrDeadlineExceeded
+	rec, _ = post(api.handlePreview, form)
+	wantRefused(t, rec, http.StatusBadGateway, api)
+}

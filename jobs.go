@@ -133,13 +133,27 @@ func (q *JobQueue) Status(id string) (JobStatus, bool) {
 
 // drain runs every queued job, in order, through run. Only the loop goroutine
 // calls it, between cycles: that is what makes it the single writer. A job
-// queued while drain runs waits for the next drain.
-func (q *JobQueue) drain(run func(Job) []JobOutcome) {
+// queued while drain runs waits for the next drain. A job hold returns true
+// for stays queued, ahead of anything queued since, and is offered again on
+// the next drain; hold may be nil.
+func (q *JobQueue) drain(run func(Job) []JobOutcome, hold func(Job) bool) {
 	q.mu.Lock()
 	jobs := q.pending
 	q.pending = nil
 	q.mu.Unlock()
+	var held []Job
+	defer func() {
+		if len(held) > 0 {
+			q.mu.Lock()
+			q.pending = append(held, q.pending...)
+			q.mu.Unlock()
+		}
+	}()
 	for _, job := range jobs {
+		if hold != nil && hold(job) {
+			held = append(held, job)
+			continue
+		}
 		q.setState(job.ID, "running", nil)
 		outcomes := run(job)
 		if outcomes == nil {

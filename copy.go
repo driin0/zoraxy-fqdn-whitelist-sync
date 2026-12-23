@@ -1,0 +1,455 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"html"
+	"net/netip"
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// SourceSet is the own sources of one rule or template, as written: nothing
+// flattened, so a template reference stays a reference.
+type SourceSet struct {
+	Templates []string      `json:"templates"`
+	FQDNs     []string      `json:"fqdns"`
+	Providers []string      `json:"providers"`
+	Static    []StaticEntry `json:"static"`
+}
+
+// NoteConflict records a static present on both sides with different notes:
+// the target's note was kept, the source's discarded.
+type NoteConflict struct {
+	CIDR      string `json:"cidr"`
+	Kept      string `json:"kept"`
+	Discarded string `json:"discarded"`
+}
+
+// Skipped is a source entry the copy refused, with the reason. One bad
+// hand-edited entry must not block the rest.
+type Skipped struct {
+	Entry  string `json:"entry"`
+	Reason string `json:"reason"`
+}
+
+// CopyReport says what a copy did. Added and AlreadyPresent partition the
+// source; ShortenedNotes lists the statics whose note was cut (filled by the
+// manual-entry conversion, never by OpCopySources).
+type CopyReport struct {
+	Added          SourceSet      `json:"added"`
+	AlreadyPresent SourceSet      `json:"already_present"`
+	NoteConflicts  []NoteConflict `json:"note_conflicts"`
+	Skipped        []Skipped      `json:"skipped"`
+	ShortenedNotes []string       `json:"shortened_notes"`
+}
+
+// MarshalJSON encodes empty lists as [], never null: the panel iterates them.
+func (s SourceSet) MarshalJSON() ([]byte, error) {
+	type plain SourceSet
+	if s.Templates == nil {
+		s.Templates = []string{}
+	}
+	if s.FQDNs == nil {
+		s.FQDNs = []string{}
+	}
+	if s.Providers == nil {
+		s.Providers = []string{}
+	}
+	if s.Static == nil {
+		s.Static = []StaticEntry{}
+	}
+	return json.Marshal(plain(s))
+}
+
+func (r CopyReport) MarshalJSON() ([]byte, error) {
+	type plain CopyReport
+	if r.NoteConflicts == nil {
+		r.NoteConflicts = []NoteConflict{}
+	}
+	if r.Skipped == nil {
+		r.Skipped = []Skipped{}
+	}
+	if r.ShortenedNotes == nil {
+		r.ShortenedNotes = []string{}
+	}
+	return json.Marshal(plain(r))
+}
+
+// ownSources returns deep copies of t's own lists. A rule the config does not
+// know has no sources; a missing template is an error.
+func ownSources(cfg *Config, t Target) (SourceSet, error) {
+	if t.Template == "" && t.Rule != "" {
+		known := false
+		for i := range cfg.Rules {
+			if cfg.Rules[i].RuleID == t.Rule {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return SourceSet{}, nil
+		}
+	}
+	probe := &Config{Rules: cfg.Rules, Templates: cfg.Templates}
+	refs, err := sourcesOf(probe, t, false)
+	if err != nil {
+		return SourceSet{}, err
+	}
+	return SourceSet{
+		Templates: append([]string(nil), *refs.Templates...),
+		FQDNs:     append([]string(nil), *refs.FQDNs...),
+		Providers: append([]string(nil), *refs.Providers...),
+		Static:    append([]StaticEntry(nil), *refs.Static...),
+	}, nil
+}
+
+// OpCopySources merges src into to by union, in src order, and fills report
+// when the Op runs (reset first, so a preview and a save each get their own).
+// Nothing is removed from the target. A static already there under any
+// spelling keeps the target's note; a differing source note is reported. A
+// static that does not normalise, or overlaps unroutable_cidrs, is skipped
+// with its reason rather than failing the copy.
+func OpCopySources(src SourceSet, to Target, report *CopyReport) Op {
+	return copySources(src, to, report, false)
+}
+
+// copySources is OpCopySources; verbatim carries statics as written (no
+// normalisation, no unroutable check, deduplicated by staticKey) so a move
+// never drops or rewrites one.
+func copySources(src SourceSet, to Target, report *CopyReport, verbatim bool) Op {
+	op := func(next *Config) error {
+		*report = CopyReport{}
+		refs, err := sourcesOf(next, to, true)
+		if err != nil {
+			return err
+		}
+		unroutable, err := NewUnroutableSet(next.UnroutableCIDRs)
+		if err != nil {
+			return err
+		}
+		for _, id := range src.Templates {
+			if containsString(*refs.Templates, id) {
+				report.AlreadyPresent.Templates = append(report.AlreadyPresent.Templates, id)
+				continue
+			}
+			*refs.Templates = append(*refs.Templates, id)
+			report.Added.Templates = append(report.Added.Templates, id)
+		}
+		for _, f := range src.FQDNs {
+			if containsString(*refs.FQDNs, f) {
+				report.AlreadyPresent.FQDNs = append(report.AlreadyPresent.FQDNs, f)
+				continue
+			}
+			*refs.FQDNs = append(*refs.FQDNs, f)
+			report.Added.FQDNs = append(report.Added.FQDNs, f)
+		}
+		for _, p := range src.Providers {
+			if containsString(*refs.Providers, p) {
+				report.AlreadyPresent.Providers = append(report.AlreadyPresent.Providers, p)
+				continue
+			}
+			*refs.Providers = append(*refs.Providers, p)
+			report.Added.Providers = append(report.Added.Providers, p)
+		}
+		for _, e := range src.Static {
+			canonical := e.CIDR
+			if !verbatim {
+				var err error
+				canonical, err = normaliseStatic(e.CIDR)
+				if err != nil {
+					report.Skipped = append(report.Skipped, Skipped{Entry: e.CIDR, Reason: err.Error()})
+					continue
+				}
+				if unroutable.Overlaps(canonical) {
+					report.Skipped = append(report.Skipped, Skipped{Entry: e.CIDR,
+						Reason: fmt.Sprintf("static %s overlaps unroutable_cidrs: refused", canonical)})
+					continue
+				}
+			}
+			entry := StaticEntry{CIDR: canonical, Note: e.Note}
+			found := false
+			for _, existing := range *refs.Static {
+				if staticKey(existing.CIDR) != staticKey(canonical) {
+					continue
+				}
+				found = true
+				if existing.Note != e.Note {
+					report.NoteConflicts = append(report.NoteConflicts,
+						NoteConflict{CIDR: canonical, Kept: existing.Note, Discarded: e.Note})
+				}
+				break
+			}
+			if found {
+				report.AlreadyPresent.Static = append(report.AlreadyPresent.Static, entry)
+				continue
+			}
+			*refs.Static = append(*refs.Static, entry)
+			report.Added.Static = append(report.Added.Static, entry)
+		}
+		return nil
+	}
+	if to.Template != "" || len(src.Templates) > 0 {
+		return graphChecked(op)
+	}
+	return op
+}
+
+// noteFromComment turns the comment Zoraxy stores into a note a static can
+// carry: Zoraxy keeps comments HTML-escaped, so it is unescaped first; control
+// characters become a space; the result is trimmed and cut to
+// MaxStaticNoteChars runes, the last one "…" when it was cut.
+func noteFromComment(stored string) (note string, shortened bool) {
+	s := strings.ToValidUTF8(html.UnescapeString(stored), " ")
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) <= MaxStaticNoteChars {
+		return s, false
+	}
+	r := []rune(s)[:MaxStaticNoteChars-1]
+	return strings.TrimSpace(string(r)) + "…", true
+}
+
+// manualAsStatics converts a rule's manual whitelist entries (those without
+// the plugin's marker) into statics, canonical, one per address. What cannot
+// become a static is returned in skipped with the reason, so one odd entry does
+// not block the rest. shortened lists the statics whose note was cut.
+//
+// Zoraxy lists a whitelist from a map, so its order changes between calls. The
+// entries are therefore sorted first (see sortManualEntries): the result, and
+// above all which note survives when one address is stored in two spellings,
+// is the same on every call, so a preview and its confirmation agree.
+func manualAsStatics(entries []WhitelistEntry, unroutable *UnroutableSet) (statics []StaticEntry, skipped []Skipped, shortened []string) {
+	seen := map[string]bool{}
+	for _, e := range sortManualEntries(entries) {
+		if _, _, managed := parseMarker(e.Comment); managed {
+			continue
+		}
+		entry := strings.TrimSpace(e.IP)
+		skip := func(reason string) { skipped = append(skipped, Skipped{Entry: entry, Reason: reason}) }
+		prefix, ok := canonicalPrefix(entry)
+		if !ok {
+			skip("not an address or CIDR")
+			continue
+		}
+		if !zoraxyCanMatch(entry) {
+			if a, err := netip.ParseAddr(entry); err == nil && !a.Is4() {
+				skip("bare IPv6 authorises nobody on the source rule: add it by hand if intended")
+				continue
+			}
+		}
+		if prefix.Addr().Is4() && prefix.Bits() < MinStaticBitsIPv4 {
+			skip(fmt.Sprintf("wider than /%d", MinStaticBitsIPv4))
+			continue
+		}
+		if prefix.Addr().Is6() && prefix.Bits() < MinStaticBitsIPv6 {
+			skip(fmt.Sprintf("wider than /%d", MinStaticBitsIPv6))
+			continue
+		}
+		canonical := prefix.String()
+		if unroutable.Overlaps(canonical) {
+			skip("in the never-authorise list")
+			continue
+		}
+		if seen[canonical] {
+			continue
+		}
+		seen[canonical] = true
+		note, cut := noteFromComment(e.Comment)
+		statics = append(statics, StaticEntry{CIDR: canonical, Note: note})
+		if cut {
+			shortened = append(shortened, canonical)
+		}
+	}
+	return statics, skipped, shortened
+}
+
+// sortManualEntries returns a sorted copy of entries, leaving the caller's
+// slice alone: by canonical prefix (address, then length), with the entries
+// that do not canonicalise after all the others ordered by their trimmed text;
+// ties broken by the trimmed raw text, then by the comment.
+func sortManualEntries(entries []WhitelistEntry) []WhitelistEntry {
+	type keyed struct {
+		e      WhitelistEntry
+		raw    string
+		prefix netip.Prefix
+		ok     bool
+	}
+	ks := make([]keyed, len(entries))
+	for i, e := range entries {
+		raw := strings.TrimSpace(e.IP)
+		p, ok := canonicalPrefix(raw)
+		ks[i] = keyed{e: e, raw: raw, prefix: p, ok: ok}
+	}
+	sort.SliceStable(ks, func(i, j int) bool {
+		a, b := ks[i], ks[j]
+		if a.ok != b.ok {
+			return a.ok
+		}
+		if a.ok {
+			if c := a.prefix.Addr().Compare(b.prefix.Addr()); c != 0 {
+				return c < 0
+			}
+			if a.prefix.Bits() != b.prefix.Bits() {
+				return a.prefix.Bits() < b.prefix.Bits()
+			}
+		}
+		if a.raw != b.raw {
+			return a.raw < b.raw
+		}
+		return a.e.Comment < b.e.Comment
+	})
+	out := make([]WhitelistEntry, len(ks))
+	for i, k := range ks {
+		out[i] = k.e
+	}
+	return out
+}
+
+// entriesFingerprint identifies what a manual-entry copy would do and why: the
+// statics with their notes and the skipped entries with their reasons, sorted,
+// so the listing order does not matter. The two kinds carry a tag so a static
+// can never collide with a skipped entry. A confirmation is bound to it.
+func entriesFingerprint(statics []StaticEntry, skipped []Skipped) string {
+	lines := make([]string, 0, len(statics)+len(skipped))
+	for _, st := range statics {
+		lines = append(lines, "static\t"+st.CIDR+"\t"+st.Note)
+	}
+	for _, sk := range skipped {
+		lines = append(lines, "skipped\t"+sk.Entry+"\t"+sk.Reason)
+	}
+	sort.Strings(lines)
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
+// templateParents lists every rule, then every template, whose own templates
+// list holds id, in config order.
+func templateParents(cfg *Config, id string) []Target {
+	var out []Target
+	for _, r := range cfg.Rules {
+		if containsString(r.Templates, id) {
+			out = append(out, Target{Rule: r.RuleID})
+		}
+	}
+	for _, t := range cfg.Templates {
+		if t.ID != id && containsString(t.Templates, id) {
+			out = append(out, Target{Template: t.ID})
+		}
+	}
+	return out
+}
+
+// mergeReports appends every list of from onto into.
+func mergeReports(into *CopyReport, from CopyReport) {
+	mergeSet := func(a *SourceSet, b SourceSet) {
+		a.Templates = append(a.Templates, b.Templates...)
+		a.FQDNs = append(a.FQDNs, b.FQDNs...)
+		a.Providers = append(a.Providers, b.Providers...)
+		a.Static = append(a.Static, b.Static...)
+	}
+	mergeSet(&into.Added, from.Added)
+	mergeSet(&into.AlreadyPresent, from.AlreadyPresent)
+	into.NoteConflicts = append(into.NoteConflicts, from.NoteConflicts...)
+	into.Skipped = append(into.Skipped, from.Skipped...)
+	into.ShortenedNotes = append(into.ShortenedNotes, from.ShortenedNotes...)
+}
+
+// dissolveInto copies the template's own sources (its own template references
+// included: they move up) into parent by union, then drops the reference to
+// the template from parent. The template itself is left alone.
+func dissolveInto(next *Config, id string, parent Target, report *CopyReport) error {
+	refs, err := sourcesOf(next, parent, false)
+	if err != nil {
+		return err
+	}
+	if !containsString(*refs.Templates, id) {
+		return fmt.Errorf("template %q is not attached to %s", templateName(next, id), refs.Label)
+	}
+	src, err := ownSources(next, Target{Template: id})
+	if err != nil {
+		return err
+	}
+	// Statics move as they are: a dissolve changes nothing in Zoraxy, so none
+	// may be rewritten or dropped (an unparseable one keeps suspending removals).
+	if err := copySources(src, parent, report, true)(next); err != nil {
+		return err
+	}
+	return OpDetachTemplate(parent, id)(next)
+}
+
+// OpDissolveHere replaces parent's reference to template id with the
+// template's own sources, by union; the template stays for its other users.
+// The report is reset when the Op runs. Nothing changes in Zoraxy: the
+// parent's effective sources are the same before and after.
+func OpDissolveHere(id string, parent Target, report *CopyReport) Op {
+	return graphChecked(func(next *Config) error {
+		*report = CopyReport{}
+		return dissolveInto(next, id, parent, report)
+	})
+}
+
+// OpDissolveEverywhere dissolves id into every parent, then deletes it. report
+// accumulates every parent's outcome.
+func OpDissolveEverywhere(id string, report *CopyReport) Op {
+	return graphChecked(func(next *Config) error {
+		*report = CopyReport{}
+		if templateIndex(next, id) < 0 {
+			return fmt.Errorf("template %q not found", id)
+		}
+		for _, parent := range templateParents(next, id) {
+			var one CopyReport
+			if err := dissolveInto(next, id, parent, &one); err != nil {
+				return err
+			}
+			mergeReports(report, one)
+		}
+		return OpDeleteTemplate(id)(next)
+	})
+}
+
+// OpTemplateFromRule saves a rule's own sources, plus manual (entries already
+// converted to statics), as a new template named name, and returns the new id
+// up front. The rule is not changed and gains no reference. It is a copy: a
+// static that fails validation is skipped with its reason in report, as in
+// OpCopySources. A rule with nothing to save is refused.
+func OpTemplateFromRule(ruleID, name string, manual []StaticEntry, report *CopyReport) (Op, string) {
+	id := newTemplateID()
+	return graphChecked(func(next *Config) error {
+		*report = CopyReport{}
+		clean, err := validateTemplateName(next, name, "")
+		if err != nil {
+			return err
+		}
+		if templateIndex(next, id) >= 0 {
+			return fmt.Errorf("template id %q already in use: try again", id)
+		}
+		src, err := ownSources(next, Target{Rule: ruleID})
+		if err != nil {
+			return err
+		}
+		src.Static = append(src.Static, manual...)
+		if len(src.Templates)+len(src.FQDNs)+len(src.Providers)+len(src.Static) == 0 {
+			return fmt.Errorf("rule %q has nothing to save", ruleID)
+		}
+		next.Templates = append(next.Templates, TemplateConfig{ID: id, Name: clean})
+		if err := OpCopySources(src, Target{Template: id}, report)(next); err != nil {
+			return err
+		}
+		// Statics were all the rule had, and none survived validation: an
+		// empty template saves nothing.
+		if t := next.Templates[templateIndex(next, id)]; len(t.Templates)+len(t.FQDNs)+len(t.Providers)+len(t.Static) == 0 {
+			return fmt.Errorf("rule %q has nothing to save: every static was skipped", ruleID)
+		}
+		return nil
+	}), id
+}

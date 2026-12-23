@@ -262,14 +262,18 @@ function sourcesTableModel(cfg, res, templates, available, now) {
 
 // --- the row menu -----------------------------------------------------------------
 
-// What a row's ⋯ offers: Remove for a source; Open and Detach for a template,
-// Detach only for one that no longer exists. "templatePage" is the template
-// page's own ⋯, next to its name: Rename and Delete.
+// What a row's ⋯ offers: Remove for a source; Open, Detach and Dissolve here
+// for a template (on a rule and on a parent template's page alike), Detach
+// only for one that no longer exists. "templatePage" is the template page's
+// own ⋯, next to its name: Rename, Dissolve everywhere and Delete.
 function rowActions(kind, missing) {
-    if (kind === "templatePage") return [{ value: "rename", label: "Rename" }, { value: "delete", label: "Delete" }];
+    if (kind === "templatePage") {
+        return [{ value: "rename", label: "Rename" }, { value: "dissolve_all", label: "Dissolve everywhere" },
+            { value: "delete", label: "Delete" }];
+    }
     if (kind === "template") {
         return missing ? [{ value: "detach", label: "Detach" }]
-            : [{ value: "open", label: "Open" }, { value: "detach", label: "Detach" }];
+            : [{ value: "open", label: "Open" }, { value: "detach", label: "Detach" }, { value: "dissolve", label: "Dissolve here" }];
     }
     return [{ value: "remove", label: "Remove" }];
 }
@@ -293,9 +297,12 @@ function rowConfirmItemsHTML(action, name) {
 // does it, {close: true} closes the menu. Open, Rename and Delete need no
 // confirmation in the menu: Delete is previewed, and so is every change on a
 // template's page (previewed), where the preview is Remove's and Detach's
-// confirmation and a second one in the menu would ask twice.
+// confirmation and a second one in the menu would ask twice. The dissolves
+// and the rule's ⋯ (copy.js) open their own dialog, which is the question.
+const ROW_RUN_AT_ONCE = ["open", "rename", "delete", "dissolve", "dissolve_all", "copy_sources", "copy_manual", "template_from_rule"];
+
 function rowMenuPick(value, pending, previewed) {
-    if (value === "open" || value === "rename" || value === "delete") return { run: value };
+    if (ROW_RUN_AT_ONCE.indexOf(value) >= 0) return { run: value };
     if (value === "remove" || value === "detach") return previewed ? { run: value } : { confirm: value };
     if (value === "confirm" && pending) return { run: pending };
     return { close: true };

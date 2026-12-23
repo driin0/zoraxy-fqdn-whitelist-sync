@@ -89,7 +89,95 @@ function renderPreview(p, opts) {
         }
         html += "</div>";
     });
+    if (p && p.copy) html += renderCopyReport(p.copy, opts);
     return html;
+}
+
+// --- the copy report ----------------------------------------------------------
+//
+// What a copy, a save as template or a dissolve does to the config
+// (api/preview's copy, a CopyReport), in this order: what will be added, by
+// kind; what is already there; the statics whose two notes differ, where the
+// target's note is kept; what was skipped, with its reason; the notes cut to
+// fit. Template ids are named through opts.templateName, providers through
+// opts.providerName, when given.
+
+// A source set's entries, one per line, each with its kind:
+// [{kind, text, note}].
+function copySetItems(set, opts) {
+    const s = set || {};
+    const o = opts || {};
+    const name = (fn, id) => (fn && fn(id)) || id;
+    return (s.templates || []).map(id => ({ kind: "Template", text: name(o.templateName, id), note: "" }))
+        .concat((s.fqdns || []).map(f => ({ kind: "FQDN", text: f, note: "" })))
+        .concat((s.providers || []).map(id => ({ kind: "Provider", text: name(o.providerName, id), note: "" })))
+        .concat((s.static || []).map(st => ({ kind: "Static", text: st.cidr, note: st.note || "" })));
+}
+
+function copyItemsList(items) {
+    return '<ul class="copyItems">' + items.map(i =>
+        '<li><span class="muted">' + escPrev(i.kind) + "</span> " + escPrev(i.text) +
+        (i.note ? ' <span class="muted">· ' + escPrev(i.note) + "</span>" : "") +
+        (i.times > 1 ? ' <span class="muted">— to ' + i.times + " users</span>" : "") + "</li>").join("") + "</ul>";
+}
+
+// What each operation's report calls its groups: the sources it brings, the
+// sentence when it brings none, and what the target already holds. The
+// whitelist diff above it says "Added" for addresses, so the sources are
+// named differently. Without an op, the generic wording.
+const COPY_WORDS = {
+    copy_sources: { added: "Sources to add", none: "<b>Nothing to add.</b> Every source of that rule is already here.", present: "Already here" },
+    copy_manual: { added: "Statics to add", none: "<b>Nothing to add.</b> Every manual entry of that rule is already here, or was skipped.", present: "Already here" },
+    template_from_rule: { added: "Saved in the template", none: "<b>Nothing to save.</b> The rule has no sources, and none of its manual entries could be taken.", present: "Already there" },
+    dissolve: { added: "Moving here", none: "<b>Nothing to move.</b> Every source of the template is already here: only the reference goes.", present: "Already here" },
+    dissolve_all: { added: "Moving to its users", none: "<b>Nothing to move.</b> Every user already holds its sources: only the references go.", present: "Already there" },
+};
+const COPY_WORDS_DEFAULT = { added: "Will be added", none: "<b>Nothing to add.</b> Everything it holds is already there, or was skipped.", present: "Already there" };
+
+// Dissolve everywhere reports each user's outcome in one list, so the same
+// source appears once per user: drawn once, with how many users get it.
+function collapseItems(items) {
+    const out = [];
+    const seen = new Map();
+    items.forEach(i => {
+        const key = i.kind + "\u0000" + i.text + "\u0000" + i.note;
+        if (seen.has(key)) { seen.get(key).times++; return; }
+        const c = Object.assign({ times: 1 }, i);
+        seen.set(key, c);
+        out.push(c);
+    });
+    return out;
+}
+
+function renderCopyReport(report, opts) {
+    if (!report) return "";
+    const words = COPY_WORDS[(opts && opts.op) || ""] || COPY_WORDS_DEFAULT;
+    const perUser = !!(opts && opts.op === "dissolve_all");
+    let added = copySetItems(report.added, opts);
+    let present = copySetItems(report.already_present, opts);
+    if (perUser) { added = collapseItems(added); present = collapseItems(present); }
+    const conflicts = report.note_conflicts || [];
+    const skipped = report.skipped || [];
+    const shortened = report.shortened_notes || [];
+    let html = '<div class="copyReport">';
+    html += added.length > 0
+        ? "<div><b>" + words.added + " (" + added.length + ")</b></div>" + copyItemsList(added)
+        : "<p>" + words.none + "</p>";
+    if (present.length > 0) {
+        html += '<div class="muted">' + words.present + " (" + present.length + ")</div>" + copyItemsList(present);
+    }
+    if (conflicts.length > 0) {
+        html += "<div>Different notes on the same address — the target's note is kept:</div><ul>" + conflicts.map(c =>
+            "<li>" + escPrev(c.cidr) + " — kept «" + escPrev(c.kept) + "», dropped «" + escPrev(c.discarded) + "»</li>").join("") + "</ul>";
+    }
+    if (skipped.length > 0) {
+        html += '<div class="graceNote">Skipped (' + skipped.length + "):</div><ul>" + skipped.map(s =>
+            "<li>" + escPrev(s.entry) + ' <span class="muted">— ' + escPrev(s.reason) + "</span></li>").join("") + "</ul>";
+    }
+    if (shortened.length > 0) {
+        html += '<div class="muted">Notes shortened (' + shortened.length + ") — cut to 200 characters:</div>" + addrList(shortened);
+    }
+    return html + "</div>";
 }
 
 const RESULT_ICONS = { done: "green check circle", skipped: "grey minus circle", failed: "red times circle" };
@@ -131,5 +219,5 @@ function renderRollbackConfirm() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-    module.exports = { renderPreview, renderJobOutcomes, renderRollbackConfirm };
+    module.exports = { renderPreview, renderCopyReport, renderJobOutcomes, renderRollbackConfirm };
 }

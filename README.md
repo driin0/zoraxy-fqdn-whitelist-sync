@@ -253,7 +253,8 @@ rule page's **Attach template or provider** menu.
 - **Templates nest.** A template can include other templates. The depth is
   limited to four: rule → T1 → T2 → T3 → T4 is the deepest accepted. A cycle
   (a template that would end up including itself) is refused, and so is
-  deleting a template that a rule or another template still uses.
+  deleting a template that a rule or another template still uses: detach it,
+  or dissolve it everywhere (see *Copy and dissolve*).
 - **Names** are unique regardless of case, at most 60 characters, without
   control characters. Renaming one changes no address.
 - **Templates are rows of the rule's sources.** A template applied to a rule
@@ -320,6 +321,59 @@ entries.
 Both run on the sync loop, before the next cycle, so a cycle never sees half of
 one. The panel follows them and reports each entry as done, skipped (with why)
 or failed.
+
+## Copy and dissolve
+
+Five actions move sources around without retyping them. Each is one change,
+previewed like any other: the preview lists what would arrive, what is already
+there, and what was skipped, and nothing is saved until you confirm.
+
+| Action | Where | What it does |
+|---|---|---|
+| **Add sources from another rule** | the rule's **⋯** | Copies that rule's own FQDNs, providers, statics and template references into this rule. |
+| **Add another rule's manual entries as statics** | the rule's **⋯** | Turns that rule's manual whitelist entries into statics of this rule. They stay manual there. |
+| **Save as template** | the rule's **⋯** | Makes a new template from the rule's own sources, and optionally its manual entries. The rule itself is left as it is: attach the template where you want it. |
+| **Dissolve here** | a template row's **⋯** | Replaces this rule's (or parent template's) reference to the template with the template's sources. The template stays for its other users. |
+| **Dissolve everywhere** | the template page's **⋯**, or a refused **Delete** | Dissolves the template into every rule and template that uses it, then deletes it. |
+
+- **Copying is a union.** Nothing is removed from the target: what it already
+  holds stays, and a source it already has is reported as already there. The
+  source rule is read, never changed.
+- **The target's note wins.** When a static is already in the target with a
+  different note, the target keeps its note; the preview names the note that
+  was dropped.
+- **Manual entries** are only those without the plugin's marker. Each becomes a
+  static whose note is Zoraxy's comment, unescaped (`Mario &amp; Co` becomes
+  `Mario & Co`), cut to 200 characters (the preview says which were shortened).
+  An entry is skipped, with its reason in the preview, when it is
+  - a wildcard or anything else that is not an address or CIDR;
+  - a bare IPv6 address: Zoraxy matches it against nobody on the source rule,
+    so copying it would authorise what was never authorised — add it by hand
+    if you mean it;
+  - wider than /8 (IPv4) or /32 (IPv6);
+  - in the never-authorise list (`unroutable_cidrs`).
+
+  When one address is stored in Zoraxy in two spellings (`198.51.100.4` and
+  `198.51.100.4/32`) with different comments, it becomes one static, and the
+  note kept is always the same one: the plugin orders the entries before
+  converting them, so the order Zoraxy lists them in does not matter.
+- **Copied manual entries become the plugin's.** On the target they are
+  statics like any other: the plugin writes them to Zoraxy under the
+  `fqdn-sync:static` marker, and their note lives in the plugin's
+  configuration, not in Zoraxy's comment. Edit them in the plugin from then on.
+- **Save as template refuses a rule with nothing to save**: no FQDN, provider,
+  static or template reference of its own, and, when its manual entries are
+  included, none of them convertible — a rule whose every manual entry is
+  skipped is refused too, rather than saved as an empty template.
+- **Manual entries are read when you preview**, and the confirmation is bound
+  to them as well as to the configuration's revision: if an entry of the
+  source rule changes in Zoraxy in between, the change is refused with *the
+  source rule's entries changed since the preview — review it again*.
+- **Dissolving changes no whitelist.** The sources move as they are, statics
+  included, and the rule wants exactly the addresses it wanted before: the
+  preview says *No whitelist changes*, and the next cycle adds and removes
+  nothing. Entries keep their markers, since a marker names the source
+  (`fqdn-sync:static`, `fqdn-sync:<fqdn>`), never the template it came through.
 
 ## Rolling back to v1.2.x
 
