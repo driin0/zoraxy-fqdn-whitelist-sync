@@ -113,7 +113,7 @@ function ruleHeaderSummary(cfg, result, toReview, templates) {
     const summary = { sources: srcs.length, addresses: null, items: [], toReview: toReview == null ? null : toReview };
     if (!result) return summary;
     if (result.ListFailed) {
-        summary.items.push({ state: "error", text: "whitelist unreadable" });
+        summary.items.push({ state: "error", text: ruleGoneFromZoraxy(result) ? RULE_GONE_TEXT : "whitelist unreadable" });
         return summary;
     }
     summary.addresses = Object.keys(result.Desired || {}).length;
@@ -140,6 +140,81 @@ function ruleHeaderSummary(cfg, result, toReview, templates) {
     return summary;
 }
 
+// A rule deleted in Zoraxy: every cycle fails to list it with Zoraxy's own
+// words: the header's summary puts it as a sentence instead, and the raw line
+// is not drawn. Any other listing error keeps its text.
+const RULE_GONE_ERROR = /zoraxy api error: target access rule not exists/;
+const RULE_GONE_TEXT = "whitelist unreadable: the rule no longer exists in Zoraxy";
+
+function ruleGoneFromZoraxy(result) {
+    return !!result && (result.Errors || []).some(e => RULE_GONE_ERROR.test(String(e)));
+}
+
+// The banner of a rule the plugin holds and Zoraxy does not list: what
+// happened, and the two ways out (app.js wires the buttons). n counts its
+// sources, as the header does.
+function ruleMissingHTML(n) {
+    return '<i class="exclamation triangle icon"></i> This rule was not found in Zoraxy — it was probably deleted there. Its ' +
+        n + (n === 1 ? " source authorises" : " sources authorise") + " nothing now." +
+        '<div class="ruleMissingActions">' +
+        '<button type="button" class="ui basic button ruleMissingSave" data-focus="missing:save">Save its sources as a template…</button>' +
+        '<button type="button" class="ui basic red button ruleMissingForget" data-focus="missing:forget">Forget this rule</button></div>';
+}
+
+// The message above the page (#syncStatusMsg), as data: null hides it,
+// otherwise {cls, html, keep}. keep marks the missing rule's banner, the one
+// message with buttons, drawn keeping their focus across polls. s holds what
+// app.js knows: unreachable (its text) and sessionExpired, schemaTooNew,
+// rulesUnavailable (its text), onRulePage, ruleKnown (Zoraxy lists the
+// rule), whitelistEnabled, missing ({sources} when the plugin still holds a
+// rule Zoraxy does not list). In this order of priority.
+function statusMessage(s) {
+    const warn = '<i class="exclamation triangle icon"></i> ';
+    if (s.unreachable) {
+        return { cls: "ui negative message", html: warn + (s.sessionExpired
+            ? "Your Zoraxy session has expired — reload the page to sign in again. Nothing on this panel is being saved."
+            : "Cannot reach the plugin (" + rpEsc(s.unreachable) + "). These are the last values received — changes will not be saved.") };
+    }
+    // Every write fails server side while the stored schema is newer than
+    // this build understands; above the access-rule warning, which leaves
+    // syncing unaffected.
+    if (s.schemaTooNew) {
+        return { cls: "ui negative message", html: warn + "The configuration was written by a newer version of this plugin. " +
+            "Nothing is revoked except addresses in the never-authorise list, and changes are refused until that version is reinstalled." };
+    }
+    // Zoraxy's own access-rule API did not answer: syncing continues.
+    if (s.rulesUnavailable) {
+        return { cls: "ui warning message", html: warn + "Zoraxy did not return its access rules (" + rpEsc(s.rulesUnavailable) +
+            "). The rule list may be incomplete; syncing is unaffected." };
+    }
+    // What follows describes the selected rule.
+    if (!s.onRulePage) return null;
+    if (!s.ruleKnown) {
+        return s.missing
+            ? { cls: "ui warning message", html: ruleMissingHTML(s.missing.sources), keep: true }
+            : { cls: "ui warning message", html: warn + "This rule was not found in Zoraxy." };
+    }
+    return s.whitelistEnabled
+        ? { cls: "ui positive message", html: '<i class="check circle icon"></i> Whitelist mode is enabled on this rule.' }
+        : { cls: "ui warning message", html: warn + "Whitelist mode is <b>disabled</b> — synced addresses and ranges are not enforced until you enable it in the Access Rules panel." };
+}
+
+// Draws msg (statusMessage) into el, a jQuery element. Only a kept message
+// goes through drawKeeping (app.js drawKeepingFocus, which caches what it
+// drew); every other one forgets that cache, or a banner drawn before an
+// unreachable spell would count as already drawn and never come back.
+function applyStatusMessage(el, msg, drawKeeping) {
+    if (!msg) { el.removeData("drawn"); el.hide(); return; }
+    el.attr("class", msg.cls);
+    if (msg.keep) {
+        drawKeeping(el, msg.html);
+    } else {
+        el.removeData("drawn");
+        el.html(msg.html);
+    }
+    el.show();
+}
+
 // How many relabelled entries the header's note names; the rest are counted.
 const RELABEL_NAMED = 5;
 
@@ -155,7 +230,9 @@ const RELABEL_NAMED = 5;
 // (the first RELABEL_NAMED by name, then a count): no fault, the entries
 // never left the whitelist.
 function ruleSyncMessages(result) {
-    const out = rpUnowned(result);
+    // A rule deleted in Zoraxy: the summary already says so (RULE_GONE_TEXT),
+    // so its raw listing error is not repeated under it.
+    const out = rpUnowned(result).filter(m => !RULE_GONE_ERROR.test(m.text));
     // The cycle's notes: facts worth saying, never a fault.
     ((result && result.Notes) || []).forEach(n => out.push({ text: String(n), fault: false }));
     const relabelled = (result && result.Relabelled) || [];
@@ -211,9 +288,15 @@ function renderRuleHeading(name, ruleId, summary, messages) {
 // Sources and Effective whitelist; the tab is part of the route. The
 // whitelist's badge is the number of entries to review, amber, drawn only
 // once the entries view has said and only when there is something to review.
-function renderRuleTabs(ruleId, tab, sources, toReview) {
+// opts.gone: Zoraxy no longer lists the rule, so it has no whitelist: that
+// tab is disabled (no link) and Sources is the one shown.
+function renderRuleTabs(ruleId, tab, sources, toReview, opts) {
+    const gone = !!(opts && opts.gone);
     const tabLink = (t, label, count, color) => {
-        const active = (tab === "whitelist" ? "whitelist" : "sources") === t;
+        const active = (tab === "whitelist" && !gone ? "whitelist" : "sources") === t;
+        if (gone && t === "whitelist") {
+            return '<a class="item disabled" role="tab" aria-selected="false" aria-disabled="true">' + label + "</a>";
+        }
         return '<a class="item' + (active ? " active" : "") + '" role="tab" aria-selected="' + active + '" href="' +
             rpEsc(rpHref({ kind: "rule", id: ruleId, tab: t })) + '" data-focus="tab:' + t + '">' + label +
             (count == null ? "" : ' <span class="ui mini ' + (color ? color + " " : "") + 'label">' + rpEsc(count) + "</span>") + "</a>";
@@ -242,6 +325,7 @@ function renderHowto() {
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
+        ruleMissingHTML, ruleGoneFromZoraxy, RULE_GONE_TEXT, statusMessage, applyStatusMessage,
         classifySource, noteEnabled, noteFieldAfterInput, addRequest, attachLabel, attachEmptyLabel, ruleHeaderSummary, ruleSyncMessages, renderPageHeading, renderSyncMessages, renderRuleHeading, renderRuleTabs, renderHowto,
     };
 }

@@ -580,10 +580,21 @@ function renderEntriesError(message) {
         escapeHTML(message) + ").</div>";
 }
 
+// A rule Zoraxy no longer lists has no whitelist to read: once the rule list
+// is known (known: loaded, and its last read did not fail), a rule missing
+// from it is not fetched. While the list is unknown, it is.
+function entriesRuleGone(rule, known, rules) {
+    return !!known && !(rules || []).some(r => r.id === rule);
+}
+
+function renderEntriesGone() {
+    return '<div class="muted">This rule no longer exists in Zoraxy: there is no whitelist to show.</div>';
+}
+
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         renderEntries, renderEntriesError, renderEntriesLoading, comesFrom, entryActions, adoptSelection, adoptDuplicateSpellings, adoptRemoveParam, plainAdoptParams, entriesSelRows, entriesSelNormalise, entriesSelKeys,
         entryToReview, entriesToReviewCount, entriesFilterCounts, filterEntries, entriesRuleFor, entriesFetchOnRender, entriesAnswerApplies,
-        adoptStoredForms, adoptPreviewBusy, entriesKeepOnFailure, countryName, ownerDotHTML,
+        adoptStoredForms, adoptPreviewBusy, entriesKeepOnFailure, countryName, ownerDotHTML, entriesRuleGone, renderEntriesGone,
     };
 }

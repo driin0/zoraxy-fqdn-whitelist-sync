@@ -33,3 +33,18 @@ func (s *StatusStore) Snapshot() (time.Time, []ReconcileResult) {
 	defer s.mu.RUnlock()
 	return s.lastRun, s.results
 }
+
+// Forget drops ruleID's result, once the rule is forgotten, until the next
+// cycle publishes results without it. A fresh slice: the published one is
+// never mutated (see Snapshot).
+func (s *StatusStore) Forget(ruleID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := make([]ReconcileResult, 0, len(s.results))
+	for _, r := range s.results {
+		if r.RuleID != ruleID {
+			kept = append(kept, r)
+		}
+	}
+	s.results = kept
+}

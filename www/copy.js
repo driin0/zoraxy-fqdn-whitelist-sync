@@ -26,6 +26,7 @@ const cpSetItems = (set, o) => (cpPrev ? cpPrev.copySetItems : copySetItems)(set
 const cpNoteConflicts = c => (cpPrev ? cpPrev.noteConflictsHTML : noteConflictsHTML)(c);
 const cpSkipped = s => (cpPrev ? cpPrev.skippedHTML : skippedHTML)(s);
 const cpShortened = s => (cpPrev ? cpPrev.shortenedHTML : shortenedHTML)(s);
+const cpRenderPreview = (p, o) => (cpPrev ? cpPrev.renderPreview : renderPreview)(p, o);
 const cpSelMod = cpNode ? require("./selection.js") : null;
 const cpS = name => (cpSelMod ? cpSelMod[name] : globalThis[name]);
 
@@ -68,14 +69,17 @@ function copyPickerChoices(rules, ruleId) {
 // picks the source rule; Save as template a name and whether the rule's manual
 // entries go with it. Preview asks api/preview; the dialog's Confirm waits for
 // a preview it can confirm (copyConfirmable).
-function copyDialogHTML(op, choices) {
+// opts.noManual leaves out Save as template's manual entries: a rule Zoraxy
+// no longer has has no whitelist to read them from.
+function copyDialogHTML(op, choices, opts) {
     let picker;
     if (op === "template_from_rule") {
         picker = '<div class="field"><label for="copyName">Template name</label>' +
             '<input type="text" id="copyName" class="copyName" autocomplete="off" data-focus="copy:name"></div>' +
+            (opts && opts.noManual ? "" :
             '<div class="field"><label class="copyManualLabel"><input type="checkbox" class="copyWithManual" data-focus="copy:manual">' +
             " Include this rule's manual entries</label>" +
-            '<div class="muted">As statics; they stay manual on this rule.</div></div>';
+            '<div class="muted">As statics; they stay manual on this rule.</div></div>');
     } else if (!choices || choices.length === 0) {
         return '<p class="muted">No other rule to copy from.</p>';
     } else {
@@ -217,11 +221,36 @@ function sourceListHTML(sources) {
         (s.note ? ' <span class="muted">· ' + cpEsc(s.note) + "</span>" : "") + "</li>").join("") + "</ul>";
 }
 
+// Where a dialog acts, as its title names it: a rule by its name, a
+// template as "the template <name>". owner: {name, kind}.
+function ownerPhrase(owner) {
+    const o = owner || {};
+    return (o.kind === "template" ? "the template " : "") + (o.name || "");
+}
+
 // The dialog's title, plain text (openDialog sets it with .text()).
-function toTemplateTitle(mode, sources) {
+function toTemplateTitle(mode, sources, owner) {
     const list = sources || [];
     const what = list.length === 1 ? list[0].name : cpPlural(list.length, "source", "sources");
-    return (mode === "move" ? "Move " : "Add ") + what + " to a template";
+    return (mode === "move" ? "Move " : "Add ") + what + (owner ? " from " + ownerPhrase(owner) : "") + " to a template";
+}
+
+// The titles of the other dialogs that name where they act (plain text).
+function copyTitle(op, ruleName) {
+    if (op === "copy_sources") return "Add sources to " + ruleName + " from another rule";
+    if (op === "copy_manual") return "Add another rule's manual entries to " + ruleName + " as statics";
+    if (op === "template_from_rule") return "Save " + ruleName + " as a template";
+    return (COPY_OPS[op] && COPY_OPS[op].title) || "";
+}
+
+function attachTitle(tplName, owner) {
+    return owner && owner.kind === "template"
+        ? "Include " + tplName + " in " + ownerPhrase(owner)
+        : "Attach " + tplName + " to " + ownerPhrase(owner);
+}
+
+function absorbTitle(tplName, ownerName) {
+    return "Remove from " + ownerName + " the sources " + tplName + " already brings";
 }
 
 // The New template name field: the sidebar's New template dialog and the
@@ -302,39 +331,33 @@ function renderToTemplateReport(p, ctx) {
         ' <span class="toTplWord">— ' + word + "</span></li>";
     const items = cpSetItems(rep.added, c).map(i => line(i, move ? "moved" : "added"))
         .concat(cpSetItems(rep.already_present, c).map(i => line(i, move ? "removed here only" : "already there")));
-    let html = '<div class="copyReport">';
+    // The whitelist outcome on every rule but the owner (which keeps its
+    // addresses through the template), first.
+    const others = ((p && p.rules) || []).filter(r => r.rule_id !== c.ownerRule);
+    const outcome = cpRenderPreview({ rules: others, no_whitelist_change: !others.some(r => (r.added || []).length + (r.removed || []).length > 0) },
+        Object.assign({}, c, { op: "sources_to_template" }));
+    let html = outcome + '<div class="copyReport">';
     if (items.length > 0) html += '<div><b>Sources</b></div><ul class="copyItems">' + items.join("") + "</ul>";
     html += cpSkipped(rep.skipped) + cpNoteConflicts(rep.note_conflicts) + cpShortened(rep.shortened_notes);
-    const name = id => (c.ruleName && c.ruleName(id)) || id;
-    const others = ((p && p.rules) || []).filter(r => r.rule_id !== c.ownerRule).map(r => {
-        const parts = [];
-        const added = r.added || [], removed = r.removed || [], unresolved = r.unresolved_fqdns || [];
-        if (added.length) parts.push("gains " + added.length + ": " + added.map(cpEsc).join(", "));
-        if (removed.length) parts.push("loses " + removed.length + ": " + removed.map(cpEsc).join(", "));
-        if (unresolved.length) parts.push("resolved on its first cycle: " + unresolved.map(cpEsc).join(", "));
-        return parts.length ? "<li><b>" + cpEsc(name(r.rule_id)) + "</b> " + parts.join("; ") + "</li>" : "";
-    }).filter(Boolean);
-    html += others.length > 0
-        ? "<div><b>Other rules</b></div><ul>" + others.join("") + "</ul>"
-        : '<p class="muted">No other rule changes.</p>';
     return html + "</div>";
 }
 
 // --- removing one source or many ------------------------------------------------
 
 // One confirmation for a single row and for a selection: the title names the
-// source or counts them, the line says what happens, and every source is
-// listed. Its preview follows it in the dialog. {title, body, verb}.
-function removeDialog(sources) {
+// source or counts them, and where they are removed from (owner: {name,
+// kind}). Its preview's outcome leads the body; under it, for several
+// sources, which ones (body, the preview's intro). One source has no body:
+// the title already names it. {title, body, verb, count}.
+function removeDialog(sources, owner) {
     const list = sources || [];
     const one = list.length === 1;
-    const line = one
-        ? "Its addresses are revoked on the next cycle unless another source wants them."
-        : "Their addresses are revoked on the next cycle unless another source wants them.";
+    const where = owner ? " from " + ownerPhrase(owner) : "";
     return {
-        title: one ? "Remove " + list[0].name + "?" : "Remove " + cpPlural(list.length, "source", "sources") + "?",
-        body: "<p>" + cpEsc(line) + "</p>" + sourceListHTML(list),
+        title: (one ? "Remove " + list[0].name : "Remove " + cpPlural(list.length, "source", "sources")) + where + "?",
+        body: one ? "" : '<div class="outcomeLabel">The ' + list.length + " sources:</div>" + sourceListHTML(list),
         verb: "Remove",
+        count: list.length,
     };
 }
 
@@ -367,7 +390,7 @@ function absorbHTML(dups, noteDiffers, ctx) {
                 ' data-focus="absorb:note:' + cpEsc(d.cidr) + '"> ' + cpEsc(d.cidr) +
                 ' <span class="muted">here «' + cpEsc(d.own_note) + "», in the template «" + cpEsc(d.template_note) + "»</span></label>").join("");
     }
-    return html + '<p class="muted">The whitelist is unchanged either way.</p></div>';
+    return html + '<p class="muted">The whitelist stays the same either way.</p></div>';
 }
 
 // A duplicate as the source lists name it.
@@ -541,7 +564,7 @@ if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         COPY_OPS, ruleMenuHTML, copyPickerChoices, copyDialogHTML, copyParams, copyConfirmable, copyConfirmParams,
         unpackRequest, unpackAllRequest, previewConfirmLabel, unpackIntro,
-        NEW_TEMPLATE_VALUE, templatePickerChoices, sourceRefs, refsEmpty, refsParams, toTemplateTitle, newTemplateFieldHTML,
+        NEW_TEMPLATE_VALUE, templatePickerChoices, sourceRefs, refsEmpty, refsParams, toTemplateTitle, ownerPhrase, copyTitle, attachTitle, absorbTitle, newTemplateFieldHTML,
         newTemplateErrorHTML, toTemplateDialogHTML, toTemplateParams, toTemplateConfirmable, renderToTemplateReport,
         removeDialog, absorbHTML, absorbRefs, staleReviewHTML,
         pickItems, manualPickItems, pickable, pickRows, pickDefault, pickListHTML, pickConfirm, pickParams,

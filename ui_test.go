@@ -757,14 +757,14 @@ func TestPanelDrawsTheSchemaBannerFromTheState(t *testing.T) {
 	if !regexp.MustCompile(`renderStatusMsg\(\)`).MatchString(funcBody(t, src, "loadState")) {
 		t.Error("loadState no longer calls renderStatusMsg — the schema-too-new banner is not drawn when the panel opens")
 	}
-	msg := funcBody(t, src, "renderStatusMsg")
-	tooNew := strings.Index(msg, "if (stateCache && stateCache.schema_too_new)")
-	rules := strings.Index(msg, "if (rulesUnavailable)")
-	if tooNew < 0 || rules < 0 {
-		t.Fatal("renderStatusMsg's branches were renamed; this guard no longer guards anything")
+	// The priority now lives in rulepage.js statusMessage (changed
+	// after a review): asked with both, it answers the schema banner.
+	if !strings.Contains(funcBody(t, src, "renderStatusMsg"), "schemaTooNew: !!(stateCache && stateCache.schema_too_new)") {
+		t.Fatal("renderStatusMsg no longer hands the schema flag to statusMessage; this guard no longer guards anything")
 	}
-	if tooNew > rules {
-		t.Error("the access-rule warning outranks the schema-too-new banner")
+	out := runSourcesScript(t, `console.log(JSON.stringify(R.statusMessage({schemaTooNew: true, rulesUnavailable: "502", onRulePage: true})));`)
+	if !strings.Contains(out, "newer version of this plugin") || strings.Contains(out, "access rules") {
+		t.Errorf("the access-rule warning outranks the schema-too-new banner:\n%s", out)
 	}
 }
 
@@ -1108,9 +1108,9 @@ const p = {revision:"x-3", no_whitelist_change:false, rules:[
 console.log(P.renderPreview(p, {ruleName, adoption:{templateName:"Whitelist Lavoro"}}));`)
 	for _, want := range []string{
 		"Rule &lt;one&gt;", "r_unknown",
-		"10.0.0.1/32", "10.0.0.2/32", "192.0.2.9", "7 entries after",
-		"removals suspended",
-		"new.example.com", "resolved on first cycle",
+		"10.0.0.1/32", "10.0.0.2/32", "192.0.2.9", "<b>1 of 2 rules changes</b> on the next cycle.", "Rule &lt;one&gt; gains:", "Rule &lt;one&gt; loses:",
+		"Removals suspended on r_unknown",
+		"new.example.com", "resolved on the first cycle",
 		"cloudflare", "dyn.example.com",
 		"198.51.100.1/32", "already due, not caused by this change",
 		"198.51.100.2/32", "grace",
@@ -1139,8 +1139,7 @@ func TestPreviewSaysNoWhitelistChanges(t *testing.T) {
 console.log(P.renderPreview({revision:"x", no_whitelist_change:true, rules:[
   {rule_id:"r1", added:[], removed:[], entries_after:3, pending_removals:["203.0.113.9/32"], held_by_grace:[], unpredictable:[], unresolved_fqdns:[], adoptable:[]}]},
   {ruleName}));`)
-	low := strings.ToLower(out)
-	no := strings.Index(low, "✓ already authorised.")
+	no := strings.Index(out, "<b>The whitelist stays the same.</b>")
 	pend := strings.Index(out, "203.0.113.9/32")
 	if no < 0 || pend < 0 {
 		t.Fatalf("sentence or pending removal missing:\n%s", out)
@@ -1152,7 +1151,7 @@ console.log(P.renderPreview({revision:"x", no_whitelist_change:true, rules:[
 		t.Errorf("pending removal must follow the sentence, once:\n%s", out)
 	}
 	out = runPreviewScript(t, `console.log(P.renderPreview({revision:"x", no_whitelist_change:true, rules:[]}, {ruleName}));`)
-	if !strings.Contains(out, "✓ Whitelist unchanged.") {
+	if !strings.Contains(out, "<b>The whitelist stays the same.</b> This reaches no rule yet") {
 		t.Errorf("empty preview:\n%s", out)
 	}
 }
@@ -1335,7 +1334,7 @@ func TestAdoptionChoicesToggleFromTheirLabel(t *testing.T) {
 	out := runPreviewScript(t, `
 console.log(P.renderPreview({revision:"x", no_whitelist_change:false, rules:[{rule_id:"r1", added:[], removed:[], entries_after:1,
   adoptable:[{cidr:"10.40.0.1/32", stored:"10.40.0.1", comment:"Mario"}]}]}, {ruleName, adoption:{templateName:"T"}}));`)
-	if !regexp.MustCompile(`<label[^>]*><input type="checkbox" class="adoptCidr"[^>]*> 10\.40\.0\.1/32 <span class="muted">Mario</span></label>`).MatchString(out) {
+	if !regexp.MustCompile(`<label[^>]*><input type="checkbox"[^>]* class="adoptCidr"[^>]*> 10\.40\.0\.1/32 <span class="muted">Mario</span></label>`).MatchString(out) {
 		t.Errorf("the checkbox is not inside its label:\n%s", out)
 	}
 	if strings.Contains(out, "ui checkbox") {
@@ -3162,8 +3161,8 @@ console.log("none " + JSON.stringify(E.adoptSelection(null, ["192.0.2.7"])));`)
 }
 
 // The adoption's dialog: the headline names how many and the rule, then the
-// statics to add with their notes, then the sentence that nothing changes on
-// the whitelist. Every value is escaped, and so is a job's outcome naming a
+// outcome (nothing changes on the whitelist), then the statics to add with
+// their notes. Every value is escaped, and so is a job's outcome naming a
 // duplicate spelling it removed.
 func TestAdoptDialogEscapes(t *testing.T) {
 	out := runPreviewScript(t, `
@@ -3185,15 +3184,15 @@ console.log("job " + P.renderJobOutcomes({state:"done", outcomes:[
 	}
 	body := lines[2]
 	for _, want := range []string{"Statics to add (2)", "192.0.2.7/32", "&lt;img src=x onerror=y&gt;",
-		"✓ Already authorised.</b> The addresses stay on the whitelist; from now on they belong to the plugin."} {
+		"<b>The whitelist stays the same.</b> The addresses are already authorised; from now on they belong to the plugin."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %q:\n%s", want, body)
 		}
 	}
-	if strings.Index(body, "Statics to add") > strings.Index(body, "✓ Already authorised.") {
-		t.Errorf("the statics must come before the sentence:\n%s", body)
+	if strings.Index(body, "Statics to add") < strings.Index(body, "The whitelist stays the same.") {
+		t.Errorf("the outcome must come before the statics:\n%s", body)
 	}
-	if !strings.Contains(lines[3], "Rule &lt;one&gt;") || strings.Contains(lines[3], "✓ Already authorised.") {
+	if !strings.Contains(lines[3], "Rule &lt;one&gt;") || strings.Contains(lines[3], "The whitelist stays the same.") {
 		t.Errorf("a preview that changes the whitelist must say what changes:\n%s", lines[3])
 	}
 	if !strings.Contains(lines[4], "removed duplicate spelling &lt;img") || !strings.Contains(lines[4], "is still listed") {
@@ -3348,12 +3347,12 @@ console.log("present " + P.renderAdoptManual({revision:"v", no_whitelist_change:
 console.log("none " + P.renderAdoptManual({revision:"v", no_whitelist_change:true, rules:[], copy:{added:{}}}, {ruleName}));`)
 	lines := strings.Split(out, "\n")
 	for _, want := range []string{"Duplicate spellings removed once the adopted entry is listed as the plugin's (1):",
-		"<li>10.40.0.7/32 <span class=\"muted\">“&lt;img src=x onerror=y&gt;”</span></li>", "✓ Every address keeps its authorisation."} {
+		"<li>10.40.0.7/32 <span class=\"muted\">“&lt;img src=x onerror=y&gt;”</span></li>", "Every address keeps its authorisation"} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("dup lacks %q:\n%s", want, lines[0])
 		}
 	}
-	if strings.Contains(lines[0], "<img") || strings.Contains(lines[0], "✓ Already authorised.") {
+	if strings.Contains(lines[0], "<img") || strings.Contains(lines[0], "The addresses are already authorised") {
 		t.Errorf("dup unescaped or claims no change:\n%s", lines[0])
 	}
 	if !strings.Contains(lines[1], "already statics of this rule: adopt them with Adopt") || strings.Contains(lines[1], "None of the chosen entries can become a static") {
@@ -4188,9 +4187,17 @@ const DARK = Object.assign({}, LIGHT, declared("body.darkTheme"));
 // secondary is not a ground: it is Zoraxy's --text_color_secondary, the ink of
 // .muted, which the panel uses as it is and never repaints (identical in
 // v3.3.6-rc1); it is measured where the panel draws text it chose to put in it.
+// warning is a warning message's fill (Fomantic's #fffaf3 light, measured
+// #202024 dark on v3.3.5), where the missing rule's banner draws its buttons.
+// menu is an open dropdown menu's fill: Fomantic's white in light,
+// darktheme.css's .ui.dropdown .menu --theme_bg_primary (#1a1a1e) in dark.
+// ink is the dialog's own text, which the panel never repaints: Semantic's
+// rgba(0,0,0,.87) in light, taken over white (#212121, the lightest it gets
+// on any lighter ground, so the measure is a floor), and darktheme.css's
+// --text_color (#fafafa), which it forces on every segment and span, in dark.
 const GROUND = {
-  light: { panel: "#ffffff", cell: "#ffffff", highlight: "#543ab7", secondary: "#4b4b4b" },
-  dark:  { panel: "#121214", cell: "#2a2a2d", highlight: "#5583ee", secondary: "#94959c" },
+  light: { panel: "#ffffff", cell: "#ffffff", highlight: "#543ab7", secondary: "#4b4b4b", ink: "#212121", menu: "#ffffff", warning: "#fffaf3" },
+  dark:  { panel: "#121214", cell: "#2a2a2d", highlight: "#5583ee", secondary: "#94959c", ink: "#fafafa", menu: "#1a1a1e", warning: "#202024" },
 };
 // The dialog's overlay, read from the sheet: the dimmed page is the ground
 // the dialog's boundary is seen against.
@@ -4259,6 +4266,42 @@ const PAIRS = [
   // an adoptable manual entry, on a table cell, plain or to review (amber)
   ["owner dot, managed", SHAPE, "--fqdn-owner", ["panel", "cell", "review"]],
   ["owner ring, adoptable", SHAPE, "--fqdn-owner-ring", ["panel", "cell", "review"]],
+  // a preview's outcome box: a green tint when nothing changes, an amber one
+  // when a rule gains or loses; the dialog's own text and the box's ✓ or !
+  // on the tint, and the box's border against the dialog (the panel's ground)
+  ["outcome same, text on its tint", TEXT, "ink", ["--fqdn-same-tint"]],
+  ["outcome same, ✓ on its tint", TEXT, "--fqdn-ok", ["--fqdn-same-tint"]],
+  ["outcome same, border", SHAPE, "--fqdn-same-edge", ["panel"]],
+  ["outcome change, text on its tint", TEXT, "ink", ["--fqdn-change-tint"]],
+  ["outcome change, ! on its tint", TEXT, "--fqdn-warn", ["--fqdn-change-tint"]],
+  ["outcome change, border", SHAPE, "--fqdn-change-edge", ["panel"]],
+  // the outcome table's − N and + N, on the dialog and on a dark cell
+  ["outcome table, − N", TEXT, "--fqdn-bad", ["panel", "cell"]],
+  ["outcome table, + N", TEXT, "--fqdn-ok", ["panel", "cell"]],
+  // the dark-theme audit (20/12/2026): a menu's section header (Fomantic's
+  // near-black, never repainted by Zoraxy, measured 1.18 on the dark menu),
+  // and the hints in a menu, Zoraxy's secondary ink, on the same fill
+  ["menu section header", TEXT, "--fqdn-menu-head", ["menu"]],
+  ["menu hint, Zoraxy's secondary text", TEXT, "secondary", ["menu"]],
+  // a filled green button (Add, Save): Fomantic's #21ba45 under white
+  // measured 2.57 on both themes; one fill serves both
+  ["green button, label", TEXT, "--fqdn-on-fill", [P => P["--fqdn-go"]]],
+  ["green button, fill vs ground", SHAPE, "--fqdn-go", ["panel"]],
+  // a basic red button (Remove, Detach, Prepare rollback), its label and
+  // edge: Fomantic's #db2828 measured 3.87 on the dark panel
+  ["basic red button, label and edge", TEXT, "--fqdn-bad", ["panel", "warning"]],
+  // light only, where Fomantic paints and Zoraxy does not: a basic green
+  // button (2.57), a picker's placeholder (1.68), a field's border (1.34)
+  // and its focus border (2.15)
+  ["basic green button, label and edge (light)", TEXT, "--fqdn-ok", ["panel"]],
+  ["picker placeholder (light)", TEXT, "--fqdn-hint", ["panel"]],
+  ["field border (light)", SHAPE, "--fqdn-edge", ["panel"]],
+  ["field focus border (light)", SHAPE, "--fqdn-press", ["panel"]],
+  // the repainted buttons' keyboard ring (an outline on the ground around
+  // the button: the panel, a dialog, the warning banner) and their hover: a
+  // white inner ring on the green fill, a doubled edge on the basic red
+  ["repainted button focus ring", SHAPE, "--fqdn-press", ["panel", "cell", "warning"]],
+  ["green button hover ring", SHAPE, "--fqdn-on-fill", [P => P["--fqdn-go"]]],
 ];
 
 function measure(name, P) {
@@ -4268,6 +4311,7 @@ function measure(name, P) {
     const fg = col(fgName);
     if (!fg) { bad.push(name + ": " + what + ": " + fgName + " is not declared"); continue; }
     for (const bg of [...new Set(grounds.map(col))]) {
+      if (!bg) { bad.push(name + ": " + what + ": a ground of " + grounds.join(", ") + " is not declared"); continue; }
       const r = ratio(hex(fg), hex(bg));
       seen.push(name + " " + what + " " + fg + " on " + bg + " " + r.toFixed(2));
       if (r < bar) bad.push(name + ": " + what + " " + fg + " on " + bg + " measures " + r.toFixed(2) + ", want >= " + bar);
@@ -4400,6 +4444,14 @@ func TestPanelColoursPassContrast(t *testing.T) {
 		"SEEN light segmented control frame #8a8a8a on #ffffff ", "SEEN dark segmented control frame #76767c on #121214 ",
 		"SEEN light segment focus ring ", "SEEN dark segment focus ring ",
 		"SEEN light pressed segment focus ring ", "SEEN dark pressed segment focus ring ",
+		// the outcome boxes of the previews, both themes
+		"SEEN light outcome same, text on its tint #212121 on #eef7f0 ", "SEEN dark outcome same, text on its tint #fafafa on #1d2b21 ",
+		"SEEN light outcome same, ✓ on its tint #1a7f37 on #eef7f0 ", "SEEN dark outcome same, ✓ on its tint #21ba45 on #1d2b21 ",
+		"SEEN light outcome same, border #5b8f69 on #ffffff ", "SEEN dark outcome same, border #4f8f5f on #121214 ",
+		"SEEN light outcome change, text on its tint #212121 on #fff4e5 ", "SEEN dark outcome change, text on its tint #fafafa on #33270f ",
+		"SEEN light outcome change, ! on its tint #b45309 on #fff4e5 ", "SEEN dark outcome change, ! on its tint #f2711c on #33270f ",
+		"SEEN light outcome change, border #a8782a on #ffffff ", "SEEN dark outcome change, border #9a7430 on #121214 ",
+		"SEEN light outcome table, − N ", "SEEN dark outcome table, + N ",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the guard does not measure %q:\n%s", want, out)
@@ -4586,7 +4638,7 @@ console.log(P.renderPreview({revision:"r", no_whitelist_change:true, rules:[], c
 		t.Errorf("a report that adds something says nothing to add:\n%s", rep)
 	}
 	// Appended to the preview, under its headline.
-	no, will := strings.Index(prev, "✓ Whitelist unchanged."), strings.Index(prev, "Will be added")
+	no, will := strings.Index(prev, "<b>The whitelist stays the same.</b>"), strings.Index(prev, "Will be added")
 	if no < 0 || will < 0 || no > will {
 		t.Errorf("the no-whitelist-change headline must come first, then the report:\n%s", prev)
 	}
@@ -5071,14 +5123,16 @@ const opts = {
 };
 `
 
-// The report in the brief's order: templates and their outcomes, the rule's
-// three columns by kind, note conflicts, settings, skipped values, shortened
-// notes, then the whitelist effect drawn by renderPreview. A template the
+// The report in the brief's order: the whitelist outcome drawn by
+// renderPreview first (20/12/2026), then templates and their outcomes, the
+// rule's three columns by kind, note conflicts, settings, skipped values,
+// shortened notes. A template the
 // operator did not pick, brought because an imported one uses it, says so.
 func TestImportReportRendersEveryGroup(t *testing.T) {
 	out := runIOScript(t, importPreviewFixture+`
 console.log(IO.renderImportReport(preview, opts));`)
 	order := []string{
+		"<b>Ufficio gains 1 address</b> (4 → 5 entries):", "198.51.100.4/32",
 		"Templates (3)", "Branch", "added", "Office", "copied as «Office (imported)»", "Nested", "identical",
 		"Only in the file · added", "Only here · kept", "In both",
 		"FQDNs", "+ new.example.com", "own.example.com", "both.example.com",
@@ -5089,7 +5143,6 @@ console.log(IO.renderImportReport(preview, opts));`)
 		"Refresh every: 60 → 120", "Keep last known IPs for: 0 → 0", "unchanged", "DNS servers", "invalid DNS server",
 		"Skipped (1)", "10.0.0.0/4", "wider than /8",
 		"Notes shortened (1)", "192.0.2.9/32",
-		"Ufficio", "Added (1)", "198.51.100.4/32", "5 entries after",
 	}
 	last := -1
 	for _, want := range order {
@@ -5568,7 +5621,8 @@ const preview = {
            note_conflicts: [{cidr: "10.40.0.0/24", kept: "ours", discarded: "theirs"}], skipped: [], shortened_notes: []}},
 };
 const html = IO.renderImportReport(preview, {});
-const both = html.slice(html.indexOf("<tbody>"), html.indexOf("</tbody>"));
+const table = html.slice(html.indexOf("importRuleTable"));
+const both = table.slice(table.indexOf("<tbody>"), table.indexOf("</tbody>"));
 console.log("both " + JSON.stringify([/ours/.test(both), /theirs/.test(both)]));
 console.log("summary " + IO.importEffectSummary(preview, id => id.toUpperCase()));
 console.log("none [" + IO.importEffectSummary({rules: [{rule_id: "r2", added: [], removed: [], entries_after: 1}]}) + "]");
@@ -6844,24 +6898,22 @@ func lineWith(out, prefix string) string {
 
 // No confirmation inside a menu: Remove and Detach
 // close the menu and ask for the dialog, whose title is plain text (set with
-// .text()) and whose line is escaped.
+// .text()); its preview's outcome is the body.
 func TestRowMenuConfirmationsAreDialogs(t *testing.T) {
 	out := runSourcesScript(t, `
 for (const v of ["remove", "detach", "open", "add_to_template", "move_to_template", "absorb", "edit_note", "confirm", "cancel"]) {
   console.log("pick " + v + " " + JSON.stringify(S.rowMenuPick(v)));
 }
-console.log("gone " + (typeof S.rowConfirmItemsHTML) + " " + (typeof S.rowRemoveRequest));
-const d = S.rowDialog("detach", "<b>Prova</b>");
-console.log("detach " + JSON.stringify(d));
-console.log("remove " + JSON.stringify(S.rowDialog("remove", "a&b.example.net")));`)
+console.log("gone " + (typeof S.rowConfirmItemsHTML) + " " + (typeof S.rowRemoveRequest) + " " + (typeof S.rowDialog));
+const d = S.detachDialog("<b>Prova</b>", {name: "Home", kind: "rule"});
+console.log("detach " + JSON.stringify(d));`)
 	for _, want := range []string{
 		`pick remove {"dialog":"remove"}`, `pick detach {"dialog":"detach"}`, `pick open {"run":"open"}`,
 		`pick add_to_template {"run":"add_to_template"}`, `pick move_to_template {"run":"move_to_template"}`,
 		`pick absorb {"run":"absorb"}`, `pick edit_note {"run":"edit_note"}`,
 		`pick confirm {"close":true}`, `pick cancel {"close":true}`,
-		"gone undefined undefined",
-		`detach {"title":"Detach <b>Prova</b>?","body":"<p>Its sources stop applying here.</p>","verb":"Detach"}`,
-		`remove {"title":"Remove a&b.example.net?","body":"<p>Its addresses are revoked on the next cycle unless another source wants them.</p>","verb":"Remove"}`,
+		"gone undefined undefined undefined",
+		`detach {"title":"Detach <b>Prova</b> from Home?","body":"","verb":"Detach","count":1}`,
 	} {
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("lacks %q:\n%s", want, out)
@@ -6874,7 +6926,7 @@ console.log("remove " + JSON.stringify(S.rowDialog("remove", "a&b.example.net"))
 		}
 	}
 	choice := funcBody(t, app, "rowMenuChoice")
-	for _, want := range []string{"pick.dialog", "rowDialog(", "openRemove(", "openToTemplate(", "openAbsorb("} {
+	for _, want := range []string{"pick.dialog", "detachDialog(", "openRemove(", "openToTemplate(", "openAbsorb("} {
 		if !strings.Contains(choice, want) {
 			t.Errorf("rowMenuChoice lacks %s:\n%s", want, choice)
 		}
@@ -7007,7 +7059,7 @@ console.log("ok " + C.toTemplateConfirmable("add", p) + " " + C.toTemplateConfir
 			t.Errorf("move report lacks %q:\n%s", want, move)
 		}
 	}
-	if !strings.Contains(quiet, "No other rule changes.") {
+	if !strings.Contains(quiet, "<b>The whitelist stays the same.</b> No rule gains or loses an address.") {
 		t.Errorf("a report with no other rule changing does not say so:\n%s", quiet)
 	}
 	if strings.Contains(out, "<i>x") {
@@ -7063,19 +7115,20 @@ console.log("no " + JSON.stringify(S.sourcesSelActions(false)));`)
 }
 
 // One confirmation for one row and for many: its title names the source or
-// counts them, its line says what happens, and it lists every source, escaped.
+// counts them and where; for many it lists every source, escaped, under the
+// preview's outcome.
 func TestRemoveDialogListsEverySource(t *testing.T) {
 	out := runCopyScript(t, `
 const x = "<b>x</b>";
 const one = [{kind: "fqdn", value: "a.example.com", name: "a.example.com " + x, note: ""}];
 const many = one.concat([{kind: "static", value: "192.0.2.1/32", name: "192.0.2.1/32", note: "desk " + x}, {kind: "provider", value: "cloudflare", name: "Cloudflare", note: ""}]);
-console.log("one " + JSON.stringify(C.removeDialog(one)));
-console.log("many " + JSON.stringify(C.removeDialog(many)));`)
+console.log("one " + JSON.stringify(C.removeDialog(one, {name: "Home", kind: "rule"})));
+console.log("many " + JSON.stringify(C.removeDialog(many, {name: "Home", kind: "rule"})));`)
 	one, many := lineWith(out, "one "), lineWith(out, "many ")
-	if !strings.Contains(one, `"title":"Remove a.example.com <b>x</b>?"`) || !strings.Contains(one, "Its addresses are revoked on the next cycle unless another source wants them.") {
+	if !strings.Contains(one, `"title":"Remove a.example.com <b>x</b> from Home?","body":""`) {
 		t.Errorf("one:\n%s", one)
 	}
-	for _, want := range []string{`"title":"Remove 3 sources?"`, "Their addresses are revoked on the next cycle unless another source wants them.",
+	for _, want := range []string{`"title":"Remove 3 sources from Home?"`, "The 3 sources:",
 		"a.example.com &lt;b&gt;x&lt;/b&gt;", "192.0.2.1/32", "desk &lt;b&gt;x&lt;/b&gt;", "Cloudflare", `"verb":"Remove"`} {
 		if !strings.Contains(many, want) {
 			t.Errorf("many lacks %q:\n%s", want, many)
@@ -7134,7 +7187,7 @@ console.log("err " + C.newTemplateErrorHTML("a template named \"<b>X</b>\" alrea
 
 // A change that leaves the whitelist as it is says so positively, with the
 // sources the owner already has, from the preview's duplicates, naming the
-// owner's kind; a rule a change does not touch reads "Unchanged.". The panel
+// owner's kind; a rule a change does not touch reads "unchanged". The panel
 // computes no list of its own, and the old negative
 // wording is gone from every panel file.
 func TestPreviewSaysAlreadyAuthorised(t *testing.T) {
@@ -7153,8 +7206,8 @@ console.log("unused " + P.renderPreview({revision: "v", no_whitelist_change: tru
 console.log("mixed " + P.renderPreview({revision: "v", no_whitelist_change: false, rules: [
   {rule_id: "r1", added: ["198.51.100.1/32"], removed: [], entries_after: 2}, {rule_id: "r2", added: [], removed: [], entries_after: 1}]}, {ruleName}));`)
 	attach := lineWith(out, "attach ")
-	for _, want := range []string{"✓ Already authorised.",
-		"Every address this template brings is already on Rule &lt;one&gt;: nothing to add or remove.",
+	for _, want := range []string{"<b>The whitelist stays the same.</b>",
+		"Every address this template brings is already on Rule &lt;one&gt;, so the rule keeps all 3 entries.",
 		"Already a source of this rule:", "a.example.com", "Cloud &lt;b&gt;x&lt;/b&gt;"} {
 		if !strings.Contains(attach, want) {
 			t.Errorf("attach lacks %q:\n%s", want, attach)
@@ -7177,19 +7230,19 @@ console.log("mixed " + P.renderPreview({revision: "v", no_whitelist_change: fals
 	if strings.Contains(attach, "192.0.2.9/32") {
 		t.Errorf("a static with another note is listed as a plain duplicate:\n%s", attach)
 	}
-	if !strings.Contains(lineWith(out, "other "), "Every address this change brings is already on Two: nothing to add or remove.") {
+	if !strings.Contains(lineWith(out, "other "), "Every address it brings is already on Two, so the rule keeps its 1 entry.") {
 		t.Errorf("other:\n%s", lineWith(out, "other "))
 	}
-	if !strings.Contains(lineWith(out, "several "), "is already on every rule it reaches") {
+	if !strings.Contains(lineWith(out, "several "), "is already on each of the 2 rules it reaches.") {
 		t.Errorf("several:\n%s", lineWith(out, "several "))
 	}
-	if r := lineWith(out, "removal "); !strings.Contains(r, "✓ Whitelist unchanged.") || strings.Contains(r, "brings") {
+	if r := lineWith(out, "removal "); !strings.Contains(r, "<b>The whitelist stays the same.</b> Its addresses are also wanted by another source on Two") || strings.Contains(r, "brings") {
 		t.Errorf("removal:\n%s", r)
 	}
-	if u := lineWith(out, "unused "); !strings.Contains(u, "✓ Whitelist unchanged.") {
+	if u := lineWith(out, "unused "); !strings.Contains(u, "<b>The whitelist stays the same.</b> No rule gains or loses an address.") {
 		t.Errorf("unused:\n%s", u)
 	}
-	if m := lineWith(out, "mixed "); !strings.Contains(m, `<div class="muted">Unchanged.</div>`) {
+	if m := lineWith(out, "mixed "); !strings.Contains(m, `<tr><td>Two</td><td><span class="muted">unchanged</span></td><td class="outcomeNum">1</td></tr>`) {
 		t.Errorf("mixed:\n%s", m)
 	}
 	if strings.Contains(attach, "<b>x") {
@@ -7197,8 +7250,10 @@ console.log("mixed " + P.renderPreview({revision: "v", no_whitelist_change: fals
 	}
 	for _, f := range []string{"app.js", "preview.js", "copy.js", "sources.js", "templatepage.js", "entries.js", "io.js", "index.html"} {
 		b, _ := content.ReadFile("www/" + f)
-		if strings.Contains(string(b), "No whitelist changes") {
-			t.Errorf("www/%s still says No whitelist changes", f)
+		for _, old := range []string{"No whitelist changes", "Whitelist unchanged", "entries after", "Already authorised"} {
+			if strings.Contains(string(b), old) {
+				t.Errorf("www/%s still says %s", f, old)
+			}
 		}
 	}
 }
@@ -7226,7 +7281,7 @@ console.log("nothing " + JSON.stringify(C.absorbRefs(dups, nd, false, [])) + " "
 		"Also remove from Rule &lt;b&gt;x&lt;/b&gt; the 3 sources Office &lt;b&gt;x&lt;/b&gt; already brings",
 		"a.example.com", "Cloudflare", "192.0.2.1/32",
 		`class="absorbNote" data-cidr="192.0.2.9/32" data-focus="absorb:note:192.0.2.9/32">`,
-		"mine &lt;b&gt;x&lt;/b&gt;", "theirs &lt;b&gt;x&lt;/b&gt;", "The whitelist is unchanged either way.",
+		"mine &lt;b&gt;x&lt;/b&gt;", "theirs &lt;b&gt;x&lt;/b&gt;", "The whitelist stays the same either way.",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("absorb lacks %q:\n%s", want, html)
@@ -8637,7 +8692,7 @@ func TestAbsorbPreviewDoesNotSayItReachesNoRule(t *testing.T) {
 const p = {revision:"x-1", no_whitelist_change:true, rules:[]};
 console.log("absorb " + P.renderPreview(p, {ruleName, op:"absorb"}));
 console.log("other " + P.renderPreview(p, {ruleName, op:"source_add"}));`)
-	if a := lineWith(out, "absorb "); strings.Contains(a, "reaches no rule") || !strings.Contains(a, "✓ Whitelist unchanged.") ||
+	if a := lineWith(out, "absorb "); strings.Contains(a, "reaches no rule") || !strings.Contains(a, "<b>The whitelist stays the same.</b>") ||
 		!strings.Contains(a, "The template still brings every source removed here") {
 		t.Errorf("absorb:\n%s", a)
 	}
@@ -8744,5 +8799,569 @@ const mk = o => ({ip:"203.0.113.7/32", canonical:"203.0.113.7/32", comment:"", m
 	b, _ := content.ReadFile("www/index.html")
 	if !strings.Contains(string(b), ".entriesTable .srcStep { white-space: nowrap; }") {
 		t.Errorf("index.html lacks the no-wrap rule that keeps an icon on its name's line")
+	}
+}
+
+// --- previews and confirmations lead with their outcome (20/12/2026) ----------
+//
+// Every preview opens with one boxed line saying what happens to the
+// whitelist: a ✓ box when nothing changes, with one clause on why; a ! box
+// naming the rule and what it gains or loses, before → after; for several
+// rules a count, a compact table and the addresses folded. What the preview
+// had besides (grace, unresolved, unpredictable, due removals, suspended
+// removals) follows as short lines. Fixtures use documentation addresses.
+
+const outcomeSameOpen = `<div class="fqdnOutcome outcomeSame" data-outcome="same" role="note"><span class="outcomeIcon" aria-hidden="true">✓</span>`
+const outcomeChangeOpen = `<div class="fqdnOutcome outcomeChange" data-outcome="change" role="note"><span class="outcomeIcon" aria-hidden="true">!</span>`
+
+func TestPreviewLeadsWithTheOutcome(t *testing.T) {
+	out := runPreviewScript(t, `
+const names2 = {h:"Home", i:"Italy and France", m:"Office and Lab"};
+const rn = id => names2[id];
+const rule = (id, o) => Object.assign({rule_id:id, added:[], removed:[], entries_after:9, removals_suspended:false,
+  unresolved_fqdns:[], unpredictable:[], pending_removals:[], held_by_grace:[], adoptable:[]}, o);
+console.log("same " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h")]}, {ruleName:rn, op:"sources_remove"}));
+console.log("samemany " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h")]}, {ruleName:rn, op:"sources_remove", count:3}));
+console.log("loses " + P.renderPreview({revision:"v", no_whitelist_change:false, rules:[rule("h", {removed:["203.0.113.40/32","2001:db8:40::12/128"], entries_after:7})]}, {ruleName:rn, op:"sources_remove"}));
+console.log("gains " + P.renderPreview({revision:"v", no_whitelist_change:false, rules:[rule("h", {added:["198.51.100.1/32","198.51.100.2/32"], entries_after:9})]}, {ruleName:rn, op:"attach"}));
+console.log("both " + P.renderPreview({revision:"v", no_whitelist_change:false, rules:[rule("h", {added:["198.51.100.1/32"], removed:["203.0.113.40/32","203.0.113.41/32"], entries_after:8})]}, {ruleName:rn}));
+console.log("several " + P.renderPreview({revision:"v", no_whitelist_change:false, rules:[
+  rule("h", {removed:["203.0.113.40/32","2001:db8:40::12/128"], entries_after:7}),
+  rule("i", {removed:["203.0.113.40/32","2001:db8:40::12/128"], entries_after:7}),
+  rule("m")]}, {ruleName:rn, op:"sources_remove"}));
+console.log("severalgain " + P.renderPreview({revision:"v", no_whitelist_change:false, rules:[
+  rule("h", {added:["198.51.100.1/32"], entries_after:10}), rule("i", {added:["198.51.100.1/32"], removed:["203.0.113.9/32"], entries_after:9})]}, {ruleName:rn}));
+console.log("mixed " + P.renderPreview({revision:"v", no_whitelist_change:false, rules:[rule("h", {removed:["203.0.113.40/32"], entries_after:7,
+  held_by_grace:["203.0.113.50/32"], unresolved_fqdns:["new.example.com"], pending_removals:["203.0.113.60/32"],
+  unpredictable:["provider:cloudflare"], removals_suspended:true})]}, {ruleName:rn, op:"sources_remove"}));
+console.log("sameseveral " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h"), rule("i"), rule("m")]}, {ruleName:rn, op:"attach"}));
+console.log("samepending " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h", {pending_removals:["203.0.113.60/32"], entries_after:8})]}, {ruleName:rn, op:"detach"}));
+console.log("unresolved " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h", {unresolved_fqdns:["new.example.com"]})]}, {ruleName:rn, op:"source_add"}));
+console.log("norule-attach " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[]}, {ruleName:rn, op:"attach", ownerRuleName:"Home"}));
+console.log("norule-remove " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[]}, {ruleName:rn, op:"sources_remove", ownerRuleName:"Home", count:2}));
+console.log("norule-tpl " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[]}, {ruleName:rn, op:"sources_remove", ownerTemplate:true}));
+console.log("norule-unpackall " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[]}, {ruleName:rn, op:"unpack_all"}));
+console.log("norule-delete " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[]}, {ruleName:rn, op:"template_delete"}));
+console.log("duerows " + P.renderPreview({revision:"v", no_whitelist_change:false, rules:[
+  rule("h", {removed:["203.0.113.40/32"], pending_removals:["203.0.113.60/32"], entries_after:7}),
+  rule("i", {pending_removals:["203.0.113.61/32"], entries_after:8})]}, {ruleName:rn, op:"sources_remove"}));
+console.log("intro " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h")]}, {ruleName:rn, op:"sources_remove", intro:"<p>INTRO</p>"}));
+`)
+	same := lineWith(out, "same ")
+	if want := "same " + outcomeSameOpen + `<span class="outcomeText"><b>The whitelist stays the same.</b> Its addresses are also wanted by another source on Home, so the rule keeps all 9 entries.</span></div>`; !strings.HasPrefix(same, want) {
+		t.Errorf("nothing changes:\n got %s\nwant %s", same, want)
+	}
+	if !strings.Contains(lineWith(out, "samemany "), "Their addresses are also wanted by other sources on Home, so the rule keeps all 9 entries.") {
+		t.Errorf("several sources removed, nothing changes:\n%s", lineWith(out, "samemany "))
+	}
+	loses := lineWith(out, "loses ")
+	if want := "loses " + outcomeChangeOpen + `<span class="outcomeText"><b>Home loses 2 addresses</b> on the next cycle (9 → 7 entries):</span></div>` +
+		`<ul class="outcomeAddrs"><li>203.0.113.40/32</li><li>2001:db8:40::12/128</li></ul>`; !strings.HasPrefix(loses, want) {
+		t.Errorf("one rule loses:\n got %s\nwant %s", loses, want)
+	}
+	gains := lineWith(out, "gains ")
+	if !strings.HasPrefix(gains, "gains "+outcomeChangeOpen+`<span class="outcomeText"><b>Home gains 2 addresses</b> (7 → 9 entries):</span></div><ul class="outcomeAddrs"><li>198.51.100.1/32</li><li>198.51.100.2/32</li></ul>`) {
+		t.Errorf("one rule gains:\n%s", gains)
+	}
+	both := lineWith(out, "both ")
+	for _, want := range []string{"<b>Home gains 1 address and loses 2</b> on the next cycle (9 → 8 entries):", "Gains:", "Loses:", "198.51.100.1/32", "203.0.113.41/32"} {
+		if !strings.Contains(both, want) {
+			t.Errorf("both lacks %q:\n%s", want, both)
+		}
+	}
+	several := lineWith(out, "several ")
+	for _, want := range []string{
+		outcomeChangeOpen + `<span class="outcomeText"><b>2 of 3 rules lose addresses</b> on the next cycle.</span></div>`,
+		`<th scope="col">Rule</th><th scope="col">Change</th><th scope="col">Entries</th>`,
+		`<tr><td>Home</td><td><span class="outcomeMinus">− 2</span></td><td class="outcomeNum">9 → 7</td></tr>`,
+		`<tr><td>Office and Lab</td><td><span class="muted">unchanged</span></td><td class="outcomeNum">9</td></tr>`,
+		`<details class="outcomeMore"><summary data-focus="outcome:addresses">Show the addresses</summary>`,
+		"Home loses:", "Italy and France loses:",
+	} {
+		if !strings.Contains(several, want) {
+			t.Errorf("several lacks %q:\n%s", want, several)
+		}
+	}
+	if !strings.HasPrefix(several, "several "+outcomeChangeOpen) {
+		t.Errorf("several does not open with the outcome:\n%s", several)
+	}
+	sg := lineWith(out, "severalgain ")
+	for _, want := range []string{"<b>2 of 2 rules change</b> on the next cycle.", `<span class="outcomePlus">+ 1</span>`,
+		`<span class="outcomePlus">+ 1</span> <span class="outcomeMinus">− 1</span>`, "9 → 10", "Italy and France gains:", "Italy and France loses:"} {
+		if !strings.Contains(sg, want) {
+			t.Errorf("severalgain lacks %q:\n%s", want, sg)
+		}
+	}
+	mixed := lineWith(out, "mixed ")
+	at := strings.Index(mixed, "Home loses 1 address")
+	for _, want := range []string{"Removals suspended on Home: nothing it holds is removed.", "Not resolved yet — resolved on the first cycle:", "new.example.com",
+		"Outcome unknown until the next cycle (no recent result to predict from):", "cloudflare (provider)",
+		"Kept only by a DNS grace window — removed when it ends:", "203.0.113.50/32",
+		"Removals already due, not caused by this change — the next cycle removes them anyway:", "203.0.113.60/32"} {
+		i := strings.Index(mixed, want)
+		if i < 0 {
+			t.Errorf("mixed lacks %q:\n%s", want, mixed)
+		} else if at < 0 || i < at {
+			t.Errorf("mixed: %q comes before the outcome:\n%s", want, mixed)
+		}
+	}
+	// before = after - added + removed + due removals: 7 - 0 + 1 + 1, and
+	// the headline says the due one so it adds up.
+	if !strings.Contains(mixed, "(9 → 7 entries, and 1 already due):") {
+		t.Errorf("mixed: before does not count the due removals back:\n%s", mixed)
+	}
+	// Several rules and no change: still named, in the same table.
+	if s := lineWith(out, "sameseveral "); !strings.Contains(s, "<b>The whitelist stays the same.</b> Every address this template brings is already on each of the 3 rules it reaches.") ||
+		!strings.Contains(s, `<tr><td>Home</td><td><span class="muted">unchanged</span></td><td class="outcomeNum">9</td></tr>`) ||
+		!strings.Contains(s, `<tr><td>Office and Lab</td><td><span class="muted">unchanged</span></td><td class="outcomeNum">9</td></tr>`) ||
+		strings.Contains(s, "Show the addresses") {
+		t.Errorf("sameseveral:\n%s", s)
+	}
+	if s := lineWith(out, "samepending "); !strings.Contains(s, "<b>The whitelist stays the same.</b> Its addresses are also wanted by another source on Home, so this change adds and removes nothing there.") ||
+		!strings.Contains(s, "203.0.113.60/32") {
+		t.Errorf("samepending:\n%s", s)
+	}
+	if s := lineWith(out, "unresolved "); !strings.Contains(s, "<b>The whitelist stays the same for now.</b> What it brings is not resolved yet: see below.") {
+		t.Errorf("unresolved:\n%s", s)
+	}
+	// An attach whose template brings nothing new reaches no rule in the
+	// preview, yet it reaches its owner: seen on real Zoraxy, 20/12/2026.
+	for p, want := range map[string]string{
+		"norule-attach ":    "<b>The whitelist stays the same.</b> Home already has everything it brings, so nothing is added or removed.",
+		"norule-remove ":    "<b>The whitelist stays the same.</b> Home still gets them from another source, so nothing is added or removed.",
+		"norule-tpl ":       "<b>The whitelist stays the same.</b> No rule gains or loses an address.",
+		"norule-unpackall ": "<b>The whitelist stays the same.</b> Every rule and template that uses it keeps the same sources, so nothing is added or removed.",
+		"norule-delete ":    "<b>The whitelist stays the same.</b> No rule uses the template, so nothing is added or removed.",
+	} {
+		if !strings.Contains(lineWith(out, p), want) {
+			t.Errorf("%s:\n%s\nwant %s", p, lineWith(out, p), want)
+		}
+	}
+	d := lineWith(out, "duerows ")
+	for _, want := range []string{
+		`<tr><td>Home</td><td><span class="outcomeMinus">− 1</span> <span class="muted">(and 1 already due)</span></td><td class="outcomeNum">9 → 7</td></tr>`,
+		`<tr><td>Italy and France</td><td><span class="muted">unchanged (1 already due)</span></td><td class="outcomeNum">9 → 8</td></tr>`,
+	} {
+		if !strings.Contains(d, want) {
+			t.Errorf("duerows lacks %q:\n%s", want, d)
+		}
+	}
+	if s := lineWith(out, "intro "); !strings.HasPrefix(s, "intro "+outcomeSameOpen) || !strings.Contains(s, "</div><p>INTRO</p>") {
+		t.Errorf("the intro must follow the outcome:\n%s", s)
+	}
+	for _, bad := range []string{"entries after", "entry after", "Whitelist unchanged", "No whitelist changes", "Already authorised", `class="previewRule"`, "<h5"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("a preview still says %q:\n%s", bad, out)
+		}
+	}
+}
+
+// Hostile rule names and addresses are escaped in every part of the outcome.
+func TestPreviewOutcomeEscapes(t *testing.T) {
+	out := runPreviewScript(t, `
+const x = "<img src=x onerror=y>";
+const rule = (id, o) => Object.assign({rule_id:id, added:[], removed:[], entries_after:3, held_by_grace:[x], unresolved_fqdns:[x], pending_removals:[x], unpredictable:["fqdn:"+x]}, o);
+console.log("one " + P.renderPreview({revision:"v", no_whitelist_change:false, rules:[rule(x, {removed:[x]})]}, {ruleName:()=>x+"R"}));
+console.log("same " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("a")]}, {ruleName:()=>x+"R", op:"detach"}));
+console.log("many " + P.renderPreview({revision:"v", no_whitelist_change:false, rules:[rule("a", {added:[x]}), rule("b", {removed:[x]})]}, {ruleName:id=>x+id}));`)
+	if strings.Contains(out, "<img") {
+		t.Errorf("unescaped:\n%s", out)
+	}
+	for _, p := range []string{"one ", "same ", "many "} {
+		if !strings.Contains(lineWith(out, p), "&lt;img src=x onerror=y&gt;") {
+			t.Errorf("%s lost the escaped value:\n%s", p, lineWith(out, p))
+		}
+	}
+}
+
+// The titles name the action, the object and where it acts; the bodies hold
+// no generic sentence and no list repeating the title.
+func TestConfirmationTitlesNameWhereTheyAct(t *testing.T) {
+	out := runCopyScript(t, `
+const x = "<b>x</b>";
+const one = [{kind: "fqdn", value: "prova.example.com", name: "prova.example.com", note: ""}];
+const many = one.concat([{kind: "static", value: "192.0.2.1/32", name: "192.0.2.1/32", note: "desk " + x}, {kind: "provider", value: "cloudflare", name: "Cloudflare", note: ""}]);
+console.log("one " + JSON.stringify(C.removeDialog(one, {name: "Home", kind: "rule"})));
+console.log("tpl " + JSON.stringify(C.removeDialog(one, {name: "Office and Lab", kind: "template"})));
+console.log("many " + JSON.stringify(C.removeDialog(many, {name: "Home", kind: "rule"})));
+console.log("detach " + JSON.stringify(S.detachDialog("Office", {name: "Home", kind: "rule"})));
+console.log("detachtpl " + JSON.stringify(S.detachDialog("Office", {name: "Branch", kind: "template"})));
+console.log("totpl " + C.toTemplateTitle("move", one, {name: "Home", kind: "rule"}) + " | " + C.toTemplateTitle("add", many, {name: "Branch", kind: "template"}));
+console.log("copy " + ["copy_sources", "copy_manual", "template_from_rule"].map(op => C.copyTitle(op, "Home")).join(" | "));
+console.log("attach " + C.attachTitle("Office", {name: "Home", kind: "rule"}) + " | " + C.attachTitle("Office", {name: "Branch", kind: "template"}));
+console.log("absorb " + C.absorbTitle("Office", "Home"));`)
+	for _, want := range []string{
+		`one {"title":"Remove prova.example.com from Home?","body":"","verb":"Remove","count":1}`,
+		`tpl {"title":"Remove prova.example.com from the template Office and Lab?","body":"","verb":"Remove","count":1}`,
+		`detach {"title":"Detach Office from Home?","body":"","verb":"Detach","count":1}`,
+		`detachtpl {"title":"Detach Office from the template Branch?","body":"","verb":"Detach","count":1}`,
+		"totpl Move prova.example.com from Home to a template | Add 3 sources from the template Branch to a template",
+		"copy Add sources to Home from another rule | Add another rule's manual entries to Home as statics | Save Home as a template",
+		"attach Attach Office to Home | Include Office in the template Branch",
+		"absorb Remove from Home the sources Office already brings",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	m := lineWith(out, "many ")
+	for _, want := range []string{`"title":"Remove 3 sources from Home?"`, `"count":3`, "The 3 sources:", "desk &lt;b&gt;x&lt;/b&gt;", "Cloudflare"} {
+		if !strings.Contains(m, want) {
+			t.Errorf("many lacks %q:\n%s", want, m)
+		}
+	}
+	for _, bad := range []string{"revoked on the next cycle", "stop applying here", "<b>x"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("a confirmation still says %q:\n%s", bad, out)
+		}
+	}
+}
+
+// The wiring hands each dialog its owner and count, and the import review
+// opens its report with the whitelist outcome.
+func TestOutcomeWiring(t *testing.T) {
+	app := appJS(t)
+	for name, wants := range map[string][]string{
+		"openRemove":     {"removeDialog(sources, ownerOf(table, owner))"},
+		"previewDanger":  {"intro: dlg.body", "count: dlg.count", "previewNames(op, params)"},
+		"openPreview":    {"intro: intro"},
+		"previewNames":   {"ownerRuleName:", "ownerTemplate:", `op !== "template_from_rule"`},
+		"openAbsorb":     {"absorbTitle(tplName, owner.name)"},
+		"openCopyDialog": {"copyTitle(op, ruleNameOf(rule) || rule)"},
+		"attachChoice":   {"attachTitle("},
+		"openToTemplate": {"toTemplateTitle(mode, sources, ownerOf(table, owner))"},
+	} {
+		body := funcBody(t, app, name)
+		for _, w := range wants {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s lacks %s:\n%s", name, w, body)
+			}
+		}
+	}
+	out := runIOScript(t, importPreviewFixture+`
+console.log(IO.renderImportReport(preview, opts));`)
+	if i, j := strings.Index(out, `class="fqdnOutcome`), strings.Index(out, "Templates ("); i < 0 || j < 0 || i > j {
+		t.Errorf("the import report does not open with the outcome:\n%s", out)
+	}
+	// The boxes, their marks and the table's numbers are painted with the
+	// measured palette, on both themes (no darkTheme selector).
+	b, _ := content.ReadFile("www/index.html")
+	css := string(b)
+	for _, re := range []string{
+		`html body \.fqdnOutcome\.outcomeSame\[data-outcome="same"\]\[role="note"\] \{[^}]*background-color: var\(--fqdn-same-tint, #eef7f0\);[^}]*border: 1px solid var\(--fqdn-same-edge, #5b8f69\);`,
+		`html body \.fqdnOutcome\.outcomeChange\[data-outcome="change"\]\[role="note"\] \{[^}]*background-color: var\(--fqdn-change-tint, #fff4e5\);[^}]*border: 1px solid var\(--fqdn-change-edge, #a8782a\);`,
+		`html body \.fqdnOutcome\.outcomeSame\[data-outcome\]\[role="note"\] > \.outcomeIcon \{[^}]*color: var\(--fqdn-ok, #1a7f37\)`,
+		`html body \.fqdnOutcome\.outcomeChange\[data-outcome\]\[role="note"\] > \.outcomeIcon \{[^}]*color: var\(--fqdn-warn, #b45309\)`,
+		`html body \.ui\.table\.outcomeTable td > \.outcomeMinus \{[^}]*color: var\(--fqdn-bad, #c81e1e\)`,
+		`html body \.ui\.table\.outcomeTable td > \.outcomePlus \{[^}]*color: var\(--fqdn-ok, #1a7f37\)`,
+	} {
+		if !regexp.MustCompile(re).MatchString(css) {
+			t.Errorf("index.html lacks a rule matching %s", re)
+		}
+	}
+}
+
+// The adopt dialogs lead with the outcome too: the ✓ box, then the statics
+// with their note inputs, then the duplicate spellings.
+func TestAdoptDialogsLeadWithTheOutcome(t *testing.T) {
+	out := runPreviewScript(t, `
+console.log("manual " + P.renderAdoptManual({revision:"v", no_whitelist_change:true, rules:[{rule_id:"r1", added:[], removed:[], pending_removals:["203.0.113.9/32"], entries_after:3}],
+  copy:{added:{static:[{cidr:"192.0.2.7/32", note:"n"}]}}}, {ruleName}));
+console.log("dupes " + P.renderAdoptManual({revision:"v", no_whitelist_change:true, rules:[], copy:{added:{static:[{cidr:"192.0.2.7/32", note:""}]}}},
+  {ruleName, duplicates:[{ip:"192.0.2.7", comment:"front"}]}));
+console.log("change " + P.renderAdoptManual({revision:"v", no_whitelist_change:false, rules:[{rule_id:"r1", added:["192.0.2.8/32"], removed:[], entries_after:3}],
+  copy:{added:{static:[{cidr:"192.0.2.7/32", note:""}]}}}, {ruleName}));
+console.log("plain " + P.plainAdoptDialog("192.0.2.7/32", [{ip:"192.0.2.7", comment:"front"}]));`)
+	m := lineWith(out, "manual ")
+	if !strings.HasPrefix(m, "manual "+outcomeSameOpen+`<span class="outcomeText"><b>The whitelist stays the same.</b> The addresses are already authorised; from now on they belong to the plugin.</span></div>`) {
+		t.Errorf("manual:\n%s", m)
+	}
+	if strings.Index(m, "203.0.113.9/32") > strings.Index(m, "Statics to add") || strings.Index(m, "Statics to add") < 0 {
+		t.Errorf("manual: the due removals belong under the outcome, before the statics:\n%s", m)
+	}
+	d := lineWith(out, "dupes ")
+	if !strings.HasPrefix(d, "dupes "+outcomeSameOpen) || !strings.Contains(d, "Every address keeps its authorisation") ||
+		strings.Index(d, "Statics to add") > strings.Index(d, "Duplicate spellings removed") {
+		t.Errorf("dupes:\n%s", d)
+	}
+	if c := lineWith(out, "change "); !strings.HasPrefix(c, "change "+outcomeChangeOpen) || !strings.Contains(c, "Rule &lt;one&gt; gains 1 address") {
+		t.Errorf("change:\n%s", c)
+	}
+	if p := lineWith(out, "plain "); !strings.HasPrefix(p, "plain "+outcomeSameOpen) || !strings.Contains(p, "192.0.2.7/32 stays authorised") || !strings.Contains(p, "front") {
+		t.Errorf("plain:\n%s", p)
+	}
+}
+
+// The dark-theme audit (20/12/2026, Zoraxy v3.3.5): what Fomantic paints and
+// Zoraxy's darktheme.css does not repaint is the panel's to fix, with the
+// measured palette; what darktheme.css paints (basic buttons' and fields'
+// borders in dark, the active tab, the toasts) is measured and annotated in
+// the report, never overridden.
+func TestDarkAuditPaintsWithThePalette(t *testing.T) {
+	b, _ := content.ReadFile("www/index.html")
+	css := string(b)
+	for _, re := range []string{
+		`html body \.ui\.dropdown \.menu > \.header:not\(\.item\) \{[^}]*color: var\(--fqdn-menu-head, #262626\) !important;`,
+		`html body \.ui\.green\.button:not\(\.basic\)(, [^{]*)? \{[^}]*background-color: var\(--fqdn-go, #1a7f37\);[^}]*color: var\(--fqdn-on-fill, #ffffff\)`,
+		`html body \.ui\.basic\.red\.button:not\(:disabled\) \{[^}]*color: var\(--fqdn-bad, #c81e1e\) !important;[^}]*box-shadow: 0 0 0 1px var\(--fqdn-bad, #c81e1e\) inset !important;`,
+		`html body:not\(\.darkTheme\) \.ui\.basic\.green\.button:not\(:disabled\) \{[^}]*color: var\(--fqdn-ok, #1a7f37\) !important;[^}]*box-shadow: 0 0 0 1px var\(--fqdn-ok, #1a7f37\) inset !important;`,
+		`html body:not\(\.darkTheme\) \.ui\.selection\.dropdown > \.default\.text \{[^}]*color: var\(--fqdn-hint, #6b6b6b\)`,
+		`html body:not\(\.darkTheme\) input\[type="text"\]:not\(\[readonly\]\):not\(\[hidden\]\), html body:not\(\.darkTheme\) textarea:not\(\[readonly\]\):not\(\[hidden\]\):not\(\[disabled\]\) \{[^}]*border-color: var\(--fqdn-edge, #8a8a8a\) !important;`,
+		`html body:not\(\.darkTheme\) input\[type="text"\]:not\(\[readonly\]\):not\(\[hidden\]\):focus, html body:not\(\.darkTheme\) textarea:not\(\[readonly\]\):not\(\[hidden\]\):not\(\[disabled\]\):focus \{[^}]*border-color: var\(--fqdn-press, #1678c2\) !important;`,
+		`html body:not\(\.darkTheme\) a\[href\]:not\(\.item\):not\(\.ui\) \{[^}]*color: var\(--fqdn-link, #0b5cad\)`,
+		`html body:not\(\.darkTheme\) input\[type="number"\]:not\(\[readonly\]\):not\(\[hidden\]\) \{[^}]*border-color: var\(--fqdn-edge, #8a8a8a\) !important;`,
+		`html body \.navFooter \.ui\.basic\.button > i\.green\.refresh\.icon \{[^}]*color: var\(--fqdn-ok, #1a7f37\) !important;`,
+	} {
+		if !regexp.MustCompile(re).MatchString(css) {
+			t.Errorf("index.html lacks a rule matching %s", re)
+		}
+	}
+	// The segment's count reads at full strength: at 0.8 it measured 3.71 on white.
+	if strings.Contains(css, ".entriesBar .filterCount { opacity: 0.8;") {
+		t.Error("the filter count is still drawn at 0.8 opacity")
+	}
+	out := runNodeScript(t, panelGuardScript)
+	for _, want := range []string{
+		"SEEN dark menu section header ", "SEEN light menu section header ", "SEEN dark menu hint, Zoraxy's secondary text #94959c on #1a1a1e ",
+		"SEEN dark green button, label #ffffff on #1a7f37 ", "SEEN dark green button, fill vs ground #1a7f37 on #121214 ",
+		"SEEN dark basic red button, label and edge #f26d6d on #121214 ", "SEEN dark basic red button, label and edge #f26d6d on #202024 ",
+		"SEEN light basic red button, label and edge #c81e1e on #fffaf3 ",
+		"SEEN light basic green button, label and edge (light) #1a7f37 on #ffffff ", "SEEN light picker placeholder (light) ",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the guard does not measure %q", want)
+		}
+	}
+}
+
+// --- a rule deleted in Zoraxy (rule_forget) -----------------------------------
+
+const ruleGoneError = "list gone: zoraxy api error: target access rule not exists"
+
+// The banner says what happened and offers the two ways out; the raw listing
+// error becomes a sentence on the rule's page and in its header, while any
+// other listing error keeps its text.
+func TestRuleMissingInZoraxyBannerAndErrors(t *testing.T) {
+	out := runSourcesScript(t, `
+console.log("one " + R.ruleMissingHTML(1));
+console.log("many " + R.ruleMissingHTML(3));
+const gone = {RuleID: "gone", ListFailed: true, Errors: ["`+ruleGoneError+`"]};
+const other = {RuleID: "r", ListFailed: true, Errors: ["list r: connection refused"]};
+console.log("sum " + JSON.stringify(R.ruleHeaderSummary({rule_id: "gone", fqdns: ["a.example.com"]}, gone, null, []).items));
+console.log("msgs " + JSON.stringify(R.ruleSyncMessages(gone)));
+console.log("othersum " + JSON.stringify(R.ruleHeaderSummary({rule_id: "r", fqdns: ["a.example.com"]}, other, null, []).items));
+console.log("othermsgs " + JSON.stringify(R.ruleSyncMessages(other)));`)
+	many := lineWith(out, "many ")
+	for _, want := range []string{
+		`<i class="exclamation triangle icon"></i> This rule was not found in Zoraxy — it was probably deleted there. Its 3 sources authorise nothing now.`,
+		`<button type="button" class="ui basic button ruleMissingSave" data-focus="missing:save">Save its sources as a template…</button>`,
+		`<button type="button" class="ui basic red button ruleMissingForget" data-focus="missing:forget">Forget this rule</button>`,
+	} {
+		if !strings.Contains(many, want) {
+			t.Errorf("banner lacks %q:\n%s", want, many)
+		}
+	}
+	if !strings.Contains(lineWith(out, "one "), "Its 1 source authorises nothing now.") {
+		t.Errorf("one:\n%s", lineWith(out, "one "))
+	}
+	const friendly = "whitelist unreadable: the rule no longer exists in Zoraxy"
+	if s := lineWith(out, "sum "); !strings.Contains(s, `"text":"`+friendly+`"`) {
+		t.Errorf("header summary:\n%s", s)
+	}
+	// Said once, in the summary: the raw line is not drawn under it (seen
+	// twice on real Zoraxy before this, 20/12/2026).
+	if m := lineWith(out, "msgs "); strings.Contains(m, friendly) || strings.Contains(m, "target access rule not exists") {
+		t.Errorf("messages:\n%s", m)
+	}
+	if s := lineWith(out, "othersum "); !strings.Contains(s, `"text":"whitelist unreadable"`) {
+		t.Errorf("another list error lost its summary:\n%s", s)
+	}
+	if m := lineWith(out, "othermsgs "); !strings.Contains(m, "list r: connection refused") {
+		t.Errorf("another list error lost its text:\n%s", m)
+	}
+}
+
+// The forget dialog leads with the outcome in Zoraxy, then what the plugin's
+// config drops, every name escaped; Save as template offers no manual entries
+// for a rule Zoraxy no longer has.
+func TestForgetDialog(t *testing.T) {
+	out := runCopyScript(t, `
+const x = "<img src=x onerror=y>";
+const p = {revision: "v", no_whitelist_change: true, rules: [], forget: {rule_id: "gone",
+  fqdns: ["a.example.com", x], providers: ["cloudflare"], static: [{cidr: "10.70.0.7/32", note: x}], templates: ["t1"]}};
+console.log("title " + P.forgetTitle("Home " + x));
+console.log("body " + P.renderForget(p, {providerName: id => id === "cloudflare" ? "Cloudflare" : id, templateName: id => "Office " + x}));
+console.log("empty " + P.renderForget({forget: {rule_id: "gone", fqdns: [], providers: [], static: [], templates: []}}, {}));
+console.log("plain " + C.copyDialogHTML("template_from_rule", [], {noManual: true}));
+console.log("full " + C.copyDialogHTML("template_from_rule", []));`)
+	if l := lineWith(out, "title "); l != "title Forget Home <img src=x onerror=y> in the plugin?" {
+		t.Errorf("title: %s", l)
+	}
+	body := lineWith(out, "body ")
+	for _, want := range []string{
+		"body " + outcomeSameOpen + `<span class="outcomeText"><b>Nothing changes in Zoraxy:</b> the rule no longer exists there.</span></div>`,
+		"Dropped from the plugin's configuration:",
+		"2 FQDNs:", "a.example.com", "1 provider:", "Cloudflare", "1 static:", "10.70.0.7/32", "1 template detached:", "Office &lt;img",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "<img") {
+		t.Errorf("unescaped:\n%s", body)
+	}
+	if e := lineWith(out, "empty "); !strings.Contains(e, "It holds no sources of its own: only its entry goes.") {
+		t.Errorf("empty:\n%s", e)
+	}
+	if strings.Contains(lineWith(out, "plain "), "copyWithManual") || !strings.Contains(lineWith(out, "full "), "copyWithManual") {
+		t.Errorf("the manual entries option:\n%s\n%s", lineWith(out, "plain "), lineWith(out, "full "))
+	}
+	app := appJS(t)
+	for name, wants := range map[string][]string{
+		"forgetRule":     {`op: "rule_forget"`, "./api/rule/forget", "forgetTitle(", "renderForget(", `"Forget"`, "null, true)", "confirmOrReview(", "navigateTo("},
+		"openCopyDialog": {"copyDialogHTML(op, choices, opts)"},
+	} {
+		body := funcBody(t, app, name)
+		for _, w := range wants {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s lacks %s:\n%s", name, w, body)
+			}
+		}
+	}
+	for _, want := range []string{`".ruleMissingForget"`, `".ruleMissingSave"`, "statusMessage("} {
+		if !strings.Contains(app, want) {
+			t.Errorf("app.js lacks %s", want)
+		}
+	}
+}
+
+// --- fixes after a review -----------------------------------
+
+// The status message is drawn through one helper: only the missing rule's
+// banner keeps its drawing across polls, and every other message forgets
+// it, so the banner comes back, buttons and all, after an unreachable spell.
+func TestStatusMessageBannerSurvivesAnotherMessage(t *testing.T) {
+	out := runSourcesScript(t, `
+const el = { cache: undefined, shown: "", cls: "", visible: false,
+  data(k) { return this.cache; }, removeData(k) { this.cache = undefined; return this; },
+  attr(k, v) { this.cls = v; return this; }, show() { this.visible = true; return this; }, hide() { this.visible = false; return this; },
+  html(h) { this.shown = h; return this; } };
+// drawKeepingFocus as app.js has it: redraws only when the HTML changed.
+const keep = (e, h) => { if (e.data("drawn") === h) return false; e.cache = h; e.html(h); return true; };
+const base = {onRulePage: true, ruleKnown: false, missing: {sources: 2}};
+const steps = [base, Object.assign({}, base, {unreachable: "timeout"}), base, Object.assign({}, base, {schemaTooNew: true}), base,
+  Object.assign({}, base, {rulesUnavailable: "502"}), base];
+steps.forEach((s, i) => { R.applyStatusMessage(el, R.statusMessage(s), keep);
+  console.log("step" + i + " " + el.visible + " " + el.cls + " | " + el.shown); });
+R.applyStatusMessage(el, R.statusMessage({onRulePage: false}), keep);
+console.log("off " + el.visible);
+console.log("enabled " + JSON.stringify(R.statusMessage({onRulePage: true, ruleKnown: true, whitelistEnabled: true})));`)
+	for _, i := range []string{"0", "2", "4", "6"} {
+		l := lineWith(out, "step"+i+" ")
+		if !strings.Contains(l, "true ui warning message") || !strings.Contains(l, "ruleMissingForget") || !strings.Contains(l, "ruleMissingSave") {
+			t.Errorf("step %s does not show the banner with its buttons:\n%s", i, l)
+		}
+	}
+	for i, want := range map[string]string{"1": "Cannot reach the plugin (timeout)", "3": "newer version of this plugin", "5": "did not return its access rules (502)"} {
+		if l := lineWith(out, "step"+i+" "); !strings.Contains(l, want) {
+			t.Errorf("step %s:\n%s", i, l)
+		}
+	}
+	if !strings.Contains(out, "off false") || !strings.Contains(out, `"cls":"ui positive message"`) {
+		t.Errorf("hide / enabled:\n%s", out)
+	}
+	if body := funcBody(t, appJS(t), "renderStatusMsg"); !strings.Contains(body, "applyStatusMessage(") || !strings.Contains(body, "statusMessage(") || strings.Contains(body, ".html(") {
+		t.Errorf("renderStatusMsg does not draw through the helper:\n%s", body)
+	}
+}
+
+// The repainted green and red buttons keep a keyboard ring and a hover
+// feedback on both themes, measured.
+func TestRepaintedButtonsShowFocusAndHover(t *testing.T) {
+	b, _ := content.ReadFile("www/index.html")
+	css := string(b)
+	for _, re := range []string{
+		`html body \.ui\.green\.button:not\(\.basic\):focus-visible, html body \.ui\.basic\.red\.button:focus-visible, html body \.ui\.button\.selAct:focus-visible \{[^}]*outline: 2px solid var\(--fqdn-press, #1678c2\);[^}]*outline-offset: 2px;`,
+		`html body \.ui\.green\.button:not\(\.basic\):hover \{[^}]*box-shadow: inset 0 0 0 2px var\(--fqdn-on-fill, #ffffff\)`,
+		`html body \.ui\.basic\.red\.button:not\(:disabled\):hover \{[^}]*box-shadow: 0 0 0 2px var\(--fqdn-bad, #c81e1e\) inset !important;`,
+	} {
+		if !regexp.MustCompile(re).MatchString(css) {
+			t.Errorf("index.html lacks a rule matching %s", re)
+		}
+	}
+	out := runNodeScript(t, panelGuardScript)
+	for _, want := range []string{"SEEN dark repainted button focus ring #1678c2 on #121214 ", "SEEN light repainted button focus ring #1678c2 on #fffaf3 ",
+		"SEEN dark green button hover ring #ffffff on #1a7f37 "} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the guard does not measure %q", want)
+		}
+	}
+}
+
+// A rule Zoraxy no longer lists has no whitelist: once the rule list is
+// known, the Effective whitelist is not fetched (it answered 502 every five
+// seconds), says why once, and its tab is disabled. While the list is
+// unknown or failed, the entries are still fetched.
+func TestDeletedRuleStopsFetchingItsWhitelist(t *testing.T) {
+	out := runNodeScript(t, `const E = require("./www/entries.js"); const R = require("./www/rulepage.js");
+const rules = [{id: "default"}, {id: "r2"}];
+console.log("gone " + JSON.stringify([E.entriesRuleGone("x", true, rules), E.entriesRuleGone("r2", true, rules),
+  E.entriesRuleGone("x", false, rules), E.entriesRuleGone("x", false, [])]));
+console.log("msg " + E.renderEntriesGone());
+console.log("tabs " + R.renderRuleTabs("x", "whitelist", 3, null, {gone: true}));
+console.log("tabsok " + R.renderRuleTabs("x", "whitelist", 3, null));`)
+	if !strings.Contains(out, "gone [true,false,false,false]") {
+		t.Errorf("entriesRuleGone:\n%s", out)
+	}
+	if m := lineWith(out, "msg "); !strings.Contains(m, "This rule no longer exists in Zoraxy: there is no whitelist to show.") {
+		t.Errorf("message:\n%s", m)
+	}
+	tabs := lineWith(out, "tabs ")
+	if !strings.Contains(tabs, `<a class="item disabled" role="tab" aria-selected="false" aria-disabled="true">Effective whitelist</a>`) ||
+		!strings.Contains(tabs, `aria-selected="true"`) || !strings.Contains(tabs, ">Sources") {
+		t.Errorf("tabs of a deleted rule:\n%s", tabs)
+	}
+	if strings.Contains(lineWith(out, "tabsok "), "disabled") {
+		t.Errorf("a listed rule's tab is disabled:\n%s", lineWith(out, "tabsok "))
+	}
+	app := appJS(t)
+	if b := funcBody(t, app, "loadEntries"); !strings.Contains(b, "entriesRuleGone(rule, rulesLoaded && !rulesUnavailable, rulesCache)") ||
+		!strings.Contains(b, "renderEntriesGone()") || strings.Index(b, "entriesRuleGone(") > strings.Index(b, "apiGet(") {
+		t.Errorf("loadEntries does not stop before fetching a deleted rule:\n%s", b)
+	}
+	if !strings.Contains(funcBody(t, app, "loadRules"), "rulesLoaded = true") {
+		t.Error("loadRules does not record that the rule list is known")
+	}
+}
+
+// A refused Review again of the forget dialog keeps the dialog, with the
+// refusal under the stale note, as previewDanger's does.
+func TestForgetReviewAgainKeepsTheDialog(t *testing.T) {
+	b := funcBody(t, appJS(t), "forgetRule")
+	for _, want := range []string{"function forgetRule(rule, rerunning)", "forgetRule(rule, true)", "if (rerunning && seq !== dialogSeq) return;",
+		"function (err) { if (rerunning && seq === dialogSeq) reviewFailed(err); }"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("forgetRule lacks %s:\n%s", want, b)
+		}
+	}
+	if strings.Contains(b, "closeDialog(); forgetRule(") {
+		t.Errorf("Review again still closes the dialog first:\n%s", b)
+	}
+}
+
+// The sidebar's names clip at their box (ellipsis), and the box was the
+// menu item's line-height, 1em: on Zoraxy v3.3.5 the glyphs measured 17 px
+// in a 14 px box, so a "g" lost its tail. The clip box is padded by 0.15em
+// above and below and the margin gives it back, so the row keeps its height.
+func TestSidebarNamesKeepTheirDescenders(t *testing.T) {
+	b, _ := content.ReadFile("www/index.html")
+	css := string(b)
+	for _, re := range []string{
+		`\.fqdnSidebar \.navName \{[^}]*overflow: hidden;[^}]*padding: 0\.15em 0; margin: -0\.15em 0;`,
+		`\.navCurrentName > \.navName \{[^}]*overflow: hidden;[^}]*padding: 0\.15em 0; margin: -0\.15em 0;`,
+	} {
+		if !regexp.MustCompile(re).MatchString(css) {
+			t.Errorf("index.html lacks a rule matching %s", re)
+		}
 	}
 }

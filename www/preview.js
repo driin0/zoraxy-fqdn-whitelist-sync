@@ -30,104 +30,232 @@ function unpredictableText(s) {
 const PENDING_TEXT = "already due, not caused by this change — the next cycle removes them anyway";
 
 // The changes that take something away: when they leave the whitelist as it
-// is, nothing was brought, so the sentence says what stays.
+// is, it is because another source still wants the addresses.
 const REMOVING_OPS = ["sources_remove", "source_remove", "detach", "absorb", "template_delete"];
 
-// A change that leaves the whitelist as it is, said positively
-// (no "No" in a preview). Then, when the preview has them, the
-// sources the owner already has (an attach's duplicates; the statics with
-// another note are left to the absorb boxes below). opts.ownerKind
-// ("template" or "rule", the default) names the owner.
-function noChangeHTML(p, opts) {
-    const o = opts || {};
-    const rules = (p && p.rules) || [];
-    const where = rules.length === 1 ? previewRuleName(rules[0].rule_id, o) : "every rule it reaches";
-    let html;
-    if (rules.length === 0 && o.op === "absorb") {
-        // The template is attached, so it reaches the owner: what absorb
-        // takes from the own list the template still brings.
-        html = "<p><b>✓ Whitelist unchanged.</b> The template still brings every source removed here: nothing to add or remove.</p>";
-    } else if (rules.length === 0) {
-        html = "<p><b>✓ Whitelist unchanged.</b> This reaches no rule yet: nothing to add or remove.</p>";
-    } else if (REMOVING_OPS.indexOf(o.op) >= 0) {
-        html = "<p><b>✓ Whitelist unchanged.</b> Every address stays on " + escPrev(where) + ": another source still wants it.</p>";
-    } else {
-        html = "<p><b>✓ Already authorised.</b> Every address this " + (o.op === "attach" ? "template" : "change") +
-            " brings is already on " + escPrev(where) + ": nothing to add or remove.</p>";
-    }
-    const apart = new Set(((p && p.note_differs) || []).map(d => d.cidr));
-    const dups = ((p && p.duplicates) || []).filter(d => !(d.kind === "static" && apart.has(d.value)));
-    if (dups.length > 0) {
-        html += "<div>Already a source of this " + (o.ownerKind === "template" ? "template" : "rule") + ":</div>" + addrList(dups.map(d =>
-            d.kind === "provider" && o.providerName ? (o.providerName(d.value) || d.value) + " (provider)" : d.value));
-    }
-    return html;
+function prevPlural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+
+// --- the outcome --------------------------------------------------------------
+//
+// Every preview opens with one boxed line saying what happens to the
+// whitelist (lead with the outcome; no generic sentence
+// the outcome can contradict, no orphan rule name, no count of entries
+// without a before). A ✓ box (outcomeSame) when nothing changes, with one
+// clause on why; a ! box (outcomeChange) naming the rule and what it gains or
+// loses, before → after, then the addresses; for several rules a count, a
+// compact table and the addresses folded under <details>. The icon is
+// aria-hidden: the words carry the meaning, the colour only repeats it.
+//
+// The server's preview has no "before": it is computed as
+// entries_after − added + removed + pending_removals, since entries_after
+// counts both the change's removals and the removals already due out
+// (preview.go RuleDiff), as io.js importEffectSummary does.
+
+function entriesBefore(r) {
+    const after = r.entries_after == null ? 0 : r.entries_after;
+    return after - (r.added || []).length + (r.removed || []).length + (r.pending_removals || []).length;
 }
 
-// renderPreview draws a Preview. opts.ruleName maps a rule id to its Zoraxy
-// name; opts.op words a change that leaves the whitelist as it is
-// (noChangeHTML); opts.adoption ({templateName}) is set only for an attach to
-// a rule, the one change api/adopt can confirm together with its adoption.
-function renderPreview(p, opts) {
+function ruleChanges(r) { return (r.added || []).length + (r.removed || []).length > 0; }
+
+// The box: kind "same" or "change", its text already escaped.
+function outcomeBox(kind, textHTML) {
+    const same = kind === "same";
+    return '<div class="fqdnOutcome ' + (same ? "outcomeSame" : "outcomeChange") + '" data-outcome="' + (same ? "same" : "change") +
+        '" role="note"><span class="outcomeIcon" aria-hidden="true">' + (same ? "✓" : "!") + "</span>" +
+        '<span class="outcomeText">' + textHTML + "</span></div>";
+}
+
+function outcomeAddrs(items) {
+    return '<ul class="outcomeAddrs">' + items.map(v => "<li>" + escPrev(v) + "</li>").join("") + "</ul>";
+}
+
+// Why nothing changes, one clause. opts.count is how many objects the change
+// acts on (Its / Their), opts.op the operation.
+function sameClause(p, o) {
     const rules = (p && p.rules) || [];
-    let html = "";
-    if (p && p.no_whitelist_change) {
-        html += noChangeHTML(p, opts);
-        // Beside the sentence, so it cannot read as "nothing will go".
-        const due = [];
-        rules.forEach(r => (r.pending_removals || []).forEach(c => due.push(c + " — " + previewRuleName(r.rule_id, opts))));
-        if (due.length > 0) {
-            html += '<div class="graceNote">Removals ' + escPrev(PENDING_TEXT) + ":</div>" + addrList(due);
+    const removing = REMOVING_OPS.indexOf(o.op) >= 0;
+    const many = (o.count || 1) > 1;
+    if (rules.length === 0) {
+        // The preview lists only the rules whose sources change: a change on
+        // a rule (o.ownerRuleName) that lists none leaves that rule as it is.
+        if (o.op === "absorb") return "The template still brings every source removed here, so nothing is added or removed.";
+        if (o.ownerRuleName) {
+            const r = escPrev(o.ownerRuleName);
+            return removing
+                ? r + " still gets " + (many ? "them" : "it") + " from another source, so nothing is added or removed."
+                : r + " already has everything it brings, so nothing is added or removed.";
         }
+        if (o.op === "unpack_all") return "Every rule and template that uses it keeps the same sources, so nothing is added or removed.";
+        if (o.op === "template_delete") return "No rule uses the template, so nothing is added or removed.";
+        if (o.ownerTemplate || o.op === "sources_to_template" || o.op === "import") return "No rule gains or loses an address.";
+        return "This reaches no rule yet, so nothing is added or removed.";
     }
+    if (rules.length > 1) {
+        const where = "each of the " + rules.length + " rules it reaches.";
+        if (removing) return (many ? "Their addresses are also wanted by other sources on " : "Its addresses are also wanted by other sources on ") + where;
+        return "Every address " + (o.op === "attach" ? "this template brings" : many ? "they bring" : "it brings") + " is already on " + where;
+    }
+    const r = rules[0];
+    const name = escPrev(previewRuleName(r.rule_id, o));
+    const after = r.entries_after == null ? 0 : r.entries_after;
+    const keeps = (r.pending_removals || []).length > 0
+        ? "so this change adds and removes nothing there."
+        : after === 1 ? "so the rule keeps its 1 entry." : "so the rule keeps all " + after + " entries.";
+    if (o.op === "absorb") return "The template still brings every source removed here, " + keeps;
+    if (removing) {
+        return (many ? "Their addresses are also wanted by other sources on " : "Its addresses are also wanted by another source on ") + name + ", " + keeps;
+    }
+    return "Every address " + (o.op === "attach" ? "this template brings" : many ? "they bring" : "it brings") + " is already on " + name + ", " + keeps;
+}
+
+// One rule that gains, loses or both: its sentence and its addresses.
+function oneRuleOutcome(r, o) {
+    const name = escPrev(previewRuleName(r.rule_id, o));
+    const added = r.added || [], removed = r.removed || [];
+    // The removals already due are in before and not in after: said, so the
+    // headline adds up.
+    const due = (r.pending_removals || []).length;
+    const span = " (" + entriesBefore(r) + " → " + (r.entries_after == null ? 0 : r.entries_after) + " entries" +
+        (due > 0 ? ", and " + due + " already due" : "") + "):";
+    if (added.length > 0 && removed.length > 0) {
+        return outcomeBox("change", "<b>" + name + " gains " + prevPlural(added.length, "address", "addresses") + " and loses " + removed.length +
+            "</b> on the next cycle" + span) +
+            '<div class="outcomeLabel">Gains:</div>' + outcomeAddrs(added) + '<div class="outcomeLabel">Loses:</div>' + outcomeAddrs(removed);
+    }
+    if (removed.length > 0) {
+        return outcomeBox("change", "<b>" + name + " loses " + prevPlural(removed.length, "address", "addresses") + "</b> on the next cycle" + span) +
+            outcomeAddrs(removed);
+    }
+    return outcomeBox("change", "<b>" + name + " gains " + prevPlural(added.length, "address", "addresses") + "</b>" + span) + outcomeAddrs(added);
+}
+
+// Several rules: how many change and which way, a table, the addresses folded.
+function severalRulesOutcome(rules, o) {
+    const changed = rules.filter(ruleChanges);
+    const gain = changed.some(r => (r.added || []).length > 0), lose = changed.some(r => (r.removed || []).length > 0);
+    const one = changed.length === 1;
+    const head = changed.length + " of " + rules.length + " rules ";
+    const text = gain && lose ? "<b>" + head + (one ? "changes" : "change") + "</b> on the next cycle."
+        : lose ? "<b>" + head + (one ? "loses" : "lose") + " addresses</b> on the next cycle."
+        : "<b>" + head + (one ? "gains" : "gain") + " addresses.</b>";
+    const lists = changed.map(r => {
+        const name = escPrev(previewRuleName(r.rule_id, o));
+        return ((r.added || []).length ? '<div class="outcomeLabel">' + name + " gains:</div>" + outcomeAddrs(r.added) : "") +
+            ((r.removed || []).length ? '<div class="outcomeLabel">' + name + " loses:</div>" + outcomeAddrs(r.removed) : "");
+    }).join("");
+    return outcomeBox("change", text) + outcomeTableHTML(rules, o) +
+        '<details class="outcomeMore"><summary data-focus="outcome:addresses">Show the addresses</summary>' + lists + "</details>";
+}
+
+// Rule | Change | Entries, one row per rule the preview lists, changed or
+// not. A rule's removals already due are said beside its change, so its
+// before → after adds up.
+function outcomeTableHTML(rules, o) {
+    const rows = rules.map(r => {
+        const added = (r.added || []).length, removed = (r.removed || []).length, due = (r.pending_removals || []).length;
+        const change = [];
+        if (added > 0) change.push('<span class="outcomePlus">+ ' + added + "</span>");
+        if (removed > 0) change.push('<span class="outcomeMinus">− ' + removed + "</span>");
+        let cell;
+        if (change.length) cell = change.join(" ") + (due > 0 ? ' <span class="muted">(and ' + due + " already due)</span>" : "");
+        else cell = '<span class="muted">unchanged' + (due > 0 ? " (" + due + " already due)" : "") + "</span>";
+        const before = entriesBefore(r), after = r.entries_after == null ? 0 : r.entries_after;
+        return "<tr><td>" + escPrev(previewRuleName(r.rule_id, o)) + "</td><td>" + cell + '</td><td class="outcomeNum">' +
+            (before === after ? String(after) : before + " → " + after) + "</td></tr>";
+    }).join("");
+    return '<table class="ui very basic compact unstackable table outcomeTable"><thead><tr>' +
+        '<th scope="col">Rule</th><th scope="col">Change</th><th scope="col">Entries</th></tr></thead><tbody>' + rows + "</tbody></table>";
+}
+
+// The outcome: the box, and the addresses or the table under it. Several
+// rules are named in the table even when none changes.
+function previewOutcomeHTML(p, opts) {
+    if (!p) return "";
+    const o = opts || {};
+    const rules = p.rules || [];
+    if (p.no_whitelist_change || !rules.some(ruleChanges)) {
+        const pending = !REMOVING_OPS.includes(o.op) &&
+            rules.some(r => (r.unresolved_fqdns || []).length + (r.unpredictable || []).length > 0);
+        return outcomeBox("same", pending
+            ? "<b>The whitelist stays the same for now.</b> What it brings is not resolved yet: see below."
+            : "<b>The whitelist stays the same.</b> " + sameClause(p, o)) + (rules.length > 1 ? outcomeTableHTML(rules, o) : "");
+    }
+    return rules.length === 1 ? oneRuleOutcome(rules[0], o) : severalRulesOutcome(rules, o);
+}
+
+// What the preview has besides the outcome, as short lines under it: per
+// rule, suspended removals, FQDNs not resolved yet, outcomes no result can
+// predict, entries held by grace, removals already due. With several rules
+// each line names its rule.
+function previewNotesHTML(p, opts) {
+    const o = opts || {};
+    const rules = (p && p.rules) || [];
+    const multi = rules.length > 1;
+    let html = "";
     rules.forEach(r => {
-        const added = r.added || [], removed = r.removed || [];
-        html += '<div class="previewRule"><h5 class="ui header">' + escPrev(previewRuleName(r.rule_id, opts)) + "</h5>";
+        const name = escPrev(previewRuleName(r.rule_id, o));
+        const on = multi ? " on " + name : "";
         if (r.removals_suspended) {
-            html += '<div class="graceNote"><i class="pause circle icon"></i> removals suspended on this rule: nothing it holds is removed</div>';
+            html += '<div class="graceNote"><i class="pause circle icon"></i> Removals suspended on ' + name + ": nothing it holds is removed.</div>";
         }
-        if (added.length > 0) html += "<div>Added (" + added.length + "):</div>" + addrList(added);
-        if (removed.length > 0) html += "<div>Removed (" + removed.length + "):</div>" + addrList(removed);
-        if (added.length === 0 && removed.length === 0 && !(p && p.no_whitelist_change)) {
-            html += '<div class="muted">Unchanged.</div>';
-        }
-        const after = r.entries_after == null ? 0 : r.entries_after;
-        html += '<div class="muted">' + escPrev(String(after)) + (after === 1 ? " entry after" : " entries after") + "</div>";
         const unresolved = r.unresolved_fqdns || [];
-        if (unresolved.length > 0) {
-            html += '<div class="graceNote">Not resolved yet — resolved on first cycle:</div>' + addrList(unresolved);
-        }
+        if (unresolved.length > 0) html += '<div class="graceNote">Not resolved yet' + on + " — resolved on the first cycle:</div>" + outcomeAddrs(unresolved);
         const unpredictable = r.unpredictable || [];
         if (unpredictable.length > 0) {
-            html += '<div class="graceNote"><i class="exclamation triangle icon"></i> Outcome unknown until the next cycle (no recent result to predict from):</div>' +
-                addrList(unpredictable.map(unpredictableText));
+            html += '<div class="graceNote"><i class="exclamation triangle icon"></i> Outcome unknown' + on +
+                " until the next cycle (no recent result to predict from):</div>" + addrList(unpredictable.map(unpredictableText));
         }
         const grace = r.held_by_grace || [];
         if (grace.length > 0) {
-            html += '<div class="graceNote"><i class="hourglass half icon"></i> Kept only by a DNS grace window — removed when it ends:</div>' + addrList(grace);
+            html += '<div class="graceNote"><i class="hourglass half icon"></i> Kept' + on + " only by a DNS grace window — removed when it ends:</div>" + outcomeAddrs(grace);
         }
         const pending = r.pending_removals || [];
-        if (pending.length > 0 && !(p && p.no_whitelist_change)) {
-            html += '<div class="graceNote">Removals ' + escPrev(PENDING_TEXT) + ":</div>" + addrList(pending);
-        }
-        const adoptable = r.adoptable || [];
-        if (opts && opts.adoption && adoptable.length > 0) {
-            html += '<div class="previewAdoption"><div><b>Already present as manual entries (' + adoptable.length + ")</b> — " +
-                "once adopted they belong to the plugin: if you remove them from " + escPrev(opts.adoption.templateName) +
-                " or detach it, they are revoked. Untick any you want to keep as manual entries.</div>" +
-                // A plain label wrapping its box: clicking the text toggles it
-                // with no Semantic JS (a .ui.checkbox needs .checkbox() for that).
-                adoptable.map(a =>
-                    '<label class="adoptChoice" style="display:block;margin:0.3em 0;cursor:pointer;"><input type="checkbox" class="adoptCidr" data-cidr="' +
-                    escPrev(a.cidr) + '" checked> ' + escPrev(a.cidr) +
-                    (a.comment ? ' <span class="muted">' + escPrev(a.comment) + "</span>" : "") + "</label>"
-                ).join("") +
-                // Every box starts ticked; app.js redraws this on a tick.
-                '<div class="attachDupes">' + attachDupesHTML(adoptable, adoptable.map(a => a.cidr)) + "</div></div>";
-        }
-        html += "</div>";
+        if (pending.length > 0) html += '<div class="graceNote">Removals' + on + " " + escPrev(PENDING_TEXT) + ":</div>" + outcomeAddrs(pending);
     });
-    if (p && p.copy) html += renderCopyReport(p.copy, opts);
+    return html;
+}
+
+// The sources the owner already has, when a change leaves the whitelist as
+// it is (an attach's duplicates; the statics with another note are left to
+// the absorb boxes). opts.ownerKind ("template" or "rule", the default)
+// names the owner.
+function previewDuplicatesHTML(p, o) {
+    if (!(p && p.no_whitelist_change)) return "";
+    const apart = new Set((p.note_differs || []).map(d => d.cidr));
+    const dups = (p.duplicates || []).filter(d => !(d.kind === "static" && apart.has(d.value)));
+    if (dups.length === 0) return "";
+    return "<div>Already a source of this " + (o.ownerKind === "template" ? "template" : "rule") + ":</div>" + addrList(dups.map(d =>
+        d.kind === "provider" && o.providerName ? (o.providerName(d.value) || d.value) + " (provider)" : d.value));
+}
+
+// renderPreview draws a Preview: the outcome first; opts.intro (HTML, already
+// escaped) right under it; then the preview's other lines, the owner's
+// duplicates, the adoption group and the copy report. opts.ruleName maps a
+// rule id to its Zoraxy name; opts.op and opts.count word the outcome;
+// opts.adoption ({templateName}) is set only for an attach to a rule, the one
+// change api/adopt can confirm together with its adoption.
+function renderPreview(p, opts) {
+    const o = opts || {};
+    const rules = (p && p.rules) || [];
+    let html = previewOutcomeHTML(p, o) + (o.intro || "") + previewNotesHTML(p, o) + previewDuplicatesHTML(p, o);
+    rules.forEach(r => {
+        const adoptable = r.adoptable || [];
+        if (!(o.adoption && adoptable.length > 0)) return;
+        html += '<div class="previewAdoption"><div><b>Already present as manual entries (' + adoptable.length + ")</b> — " +
+            "once adopted they belong to the plugin: if you remove them from " + escPrev(o.adoption.templateName) +
+            " or detach it, they are revoked. Untick any you want to keep as manual entries.</div>" +
+            // A plain label wrapping its box: clicking the text toggles it
+            // with no Semantic JS (a .ui.checkbox needs .checkbox() for that).
+            adoptable.map(a =>
+                '<label class="adoptChoice" style="display:block;margin:0.3em 0;cursor:pointer;"><input type="checkbox" data-focus="adopt:' + escPrev(a.cidr) + '" class="adoptCidr" data-cidr="' +
+                escPrev(a.cidr) + '" checked> ' + escPrev(a.cidr) +
+                (a.comment ? ' <span class="muted">' + escPrev(a.comment) + "</span>" : "") + "</label>"
+            ).join("") +
+            // Every box starts ticked; app.js redraws this on a tick.
+            '<div class="attachDupes">' + attachDupesHTML(adoptable, adoptable.map(a => a.cidr)) + "</div></div>";
+    });
+    if (p && p.copy) html += renderCopyReport(p.copy, o);
     return html;
 }
 
@@ -265,29 +393,26 @@ function adoptManualTitle(n, ruleName) {
         : "Adopt " + n + " entries as statics of «" + ruleName + "»";
 }
 
-// The dialog's body for an adopt_manual preview: the statics to add with their
-// notes, then what happens to the whitelist. The addresses are already
-// authorised, so the expected answer is no whitelist change; any other
-// answer is drawn whole, so the operator reads what would change.
+// The dialog's body for an adopt_manual preview: what happens to the
+// whitelist first, then the statics to add with their note inputs, then the
+// duplicate spellings the job removes. The addresses are already authorised,
+// so the expected answer is no whitelist change; any other answer is drawn
+// whole, so the operator reads what would change.
 // opts.duplicates ({ip, comment}, entries.js adoptDuplicateSpellings) are the
 // other manual spellings the adopt job removes: the address stays
 // authorised, but those entries go, so the sentence says so and lists them.
 function renderAdoptManual(p, opts) {
-    let html = renderCopyReport(p && p.copy, Object.assign({}, opts, { op: "adopt_manual", noteInputs: true }));
+    const report = renderCopyReport(p && p.copy, Object.assign({}, opts, { op: "adopt_manual", noteInputs: true }));
     const dupes = (opts && opts.duplicates) || [];
     const dupesHTML = duplicateSpellingsHTML(dupes);
+    const rest = Object.assign({}, p, { copy: null });
     if (!(p && p.no_whitelist_change)) {
-        return html + dupesHTML + renderPreview(Object.assign({}, p, { copy: null }), opts);
+        return renderPreview(rest, Object.assign({}, opts, { op: "adopt_manual" })) + report + dupesHTML;
     }
-    html += dupes.length === 0
-        ? "<p><b>✓ Already authorised.</b> The addresses stay on the whitelist; from now on they belong to the plugin.</p>"
-        : "<p><b>✓ Every address keeps its authorisation.</b> The addresses stay on the whitelist; from now on they belong to the plugin.</p>" + dupesHTML;
-    const due = [];
-    ((p && p.rules) || []).forEach(r => (r.pending_removals || []).forEach(c => due.push(c + " — " + previewRuleName(r.rule_id, opts))));
-    if (due.length > 0) {
-        html += '<div class="graceNote">Removals ' + escPrev(PENDING_TEXT) + ":</div>" + addrList(due);
-    }
-    return html;
+    return outcomeBox("same", dupes.length === 0
+        ? "<b>The whitelist stays the same.</b> The addresses are already authorised; from now on they belong to the plugin."
+        : "<b>The whitelist stays the same.</b> Every address keeps its authorisation: from now on the plugin's entry covers it, and the other spellings below go.") +
+        previewNotesHTML(rest, opts) + report + dupesHTML;
 }
 
 // The duplicate spellings an adoption removes ({ip, comment}, entries.js
@@ -343,8 +468,35 @@ function attachAdoptParams(adoptable, ticked) {
 // comments go for good. null means no dialog.
 function plainAdoptDialog(cidr, dupes) {
     if (!dupes || dupes.length === 0) return null;
-    return "<p>Adopting <b>" + escPrev(cidr) + "</b> also deletes the other spellings of the same address below, with their comments. " +
-        "<b>The address stays authorised:</b> the adopted entry, now the plugin's, covers it.</p>" + duplicateSpellingsHTML(dupes);
+    return outcomeBox("same", "<b>The whitelist stays the same.</b> " + escPrev(cidr) + " stays authorised: the adopted entry, now the plugin's, covers it.") +
+        "<p>Adopting it also deletes the other spellings of the same address, with their comments:</p>" + duplicateSpellingsHTML(dupes);
+}
+
+// --- forgetting a rule deleted in Zoraxy (api/rule/forget) -------------------
+
+// The dialog's title, plain text: openDialog sets it with .text().
+function forgetTitle(ruleName) {
+    return "Forget " + ruleName + " in the plugin?";
+}
+
+// The dialog's body for a rule_forget preview: nothing changes in Zoraxy,
+// then what the plugin's configuration drops. opts.providerName and
+// opts.templateName name ids.
+function renderForget(p, opts) {
+    const o = opts || {};
+    const f = (p && p.forget) || {};
+    const name = (fn, id) => (fn && fn(id)) || id;
+    const groups = [
+        [f.fqdns || [], "FQDN", "FQDNs", v => v],
+        [f.providers || [], "provider", "providers", v => name(o.providerName, v)],
+        [f.static || [], "static", "statics", s => s.cidr + (s.note ? " · " + s.note : "")],
+        [f.templates || [], "template detached", "templates detached", v => name(o.templateName, v)],
+    ].filter(g => g[0].length > 0);
+    let html = outcomeBox("same", "<b>Nothing changes in Zoraxy:</b> the rule no longer exists there.");
+    if (groups.length === 0) return html + "<p>It holds no sources of its own: only its entry goes.</p>";
+    return html + "<div>Dropped from the plugin's configuration:</div><ul>" + groups.map(g =>
+        "<li>" + g[0].length + " " + (g[0].length === 1 ? g[1] : g[2]) + ": " + g[0].map(v => escPrev(g[3](v))).join(", ") + "</li>").join("") +
+        "</ul><p>Its templates stay for their other users.</p>";
 }
 
 const RESULT_ICONS = { done: "green check circle", skipped: "grey minus circle", failed: "red times circle" };
@@ -387,7 +539,8 @@ function renderRollbackConfirm() {
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-        renderPreview, renderCopyReport, renderJobOutcomes, renderRollbackConfirm, adoptManualTitle, renderAdoptManual, plainAdoptDialog,
+        outcomeBox, forgetTitle, renderForget,
+        renderPreview, previewOutcomeHTML, previewNotesHTML, renderCopyReport, renderJobOutcomes, renderRollbackConfirm, adoptManualTitle, renderAdoptManual, plainAdoptDialog,
         copySetItems, noteConflictsHTML, skippedHTML, shortenedHTML,
         attachAdoptable, attachDupesHTML, attachAdoptParams,
     };

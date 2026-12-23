@@ -73,6 +73,7 @@ type change struct {
 	Keep           []string          // adopt_manual: the chosen stored forms, for Job.Keep
 	Dups           *duplicatesReport // attach: the owner's sources the template already brings
 	Manual         []ManualEntry     // copy_manual: the entries a pick names, by stored form
+	Forget         *ForgetReport     // rule_forget: what the rule held
 }
 
 // duplicatesReport is what an attach preview, and api/template/duplicates,
@@ -276,7 +277,7 @@ func copyTarget(r *http.Request) (string, Target, error) {
 // changeOf builds the Op named by op ("attach", "detach", "source_add",
 // "source_remove", "template_delete", "copy_sources", "copy_manual",
 // "template_from_rule", "unpack", "unpack_all", "adopt_manual",
-// "sources_to_template", "sources_remove", "absorb") from the request's
+// "sources_to_template", "sources_remove", "absorb", "rule_forget") from the request's
 // parameters. The ops built from manual entries list them live: a listing
 // failure is a listFailure.
 func (a *APIServer) changeOf(r *http.Request, op string) (change, error) {
@@ -284,6 +285,8 @@ func (a *APIServer) changeOf(r *http.Request, op string) (change, error) {
 	switch op {
 	case "adopt_manual":
 		return a.adoptManualOf(r, c)
+	case "rule_forget":
+		return a.forgetOf(r, c)
 	case "copy_sources":
 		from, t, err := copyTarget(r)
 		if err != nil {
@@ -911,16 +914,20 @@ func (a *APIServer) handlePreview(w http.ResponseWriter, r *http.Request) {
 	switch op {
 	case "attach", "detach", "source_add", "source_remove", "template_delete",
 		"copy_sources", "copy_manual", "template_from_rule", "unpack", "unpack_all", "adopt_manual",
-		"sources_to_template", "sources_remove", "absorb":
+		"sources_to_template", "sources_remove", "absorb", "rule_forget":
 	default:
 		writeErr(w, http.StatusBadRequest, "op must be attach, detach, source_add, source_remove, template_delete, "+
 			"copy_sources, copy_manual, template_from_rule, unpack, unpack_all, adopt_manual, "+
-			"sources_to_template, sources_remove or absorb")
+			"sources_to_template, sources_remove, absorb or rule_forget")
 		return
 	}
 	c, err := a.changeOf(r, op)
 	if err != nil {
 		writeChangeErr(w, err)
+		return
+	}
+	if op == "rule_forget" {
+		a.previewForget(w, c)
 		return
 	}
 	_, results := a.Status.Snapshot()
@@ -964,6 +971,7 @@ func (a *APIServer) registerTemplates(uiPath string) {
 	http.HandleFunc(uiPath+"/api/template/duplicates", getOnly(a.handleDuplicates))
 	http.HandleFunc(uiPath+"/api/adopt-manual", postOnly(a.handleAdoptManual))
 	http.HandleFunc(uiPath+"/api/preview", postOnly(a.handlePreview))
+	http.HandleFunc(uiPath+"/api/rule/forget", postOnly(a.handleRuleForget))
 	http.HandleFunc(uiPath+"/api/import/preview", postOnly(a.handleImportPreview))
 	http.HandleFunc(uiPath+"/api/import", postOnly(a.handleImport))
 }

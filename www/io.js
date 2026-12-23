@@ -196,8 +196,8 @@ function kindCell(items, kind, mark) {
 
 // renderImportReport draws an import preview, in this order: the templates
 // with their outcome; for a rule, its sources in three columns by kind; the
-// note conflicts; the settings; the skipped values; the notes shortened; then
-// the whitelist effect, drawn by preview.js renderPreview.
+// note conflicts; the settings; the skipped values; the notes shortened. The
+// whitelist effect, drawn by preview.js renderPreview, comes first.
 // opts: ruleName, templateName, providerName (as previewNames gives them),
 // and directTemplates, the file ids the imported rule names itself: any other
 // template listed came because an imported template uses it, and says so.
@@ -210,7 +210,10 @@ function renderImportReport(preview, opts) {
     const named = {};
     templates.forEach(t => { named[t.id] = t.new_name || t.name; });
     const names = Object.assign({}, o, { templateName: id => named[id] || (o.templateName ? o.templateName(id) : id) || id });
-    let html = '<div class="importReport">';
+    // The whitelist outcome leads (preview.js renderPreview), then what the
+    // import does to the config.
+    let html = '<div class="importReport"><div class="importEffect">' +
+        ioP("renderPreview")(Object.assign({}, preview, { copy: null }), Object.assign({ op: "import" }, names)) + "</div>";
 
     if (templates.length > 0) {
         const direct = Array.isArray(o.directTemplates) ? o.directTemplates : null;
@@ -261,9 +264,6 @@ function renderImportReport(preview, opts) {
 
     html += ioP("skippedHTML")((rep.skipped || []).concat((rule && rule.skipped) || []));
     html += ioP("shortenedHTML")((rep.shortened_notes || []).concat((rule && rule.shortened_notes) || []));
-
-    html += '<h5 class="ui header importEffect">Effect on the whitelist</h5>' +
-        ioP("renderPreview")(Object.assign({}, preview, { copy: null }), names);
     return html + "</div>";
 }
 

@@ -7,6 +7,7 @@
 // poll repaints the panel, so only the reporting is lost — silently, which is
 // worse. Guarded by TestPanelDoesNotChainOnCjax.
 
+let rulesLoaded = false; // /api/rules has answered once: rulesCache is Zoraxy's list
 let rulesCache = [];   // Zoraxy access rules: [{id,name,whitelist_enabled}]
 let stateCache = null; // {interval_seconds,last_run,rules,results}
 let currentRule = "default";
@@ -110,55 +111,17 @@ function editedTemplate() { return currentTemplate ? stateTemplates().find(t => 
 function editTarget() { return currentTemplate ? { template_id: currentTemplate } : { rule_id: currentRule }; }
 
 function renderStatusMsg() {
-    const $m = $("#syncStatusMsg");
-    // Takes priority: while the plugin is unreachable nothing else on the
-    // panel can be trusted, including the rule this message would describe.
-    if (unreachable) {
-        $m.attr("class", "ui negative message")
-            .html('<i class="exclamation triangle icon"></i> ' + (unreachable === SESSION_EXPIRED
-                ? 'Your Zoraxy session has expired — reload the page to sign in again. Nothing on this panel is being saved.'
-                : 'Cannot reach the plugin (' + esc(unreachable) +
-                  '). These are the last values received — changes will not be saved.')).show();
-        return;
-    }
-    // Every write fails server side while the stored schema is newer than this
-    // build understands; say why once, instead of a generic error per edit.
-    // Above the access-rule warning: that one leaves syncing unaffected, this
-    // one is the plugin refusing every change.
-    if (stateCache && stateCache.schema_too_new) {
-        $m.attr("class", "ui negative message")
-            .html('<i class="exclamation triangle icon"></i> The configuration was written by a newer version of this plugin. ' +
-                'Nothing is revoked except addresses in the never-authorise list, and changes are refused until that version is reinstalled.').show();
-        return;
-    }
-    // The plugin is fine here: it is Zoraxy's own access-rule API that did not
-    // answer. Syncing continues and writes persist, so this must not say the
-    // things the unreachable message says.
-    if (rulesUnavailable) {
-        $m.attr("class", "ui warning message")
-            .html('<i class="exclamation triangle icon"></i> Zoraxy did not return its access rules (' +
-                esc(rulesUnavailable) + '). The rule list may be incomplete; syncing is unaffected.').show();
-        return;
-    }
-    // What follows describes the selected rule: on any other page it would
-    // describe a rule the operator is not looking at.
-    if (currentRoute && (currentRoute.kind !== "rule" || currentRoute.id === null)) {
-        $m.hide();
-        return;
-    }
+    // Priority and wording: rulepage.js statusMessage; drawing, so that the
+    // missing rule's banner survives any other message: applyStatusMessage.
+    const onRulePage = !(currentRoute && (currentRoute.kind !== "rule" || currentRoute.id === null));
     const info = ruleInfo(currentRule);
-    if (!info) {
-        $m.attr("class", "ui warning message")
-            .html('<i class="exclamation triangle icon"></i> This rule was not found in Zoraxy.').show();
-        return;
-    }
-    if (info.whitelist_enabled) {
-        $m.attr("class", "ui positive message")
-            .html('<i class="check circle icon"></i> Whitelist mode is enabled on this rule.').show();
-    } else {
-        $m.attr("class", "ui warning message")
-            .html('<i class="exclamation triangle icon"></i> Whitelist mode is <b>disabled</b> — synced addresses and ranges are not enforced until you enable it in the Access Rules panel.').show();
-    }
+    const cfg = cfgRule(currentRule);
+    applyStatusMessage($("#syncStatusMsg"), statusMessage({
+        unreachable: unreachable, sessionExpired: unreachable === SESSION_EXPIRED,
+        schemaTooNew: !!(stateCache && stateCache.schema_too_new), rulesUnavailable: rulesUnavailable,
+        onRulePage: onRulePage, ruleKnown: !!info, whitelistEnabled: !!(info && info.whitelist_enabled),
+        missing: !info && cfg ? { sources: ruleHeaderSummary(cfg, null, null, stateTemplates()).sources } : null,
+    }), drawKeepingFocus);
 }
 
 // Which address lists the operator has opened. The table is redrawn whenever
@@ -472,7 +435,7 @@ function rowMenuChoice($dd, value) {
         const tpl = onTemplate ? editedTemplate() : null;
         if (onTemplate && !tpl) return;
         const params = tpl ? templateRowRequest("template", id, tpl, stateTemplates()).params : { rule_id: rule, id: id };
-        previewDanger("detach", params, "./api/template/detach", rowDialog("detach", name));
+        previewDanger("detach", params, "./api/template/detach", detachDialog(name, ownerOf(table, tableOwner(table))));
         return;
     }
     if (!pick.run) return;
@@ -652,13 +615,16 @@ function unpackEverywhere() {
 function renderRulePage() {
     const info = ruleInfo(currentRule);
     const name = info ? info.name : currentRule;
-    const tab = currentRoute && currentRoute.kind === "rule" ? currentRoute.tab : null;
+    // A rule Zoraxy no longer lists shows its sources only (entries.js
+    // entriesRuleGone): its whitelist tab is disabled.
+    const gone = entriesRuleGone(currentRule, rulesLoaded && !rulesUnavailable, rulesCache);
+    const tab = gone ? "sources" : currentRoute && currentRoute.kind === "rule" ? currentRoute.tab : null;
     const toReview = entriesShownFor === currentRule ? entriesToReviewCount(entriesViewCache) : null;
     const summary = ruleHeaderSummary(cfgRule(currentRule), resultFor(currentRule), toReview, stateTemplates());
     drawKeepingFocus($("#pageHeading"), stateCache
         ? renderRuleHeading(name, currentRule, summary, ruleSyncMessages(resultFor(currentRule)))
         : renderPageHeading("Access rule", name, ""));
-    drawKeepingFocus($("#ruleTabs"), renderRuleTabs(currentRule, tab, stateCache ? summary.sources : null, toReview));
+    drawKeepingFocus($("#ruleTabs"), renderRuleTabs(currentRule, tab, stateCache ? summary.sources : null, toReview, { gone: gone }));
     const onWhitelist = tab === "whitelist";
     $("#tabSources").toggle(!onWhitelist);
     $("#tabWhitelist").toggle(onWhitelist);
@@ -710,6 +676,13 @@ function loadEntries() {
         selOf("entries", rule); // another owner: the selection starts empty
         drawIfChanged($("#entriesBody"), renderEntriesLoading());
     }
+    // Zoraxy no longer lists the rule: nothing to fetch (it would answer 502
+    // on every poll). Said once in the pane.
+    if (entriesRuleGone(rule, rulesLoaded && !rulesUnavailable, rulesCache)) {
+        entriesViewCache = null;
+        drawIfChanged($("#entriesBody"), renderEntriesGone());
+        return;
+    }
     const seq = ++entriesSeq;
     const applies = () => entriesAnswerApplies(rule, seq, entriesRuleFor(currentRoute), entriesDrawnSeq);
     apiGet("./api/entries?rule_id=" + encodeURIComponent(rule), function (view) {
@@ -751,6 +724,7 @@ function drawEntries() {
 function loadRules() {
     return apiGet("./api/rules", function (rules) {
         rulesCache = Array.isArray(rules) ? rules : [];
+        rulesLoaded = true;
         syncRoute();
         renderCurrent();
     }, setRulesUnavailable);
@@ -833,13 +807,11 @@ function attachChoice(value) {
     const target = editedTemplate() ? editedTemplate().name : (ruleInfo(currentRule) || { name: currentRule }).name;
     if (kind === "provider") {
         previewChange("source_add", { template_id: currentTemplate, kind: "provider", value: id }, "./api/source/add",
-            "Add " + id + " to " + target);
+            "Add " + id + " to the template " + target);
         return;
     }
     previewChange("attach", $.extend(editTarget(), { id: id }), "./api/template/attach",
-        currentTemplate
-            ? "Include " + templateName(id, stateTemplates()) + " in " + target
-            : "Attach " + templateName(id, stateTemplates()) + " to " + target);
+        attachTitle(templateName(id, stateTemplates()), { name: target, kind: currentTemplate ? "template" : "rule" }));
 }
 
 // --- the settings page --------------------------------------------------
@@ -1026,6 +998,11 @@ function previewNames(op, params) {
         withManual: !!p.with_manual,
         templateEmpty: !!tpl && !(tpl.fqdns || []).length && !(tpl.providers || []).length &&
             !(tpl.static || []).length && !(tpl.templates || []).length,
+        // Where the change acts, for a preview that lists no rule
+        // (preview.js sameClause). Save as template makes a new template
+        // the rule does not use.
+        ownerRuleName: p.rule_id && op !== "template_from_rule" ? (ruleNameOf(p.rule_id) || p.rule_id) : null,
+        ownerTemplate: !!p.template_id,
         ruleName: ruleNameOf,
         templateName: id => templateName(id, stateTemplates()),
         providerName: id => providerName(id, stateProviders()),
@@ -1065,7 +1042,7 @@ function openPreview(op, params, endpoint, title, preview, done, keep) {
             if (seq === dialogSeq) openPreview(op, params, endpoint, title, fresh, done, ticks);
         }, "Preview failed", function (err) { if (seq === dialogSeq) reviewFailed(err); });
     };
-    openDialog(title, intro + renderPreview(preview, $.extend(previewNames(op, params), { adoption: adoption, ownerKind: params.template_id ? "template" : "rule" })) + absorb,
+    openDialog(title, renderPreview(preview, $.extend(previewNames(op, params), { adoption: adoption, ownerKind: params.template_id ? "template" : "rule", intro: intro })) + absorb,
         previewConfirmLabel(op), function () {
             const refs = absorb ? absorbRefs(dups, noteDiffers, $("#dialogBody .absorbAll").prop("checked") === true, tickedAbsorbNotes()) : null;
             const extra = refs && !refsEmpty(refs) ? { absorb: JSON.stringify(refs) } : {};
@@ -1226,7 +1203,7 @@ function previewDanger(op, params, endpoint, dlg, done, rerunning) {
     const seq = dialogSeq;
     apiPost("./api/preview", $.extend({ op: op }, params), function (preview) {
         if (rerunning && seq !== dialogSeq) return;
-        openDialog(dlg.title, dlg.body + renderPreview(preview, previewNames(op)), dlg.verb, function () {
+        openDialog(dlg.title, renderPreview(preview, $.extend(previewNames(op, params), { intro: dlg.body, count: dlg.count })), dlg.verb, function () {
             confirmOrReview(endpoint, params, preview.revision, done, function () { previewDanger(op, params, endpoint, dlg, done, true); });
         }, null, true);
     }, "Preview failed", function (err) { if (rerunning && seq === dialogSeq) reviewFailed(err); });
@@ -1245,6 +1222,12 @@ function tableOwner(table) {
         return tpl ? { param: { template_id: tpl.id }, id: tpl.id, name: tpl.name, cfg: tpl, selfId: tpl.id, rule: null } : null;
     }
     return { param: { rule_id: currentRule }, id: currentRule, name: ruleNameOf(currentRule) || currentRule, cfg: cfgRule(currentRule) || {}, selfId: null, rule: currentRule };
+}
+
+// Where a dialog on the table's sources acts, as its title names it
+// (copy.js ownerPhrase): the rule, or the template.
+function ownerOf(table, owner) {
+    return { name: owner ? owner.name : "", kind: table === "template" ? "template" : "rule" };
 }
 
 // Whether the owner reaches a template its sources could move into.
@@ -1272,7 +1255,7 @@ function openToTemplate(mode, table, keys) {
     const sources = selectedSources(new Set(keys), owner.cfg, stateProviders());
     if (sources.length === 0) return;
     const options = templatePickerChoices(mode, owner.cfg, owner.selfId, stateTemplates());
-    openDialog(toTemplateTitle(mode, sources), toTemplateDialogHTML(mode, { ownerName: owner.name, sources: sources, options: options }), "Next", toTplStep);
+    openDialog(toTemplateTitle(mode, sources, ownerOf(table, owner)), toTemplateDialogHTML(mode, { ownerName: owner.name, sources: sources, options: options }), "Next", toTplStep);
     toTplFlow = { mode: mode, table: table, owner: owner, keys: keys, sources: sources, dialog: dialogSeq, seq: 0, params: null, preview: null };
     initSelects($("#dialogBody"));
     $("#dialogBody").find('[data-focus="totpl:pick"]').first().trigger("focus");
@@ -1367,7 +1350,7 @@ function openRemove(table, keys) {
     const sources = selectedSources(new Set(keys), owner.cfg, stateProviders());
     if (sources.length === 0) return;
     const params = $.extend({}, owner.param, refsParams(sourceRefs(sources)));
-    previewDanger("sources_remove", params, "./api/sources/remove", removeDialog(sources), function () {
+    previewDanger("sources_remove", params, "./api/sources/remove", removeDialog(sources, ownerOf(table, owner)), function () {
         clearOwnerSelection(table, owner.id, keys);
     });
 }
@@ -1388,7 +1371,7 @@ function openAbsorb(table, id) {
         const dups = (d && d.duplicates) || [], noteDiffers = (d && d.note_differs) || [];
         const body = absorbHTML(dups, noteDiffers, { ownerName: owner.name, templateName: tplName, providerName: p => providerName(p, stateProviders()) });
         if (!body) { notify(tplName + " brings none of " + owner.name + "'s own sources", true); return; }
-        openDialog("Remove duplicates of " + tplName, body + '<div class="absorbResult" aria-live="polite"></div>', "Next", absorbStep);
+        openDialog(absorbTitle(tplName, owner.name), body + '<div class="absorbResult" aria-live="polite"></div>', "Next", absorbStep);
         absorbFlow = { table: table, owner: owner, id: id, dups: dups, noteDiffers: noteDiffers, dialog: dialogSeq, seq: 0, params: null, preview: null };
         $("#dialogBody").find("[data-focus]").first().trigger("focus");
     }, function (err) {
@@ -1452,6 +1435,28 @@ function absorbConfirm() {
         $("#dialogBody .staleNote").remove();
         absorbNext();
     });
+}
+
+// --- forgetting a rule deleted in Zoraxy ------------------------------------------
+//
+// The missing rule's banner offers it (rulepage.js ruleMissingHTML). Previewed
+// like any change: the server refuses while Zoraxy still lists the rule, and
+// the refusal is toasted; a refused Review again stays in the dialog, under
+// the stale note (reviewFailed), as previewDanger's does. Confirmed, the
+// panel moves to the first rule, or to the empty Rules page.
+function forgetRule(rule, rerunning) {
+    const params = { rule_id: rule };
+    const seq = dialogSeq;
+    apiPost("./api/preview", $.extend({ op: "rule_forget" }, params), function (preview) {
+        if (rerunning && seq !== dialogSeq) return;
+        const names = previewNames("rule_forget", params);
+        openDialog(forgetTitle(ruleNameOf(rule) || rule), renderForget(preview, names), "Forget", function () {
+            confirmOrReview("./api/rule/forget", params, preview.revision, function () {
+                const first = rulesCache.find(r => r.id !== rule);
+                navigateTo({ kind: "rule", id: first ? first.id : null });
+            }, function () { forgetRule(rule, true); });
+        }, null, true);
+    }, "Preview failed", function (err) { if (rerunning && seq === dialogSeq) reviewFailed(err); });
 }
 
 // --- New template ------------------------------------------------------------------
@@ -1564,10 +1569,12 @@ const PICK_DEBOUNCE_MS = 300;
 
 function copyPicks(op) { return op === "copy_sources" || op === "copy_manual"; }
 
-function openCopyDialog(op) {
+// opts.noManual: Save as template for a rule Zoraxy no longer has, whose
+// manual entries cannot be read.
+function openCopyDialog(op, opts) {
     const rule = currentRule;
     const choices = copyPickerChoices(rulesCache, currentRule);
-    openDialog(COPY_OPS[op].title, copyDialogHTML(op, choices), COPY_OPS[op].confirm, copyConfirm);
+    openDialog(copyTitle(op, ruleNameOf(rule) || rule), copyDialogHTML(op, choices, opts), COPY_OPS[op].confirm, copyConfirm);
     $("#dialogConfirmBtn").prop("disabled", true);
     copyFlow = { op: op, rule: rule, dialog: dialogSeq, seq: 0, params: null, preview: null, base: null, pick: null, timer: null };
     initSelects($("#dialogBody"));
@@ -2015,7 +2022,7 @@ $(function () {
             sourceNoteAside = "";
         };
         if (req.preview) {
-            previewChange(req.op, req.params, req.endpoint, "Add " + value + " to " + (editedTemplate() || { name: currentTemplate }).name, clear);
+            previewChange(req.op, req.params, req.endpoint, "Add " + value + " to the template " + (editedTemplate() || { name: currentTemplate }).name, clear);
             return;
         }
         apiPost(req.endpoint, req.params, resp => {
@@ -2167,6 +2174,11 @@ $(function () {
         entriesFilterChoice = $(this).attr("data-filter");
         drawEntries();
     });
+
+    // The missing rule's banner: save its sources (no manual entries: there
+    // is no whitelist to read them from), or forget it.
+    $("#syncStatusMsg").on("click", ".ruleMissingSave", function () { openCopyDialog("template_from_rule", { noManual: true }); });
+    $("#syncStatusMsg").on("click", ".ruleMissingForget", function () { forgetRule(currentRule); });
 
     // An attach dialog's adoption ticked or unticked: its duplicates follow.
     $("#dialogBody").on("change", ".adoptCidr", drawAttachDupes);

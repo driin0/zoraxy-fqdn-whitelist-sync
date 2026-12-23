@@ -148,6 +148,7 @@ type Preview struct {
 	Import            *ImportReport `json:"import,omitempty"`
 	FileHash          string        `json:"file_hash,omitempty"`
 	ParamsHash        string        `json:"params_hash,omitempty"`
+	Forget            *ForgetReport `json:"forget,omitempty"`
 }
 
 // Preview applies op to a clone of the config and predicts, for every rule

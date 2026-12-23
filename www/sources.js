@@ -321,19 +321,15 @@ function rowMenuPick(value) {
     return { close: true };
 }
 
-// The dialog Remove and Detach open: its title (plain text: openDialog sets it
-// with .text()), one line saying what happens (HTML, escaped), and the verb of
-// its red button. Remove's is the multi-row removal's with one row
-// (copy.js removeDialog); Detach's is followed by its preview.
-function rowDialog(action, name) {
-    if (action === "detach") {
-        return { title: "Detach " + name + "?", body: "<p>Its sources stop applying here.</p>", verb: "Detach" };
-    }
-    return { title: "Remove " + name + "?", body: "<p>" + srcEsc(REMOVE_LINE_ONE) + "</p>", verb: "Remove" };
+// The dialog Detach opens: its title (plain text: openDialog sets it with
+// .text()) naming the template and where it is detached from (owner: {name,
+// kind}), no body (its preview's outcome leads), the verb of its red button
+// and how many objects it acts on. Remove's is copy.js removeDialog.
+function detachDialog(name, owner) {
+    const o = owner || {};
+    const where = o.name ? " from " + (o.kind === "template" ? "the template " : "") + o.name : "";
+    return { title: "Detach " + name + where + "?", body: "", verb: "Detach", count: 1 };
 }
-
-const REMOVE_LINE_ONE = "Its addresses are revoked on the next cycle unless another source wants them.";
-const REMOVE_LINE_MANY = "Their addresses are revoked on the next cycle unless another source wants them.";
 
 // The ⋯ of a row: a Semantic dropdown, reachable with Tab and operated with
 // the arrow keys and Enter once app.js initialises it. Its label names the row.
@@ -576,8 +572,8 @@ if (typeof module !== "undefined" && module.exports) {
         fqdnStatus, providerStatus, sourceStatus, effectiveSources,
         templateRowModel, sourcesTableModel, renderSourcesTable, renderStaticRow,
         sourceSelKey, sourceSelName, sourceSelRows, sourcesSelActions,
-        selectedSources, ownDuplicateCount, NO_MOVE_TARGET, REMOVE_LINE_ONE, REMOVE_LINE_MANY,
-        rowActions, noteEditorHTML, noteEditorKey, noteEditingAfterRoute, tableBusy, rowMenuItemsHTML, rowMenuPick, rowDialog, rowMenuHTML,
+        selectedSources, ownDuplicateCount, NO_MOVE_TARGET,
+        rowActions, noteEditorHTML, noteEditorKey, noteEditingAfterRoute, tableBusy, rowMenuItemsHTML, rowMenuPick, detachDialog, rowMenuHTML,
         SOURCE_ICON, SOURCE_NOUN,
     };
 }

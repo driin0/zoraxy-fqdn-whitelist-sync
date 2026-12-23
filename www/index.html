@@ -32,12 +32,16 @@
             --fqdn-badge: #e8e8e8; --fqdn-badge-ink: #212121;
             --fqdn-on-fill: #ffffff; --fqdn-press: #1678c2; --fqdn-attn: #b45309; --fqdn-dirty: #e06c00;
             --fqdn-owner: #0f7b8a; --fqdn-owner-ring: #858585;
+            --fqdn-same-tint: #eef7f0; --fqdn-same-edge: #5b8f69; --fqdn-change-tint: #fff4e5; --fqdn-change-edge: #a8782a;
+            --fqdn-menu-head: #262626; --fqdn-go: #1a7f37; --fqdn-hint: #6b6b6b;
         }
         body.darkTheme {
             --fqdn-ok: #21ba45; --fqdn-warn: #f2711c; --fqdn-bad: #f26d6d; --fqdn-idle: #94959c;
             --fqdn-template: #a291fb; --fqdn-edge: #76767c; --fqdn-link: #6fb3f2;
             --fqdn-badge: #3a3a3a; --fqdn-badge-ink: #fafafa;
             --fqdn-owner: #4fb3c0; --fqdn-owner-ring: #8b8b92;
+            --fqdn-same-tint: #1d2b21; --fqdn-same-edge: #4f8f5f; --fqdn-change-tint: #33270f; --fqdn-change-edge: #9a7430;
+            --fqdn-menu-head: #c4c5ca; --fqdn-hint: #94959c;
         }
         .fqdnSyncBanner {
             background: var(--theme_background, linear-gradient(60deg, #4b5563, #1f2937));
@@ -216,7 +220,7 @@
            TestPanelColoursPassContrast at 8.72 on white and 6.27 / 4.80 on
            the dark panel and cell. */
         .countriesRow .countryItem .countryComment { display: block; font-size: 0.9em; }
-        .entriesBar .filterCount { opacity: 0.8; margin-left: 0.2em; }
+        .entriesBar .filterCount { margin-left: 0.2em; }
         /* An icon in "Comes from" stays on its name's line (entries.js). */
         .entriesTable .srcStep { white-space: nowrap; }
         body .ui.table .entryNotes { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.8em; }
@@ -536,6 +540,78 @@
         .fqdnDialog .toTplPicker, .fqdnDialog .newTemplateNameForm { margin-bottom: 0.6em; }
         .fqdnDialog .toTplWord { white-space: nowrap; }
         .fqdnDialogActions > .ui.button { margin: 0; }
+        /* A preview's outcome (preview.js outcomeBox): one boxed line before
+           anything else, a green tint when the whitelist stays the same and
+           an amber one when a rule gains or loses. Tints, borders and marks
+           are the measured palette (TestPanelColoursPassContrast: the text
+           and the mark 4.5:1 on the tint, the border 3:1 on the dialog); the
+           text inside is the dialog's own ink, never repainted. The ✓ and !
+           repeat what the words say. It is drawn in the dialog and on the
+           import page, so no rule is scoped to the dialog. */
+        .fqdnOutcome { display: flex; gap: 0.6em; align-items: flex-start; border-radius: 0.4em; padding: 0.6em 0.8em; margin: 0 0 0.6em; line-height: 1.45; }
+        html body .fqdnOutcome.outcomeSame[data-outcome="same"][role="note"] { background-color: var(--fqdn-same-tint, #eef7f0); border: 1px solid var(--fqdn-same-edge, #5b8f69); }
+        html body .fqdnOutcome.outcomeChange[data-outcome="change"][role="note"] { background-color: var(--fqdn-change-tint, #fff4e5); border: 1px solid var(--fqdn-change-edge, #a8782a); }
+        .fqdnOutcome .outcomeIcon { font-weight: bold; font-size: 1.1em; line-height: 1.3; }
+        html body .fqdnOutcome.outcomeSame[data-outcome][role="note"] > .outcomeIcon { color: var(--fqdn-ok, #1a7f37); }
+        html body .fqdnOutcome.outcomeChange[data-outcome][role="note"] > .outcomeIcon { color: var(--fqdn-warn, #b45309); }
+        ul.outcomeAddrs { font-family: SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 0.92em; margin: 0.2em 0 0.6em; padding-left: 1.6em; }
+        .outcomeLabel { margin-top: 0.3em; }
+        body .ui.table.outcomeTable { margin: 0 0 0.4em; }
+        body .ui.table.outcomeTable td.outcomeNum { white-space: nowrap; font-variant-numeric: tabular-nums; }
+        html body .ui.table.outcomeTable td > .outcomeMinus { color: var(--fqdn-bad, #c81e1e); font-weight: bold; white-space: nowrap; }
+        html body .ui.table.outcomeTable td > .outcomePlus { color: var(--fqdn-ok, #1a7f37); font-weight: bold; white-space: nowrap; }
+        details.outcomeMore { margin: 0 0 0.6em; }
+        details.outcomeMore > summary { cursor: pointer; }
+        /* The missing rule's banner (rulepage.js ruleMissingHTML): its two
+           buttons under the sentence, wrapping in a narrow frame. */
+        .ui.message .ruleMissingActions { display: flex; flex-wrap: wrap; gap: 0.5em; margin-top: 0.7em; }
+        .ui.message .ruleMissingActions > .ui.button { margin: 0; }
+        /* The dark-theme audit (20/12/2026, Zoraxy v3.3.5, measured in the
+           browser on both themes; TestPanelColoursPassContrast measures the
+           values). What Fomantic paints and Zoraxy's darktheme.css leaves
+           alone is the panel's to fix:
+           - a menu's section header ("Bring in", "Reuse"): Fomantic's
+             rgba(0,0,0,.85), 1.18 on the dark menu (#1a1a1e);
+           - a filled green button (Add, Save): white on Fomantic's #21ba45,
+             2.57 on both themes; --fqdn-go is one fill for both;
+           - a basic red button (Remove, Detach, Prepare rollback): #db2828,
+             3.87 on the dark panel (darktheme.css repaints every basic
+             button but the red ones);
+           - in light only, where darktheme.css paints the dark side itself:
+             a basic green button (#21ba45, 2.57), a picker's placeholder
+             (1.68), a field's border (#dedede, 1.34) and its focus border
+             (#85b7d9, 2.15), and a link (#4183c4, 3.99);
+           - the sidebar's green Refresh icon (#21ba45, 2.57 on white).
+           What darktheme.css paints is measured and left as Zoraxy draws
+           it: the dark borders of basic buttons and fields
+           (--button_border_color #555555, 2.51 on the panel, 1.92 on a
+           cell), the active tab (#fafafa on #4a7bb8, 4.18), the table
+           dividers (1.54-1.76, decoration) and the toasts, which the parent
+           page paints (dark: #fafafa on #1ebc30 2.43, on #db2828 4.63;
+           light: #1ebc30 on #e5f9e7 2.30, #db2828 on #ffe8e6 4.13). */
+        html body .ui.dropdown .menu > .header:not(.item) { color: var(--fqdn-menu-head, #262626) !important; }
+        html body .ui.green.button:not(.basic), html body .ui.green.button:not(.basic):hover, html body .ui.green.button:not(.basic):focus, html body .ui.green.button:not(.basic):active {
+            background-color: var(--fqdn-go, #1a7f37); color: var(--fqdn-on-fill, #ffffff);
+        }
+        html body .ui.basic.red.button:not(:disabled) { color: var(--fqdn-bad, #c81e1e) !important; box-shadow: 0 0 0 1px var(--fqdn-bad, #c81e1e) inset !important; }
+        /* Their hover and keyboard feedback, on both themes: the green fill
+           keeps its colour and gains a white inner ring (5.08 on the fill),
+           the basic red doubles its edge; the keyboard's ring is an outline
+           in --fqdn-press on the ground around the button (panel, cell,
+           warning banner; >= 3.48). */
+        html body .ui.green.button:not(.basic):hover { box-shadow: inset 0 0 0 2px var(--fqdn-on-fill, #ffffff); }
+        html body .ui.basic.red.button:not(:disabled):hover { box-shadow: 0 0 0 2px var(--fqdn-bad, #c81e1e) inset !important; }
+        html body .ui.green.button:not(.basic):focus-visible, html body .ui.basic.red.button:focus-visible, html body .ui.button.selAct:focus-visible { outline: 2px solid var(--fqdn-press, #1678c2); outline-offset: 2px; }
+        html body:not(.darkTheme) .ui.basic.green.button:not(:disabled) { color: var(--fqdn-ok, #1a7f37) !important; box-shadow: 0 0 0 1px var(--fqdn-ok, #1a7f37) inset !important; }
+        html body:not(.darkTheme) .ui.selection.dropdown > .default.text { color: var(--fqdn-hint, #6b6b6b); }
+        html body:not(.darkTheme) input[type="text"]:not([readonly]):not([hidden])::placeholder, html body:not(.darkTheme) textarea:not([readonly]):not([hidden]):not([disabled])::placeholder { color: var(--fqdn-hint, #6b6b6b); }
+        html body:not(.darkTheme) input[type="text"]:not([readonly]):not([hidden]), html body:not(.darkTheme) textarea:not([readonly]):not([hidden]):not([disabled]) { border-color: var(--fqdn-edge, #8a8a8a) !important; }
+        html body:not(.darkTheme) input[type="text"]:not([readonly]):not([hidden]):focus, html body:not(.darkTheme) textarea:not([readonly]):not([hidden]):not([disabled]):focus { border-color: var(--fqdn-press, #1678c2) !important; }
+        html body:not(.darkTheme) a[href]:not(.item):not(.ui) { color: var(--fqdn-link, #0b5cad); }
+        html body:not(.darkTheme) input[type="number"]:not([readonly]):not([hidden]) { border-color: var(--fqdn-edge, #8a8a8a) !important; }
+        html body:not(.darkTheme) input[type="number"]:not([readonly]):not([hidden]):focus { border-color: var(--fqdn-press, #1678c2) !important; }
+        /* the sidebar's Refresh icon: Fomantic's green, 2.57 on white */
+        html body .navFooter .ui.basic.button > i.green.refresh.icon { color: var(--fqdn-ok, #1a7f37) !important; }
         /* The navigation sidebar: Semantic secondary vertical menus, which
            Zoraxy styles in both themes. A flex row per item puts the dot or
            icon first and the count last; Semantic would float both right in a
@@ -544,7 +620,11 @@
         .fqdnSidebar .ui.menu a.item { display: flex; align-items: center; gap: 0.5em; }
         .fqdnSidebar .ui.menu .item > .navDot,
         .fqdnSidebar .ui.menu .item > i.icon { float: none; margin: 0; flex: 0 0 auto; }
-        .fqdnSidebar .navName { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* The name clips at its box for the ellipsis; that box was the
+           item's 1em line, and the glyphs measured 17 px in 14 px on Zoraxy
+           v3.3.5, cutting a "g". Padding widens the clip box, the margin
+           gives the room back: the row keeps its height. */
+        .fqdnSidebar .navName { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0.15em 0; margin: -0.15em 0; }
         .fqdnSidebar .navMeta { flex: 0 0 auto; font-size: 0.85em; }
         /* The Rules heading with the legend's "?" on the right: a 32 x 32 px
            target whose negative margins keep the heading its own height. */
@@ -637,7 +717,7 @@
         .navCurrentKicker { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.04em; }
         .navCurrentName { display: flex; align-items: center; gap: 0.5em; font-weight: bold; font-size: 1.1em; }
         .navCurrentName > .navDot, .navCurrentName > i.icon { margin: 0; flex: 0 0 auto; }
-        .navCurrentName > .navName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .navCurrentName > .navName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0.15em 0; margin: -0.15em 0; }
         .navSwitch.ui.menu { margin: 0 0 0.6em; }
         /* Positioned, so the visually hidden "Actions" in a header cell is
            contained (and clipped) by the box: left out, it widened the whole
