@@ -1,4 +1,4 @@
-// FQDN Whitelist Sync — the static rows of the rule table.
+// FQDN Whitelist Sync — the state of a static address in the rule table.
 //
 // Pure functions, like entries.js: they take the configured static and the
 // rule's ReconcileResult and return an HTML string, so node can run them from
@@ -9,8 +9,8 @@ const escapeStatic = (typeof module !== "undefined" && module.exports)
     ? require("./html.js").esc
     : esc;
 
-// Same markup as app.js's statusLabel; repeated because this file must load
-// under node without app.js (which needs jQuery and the DOM).
+// Same markup as sources.js's statusLabel; repeated because sources.js loads
+// after this file and requires it.
 function staticLabel(icon, text) {
     return '<span class="statusLabel"><i class="' + icon + ' icon"></i> ' + escapeStatic(text) + "</span>";
 }
@@ -32,7 +32,10 @@ function staticStatus(cidr, res) {
     return { state: "ok", error: "" };
 }
 
-function renderStaticRow(s, res) {
+// The status cell and the notes of a static's row: {state, cls, label, note}
+// (label and note are HTML, escaped here). sources.js draws the row around
+// them, with the address and the row menu.
+function staticCells(s, res) {
     const st = staticStatus(s.cidr, res);
     let cls, label, note = "";
     if (st.state === "ok") {
@@ -51,17 +54,9 @@ function renderStaticRow(s, res) {
     } else {
         cls = "status-pending"; label = staticLabel("clock outline", "pending");
     }
-    return "<tr>" +
-        '<td><i class="map pin icon"></i> ' + escapeStatic(s.cidr) +
-        // The note on a line of its own, like the status notes: inline, the
-        // dark theme painted it in the address's colour and the two read as one.
-        (s.note ? '<div class="graceNote">' + escapeStatic(s.note) + "</div>" : "") + note + "</td>" +
-        '<td><span class="muted">static address</span></td>' +
-        '<td class="' + cls + '">' + label + "</td>" +
-        '<td><button class="ui icon basic mini red button removeStaticBtn" data-cidr="' + escapeStatic(s.cidr) +
-        '"><i class="trash alternate icon"></i></button></td></tr>';
+    return { state: st.state, cls: cls, label: label, note: note };
 }
 
 if (typeof module !== "undefined" && module.exports) {
-    module.exports = { staticStatus, renderStaticRow };
+    module.exports = { staticStatus, staticCells };
 }

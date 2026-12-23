@@ -176,7 +176,7 @@ func TestPanelScriptsAreEmbedded(t *testing.T) {
 	// entries.js and app.js use esc from html.js at load time, so order matters.
 	html := string(b)
 	pos := func(name string) int { return strings.Index(html, `src="./`+name+`"`) }
-	for _, name := range []string{"html.js", "entries.js", "statics.js", "templates.js", "preview.js"} {
+	for _, name := range []string{"html.js", "entries.js", "statics.js", "templates.js", "preview.js", "nav.js", "router.js", "dialog.js", "sources.js", "rulepage.js"} {
 		if pos(name) < 0 {
 			t.Errorf("index.html does not load ./%s", name)
 		} else if pos(name) > pos("app.js") {
@@ -194,6 +194,28 @@ func TestPanelScriptsAreEmbedded(t *testing.T) {
 	}
 	if pos("html.js") > pos("templates.js") {
 		t.Error("./html.js must load before ./templates.js")
+	}
+	if pos("html.js") > pos("nav.js") {
+		t.Error("./html.js must load before ./nav.js")
+	}
+	// rulepage.js uses esc and nav.js's severity order at call time, and
+	// app.js calls it.
+	if pos("html.js") > pos("rulepage.js") || pos("nav.js") > pos("rulepage.js") {
+		t.Error("./html.js and ./nav.js must load before ./rulepage.js")
+	}
+	// sources.js uses statics.js, templates.js and nav.js; rulepage.js's
+	// header counts the effective sources through it.
+	for _, dep := range []string{"statics.js", "templates.js", "nav.js"} {
+		if pos(dep) > pos("sources.js") {
+			t.Errorf("./%s must load before ./sources.js", dep)
+		}
+	}
+	if pos("sources.js") > pos("rulepage.js") {
+		t.Error("./sources.js must load before ./rulepage.js")
+	}
+	// router.js calls nav.js's functions when the panel boots.
+	if pos("nav.js") > pos("router.js") {
+		t.Error("./nav.js must load before ./router.js")
 	}
 }
 
@@ -297,15 +319,15 @@ func TestStatusStoreRoundTrip(t *testing.T) {
 // what the plugin did, at the exact moment the operator is checking whether
 // their blocklist edit took effect.
 func TestPanelDescribesARevocationAsARevocationNotAFailedRefresh(t *testing.T) {
-	b, err := content.ReadFile("www/app.js")
+	b, err := content.ReadFile("www/sources.js")
 	if err != nil {
-		t.Fatalf("reading embedded app.js: %v", err)
+		t.Fatalf("reading embedded sources.js: %v", err)
 	}
 	src := string(b)
 
 	start := strings.Index(src, "status.blocked")
 	if start < 0 {
-		t.Fatal("app.js no longer branches on status.blocked — a revoked range renders as a failed refresh again")
+		t.Fatal("sources.js no longer branches on status.blocked — a revoked range renders as a failed refresh again")
 	}
 	// The branch that keeps prefixes and an error together. Reaching it after
 	// that test is reaching it never, for the case that has ranges left.
@@ -635,11 +657,11 @@ func TestEntriesViewOnlyUnmanagedIsAddedByHand(t *testing.T) {
 console.log(renderEntries({rule_id:"r", analysed:true, incomplete:false, countries:[],
   entries:[{ip:"1.1.1.1", canonical:"1.1.1.1", comment:"", managed:`+managed+`, owner:"", owner_kind:"", findings:[]}]}));`)
 	}
-	if out := render("true"); strings.Contains(out, "added by hand") || !strings.Contains(out, "(no owner)") {
+	if out := render("true"); strings.Contains(out, ">manual<") || !strings.Contains(out, "(no owner)") {
 		t.Errorf("managed entry with empty owner must not read as manual:\n%s", out)
 	}
-	if out := render("false"); !strings.Contains(out, "added by hand") {
-		t.Errorf("unmanaged entry must read as added by hand:\n%s", out)
+	if out := render("false"); !strings.Contains(out, `<span class="ui basic mini label">manual</span>`) {
+		t.Errorf("unmanaged entry must be tagged manual:\n%s", out)
 	}
 }
 
@@ -694,30 +716,38 @@ func TestPanelDrawsTheSchemaBannerFromTheState(t *testing.T) {
 	}
 }
 
-// Two <details> share the howto class for their styling. Selecting the how-to
-// by that class picked the first one, the entries view, so the how-to's
-// auto-open opened the entries list instead.
-func TestPanelFindsTheHowtoByItsID(t *testing.T) {
-	app, err := content.ReadFile("www/app.js")
-	if err != nil {
-		t.Fatalf("reading embedded app.js: %v", err)
-	}
+// "How the sync works" is read once and then never again, so it is no longer
+// a <details> taking a line under every table: it is a help button in the
+// rule's header that opens the same text in the one dialog. The <details>
+// and its auto-open are gone; the text lives in rulepage.js, where node reads it.
+func TestHowtoOpensInTheDialog(t *testing.T) {
 	page, err := content.ReadFile("www/index.html")
 	if err != nil {
 		t.Fatalf("reading embedded index.html: %v", err)
 	}
-	body := funcBody(t, string(app), "applyHowtoDefault")
-	if !strings.Contains(body, `getElementById("howto")`) {
-		t.Error("applyHowtoDefault does not find the how-to by its id")
+	if strings.Contains(string(page), `id="howto"`) {
+		t.Error(`index.html still has the id="howto" <details>`)
 	}
-	if regexp.MustCompile(`querySelector(All)?\(\s*["'][^"']*\.howto`).MatchString(string(app)) {
-		t.Error("app.js selects by the howto class, which the entries view shares")
+	if !regexp.MustCompile(`<button[^>]*id="howtoBtn"[^>]*aria-label="How the sync works"`).MatchString(string(page)) {
+		t.Error("index.html has no labelled help button for How the sync works")
 	}
-	if n := strings.Count(string(page), `id="howto"`); n != 1 {
-		t.Errorf("index.html has %d elements with id=\"howto\", want 1", n)
+	if strings.Contains(appJS(t), "applyHowtoDefault") {
+		t.Error("app.js still opens the how-to on its own")
 	}
-	if !regexp.MustCompile(`<details id="howto"[^>]*>\s*<summary><i class="info circle icon"></i>How the sync works`).MatchString(string(page)) {
-		t.Error(`id="howto" is not on the "How the sync works" <details>`)
+	h := funcBodyOfHandler(t, appJS(t), `"#howtoBtn"`)
+	if !strings.Contains(h, "openDialog(") || !strings.Contains(h, "renderHowto()") {
+		t.Errorf("the help button does not open the how-to in the dialog:\n%s", h)
+	}
+	out := runRulePageScript(t, `console.log(R.renderHowto());`)
+	for _, want := range []string{
+		"tagged <code>fqdn-sync:&lt;fqdn&gt;</code>",
+		"Manually-added whitelist entries are never touched.",
+		"tagged <code>fqdn-sync:static</code>",
+		"a fetch failure never revokes access",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the how-to lost %q:\n%s", want, out)
+		}
 	}
 }
 
@@ -732,7 +762,8 @@ func runStaticsScript(t *testing.T, body string) string {
 		}
 		t.Skipf("node not installed: %v", err)
 	}
-	script := `const { staticStatus, renderStaticRow } = require("./www/statics.js");
+	script := `const { staticStatus } = require("./www/statics.js");
+const { renderStaticRow } = require("./www/sources.js");
 ` + body
 	cmd := exec.Command("node", "-e", script)
 	var stderr bytes.Buffer
@@ -751,7 +782,7 @@ console.log(renderStaticRow({cidr:"203.0.113.0/24", note:"<b>x</b>"}, {Statics:[
 		t.Errorf("note is not escaped:\n%s", out)
 	}
 	// The note sits on its own line under the address, not inline beside it.
-	for _, want := range []string{`203.0.113.0/24<div class="graceNote">&lt;b&gt;x&lt;/b&gt;</div>`, "map pin icon", "removeStaticBtn", `data-cidr="203.0.113.0/24"`, "status-ok"} {
+	for _, want := range []string{`203.0.113.0/24<div class="graceNote">Static · &lt;b&gt;x&lt;/b&gt;</div>`, "map pin icon", "rowMenu", `data-value="203.0.113.0/24"`, "status-ok"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("row lacks %q:\n%s", want, out)
 		}
@@ -821,13 +852,13 @@ console.log(renderEntries(view));`)
 }
 
 // A hand-edited config can carry a CIDR that does not parse, and the row still
-// draws it: a quote in it must not close the remove button's data-cidr
-// attribute and smuggle markup into the button.
+// draws it: a quote in it must not close the row menu's data-value attribute
+// and smuggle markup into the menu.
 func TestStaticRemoveButtonEscapesAQuoteInTheCIDR(t *testing.T) {
 	out := runStaticsScript(t, `
 console.log(renderStaticRow({cidr:'a"b onmouseover=x', note:""}, {Statics:[{cidr:'a"b onmouseover=x', error:"bad"}]}));`)
-	if !strings.Contains(out, `data-cidr="a&quot;b onmouseover=x"`) {
-		t.Errorf("data-cidr does not carry the escaped value:\n%s", out)
+	if !strings.Contains(out, `data-value="a&quot;b onmouseover=x"`) {
+		t.Errorf("data-value does not carry the escaped value:\n%s", out)
 	}
 	if strings.Contains(out, `a"b`) {
 		t.Errorf("the raw quote reached the markup:\n%s", out)
@@ -917,48 +948,6 @@ func runTemplatesScript(t *testing.T, body string) string {
 `+body)
 }
 
-// A rule's Applied sets: its templates, as neutral labels (a basic label is
-// the theme's highlight blue on the dark theme). Its providers are not drawn
-// there: each has its row in the sources table, with the one remove control.
-// Template names are the operator's text.
-func TestRendersAppliedSetsChips(t *testing.T) {
-	out := runTemplatesScript(t, `
-const templates = [{id:"t_1", name:"<b>Lavoro</b>"}, {id:'t"2', name:"Casa"}];
-console.log(T.renderAppliedSets({templates:["t_1", 't"2', "t_gone"], providers:["cloudflare"]}, templates));`)
-	for _, want := range []string{
-		"&lt;b&gt;Lavoro&lt;/b&gt;", "Casa", `data-id="t_1"`, `data-id="t&quot;2"`,
-		"unknown template t_gone", `class="ui label appliedSet"`,
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("chips lack %q:\n%s", want, out)
-		}
-	}
-	for _, bad := range []string{"<b>", `t"2`, "cloudflare", "basic label", `class="detail`} {
-		if strings.Contains(out, bad) {
-			t.Errorf("chips carry %q:\n%s", bad, out)
-		}
-	}
-	if n := strings.Count(out, "detachSet"); n != 3 {
-		t.Errorf("%d detach controls, want one per template:\n%s", n, out)
-	}
-	if out := runTemplatesScript(t, `console.log(T.renderAppliedSets({templates:[], providers:["cloudflare"]}, []));`); !strings.Contains(out, "No templates applied") {
-		t.Errorf("empty applied sets:\n%s", out)
-	}
-}
-
-// The template list is a secondary vertical menu: Zoraxy styles it in both
-// themes, the active item as its sidebar draws the current page. A selection
-// list's active background and icon colour vanish on the dark theme.
-func TestTemplateListIsAMenuZoraxyStyles(t *testing.T) {
-	b, err := content.ReadFile("www/index.html")
-	if err != nil {
-		t.Fatalf("reading embedded index.html: %v", err)
-	}
-	if !strings.Contains(string(b), `<div class="ui secondary vertical fluid menu" id="templateList">`) {
-		t.Error("#templateList is no longer a secondary vertical menu")
-	}
-}
-
 // The attach control offers what is not attached yet: templates (never the
 // one being edited) and providers, from one list.
 func TestAttachChoicesOfferTemplatesAndProviders(t *testing.T) {
@@ -968,63 +957,6 @@ const available = [{id:"cloudflare", name:"Cloudflare"}, {id:"aws", name:"AWS"}]
 console.log(JSON.stringify(T.attachChoices({templates:["a"], providers:["aws"]}, templates, available, "c").map(c => c.value)));`)
 	if strings.TrimSpace(out) != `["template:b","provider:cloudflare"]` {
 		t.Errorf("choices = %s", out)
-	}
-}
-
-// Usage counts rules, through any depth of nesting, each rule once.
-func TestRendersTemplateListWithUsage(t *testing.T) {
-	out := runTemplatesScript(t, `
-const templates = [{id:"a", name:"<i>A</i>"}, {id:"b", name:"B", templates:["a"]}, {id:"c", name:"C"}, {id:"loop", name:"L", templates:["loop"]}];
-const rules = [{rule_id:"r1", templates:["a"]}, {rule_id:"r2", templates:["b", "a"]}, {rule_id:"r3"}];
-console.log(JSON.stringify(T.templateUsage(templates, rules)));
-console.log(T.renderTemplateList(templates, rules, "b"));`)
-	lines := strings.SplitN(out, "\n", 2)
-	if strings.TrimSpace(lines[0]) != `{"a":2,"b":1,"c":0,"loop":0}` {
-		t.Errorf("usage = %s", lines[0])
-	}
-	list := lines[1]
-	for _, want := range []string{"&lt;i&gt;A&lt;/i&gt;", "used by 2 rules", "used by 1 rule", "not used by any rule",
-		`<a class="item templateItem active" data-id="b">`} {
-		if !strings.Contains(list, want) {
-			t.Errorf("list lacks %q:\n%s", want, list)
-		}
-	}
-	// Secondary text everywhere but on the highlight, where it would vanish.
-	if strings.Count(list, `class="muted"`) != 3 || strings.Contains(list, `<div class="muted">used by 1 rule`) {
-		t.Errorf("usage colouring wrong:\n%s", list)
-	}
-	if strings.Contains(list, "<i>A") {
-		t.Errorf("unescaped name:\n%s", list)
-	}
-	if out := runTemplatesScript(t, `console.log(T.renderTemplateList([], [], null));`); !strings.Contains(out, "No templates yet") {
-		t.Errorf("empty list:\n%s", out)
-	}
-}
-
-func TestTemplateEditorRowsEscaped(t *testing.T) {
-	out := runTemplatesScript(t, `
-const templates = [{id:"inner", name:"<u>Inner</u>"}];
-const available = [{id:"cloudflare", name:"Cloudflare"}];
-const tpl = {id:"t", name:"T", templates:["inner"], providers:["cloudflare"],
-  fqdns:["x<b>.example.com"], static:[{cidr:'10.0.0.1/32" onclick=x', note:"<img src=x>"}]};
-console.log(T.renderTemplateEditorRows(tpl, templates, available));`)
-	for _, want := range []string{
-		"&lt;u&gt;Inner&lt;/u&gt;", `data-kind="template" data-value="inner"`,
-		"Cloudflare", "built-in, auto-updated", `data-kind="provider" data-value="cloudflare"`,
-		"x&lt;b&gt;.example.com", `data-kind="fqdn"`,
-		`data-kind="static" data-value="10.0.0.1/32&quot; onclick=x"`, "&lt;img src=x&gt;",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("editor rows lack %q:\n%s", want, out)
-		}
-	}
-	for _, bad := range []string{"<u>", "<b>", "<img", `/32" onclick`} {
-		if strings.Contains(out, bad) {
-			t.Errorf("unescaped %q:\n%s", bad, out)
-		}
-	}
-	if out := runTemplatesScript(t, `console.log(T.renderTemplateEditorRows({id:"t", name:"T"}, [], []));`); !strings.Contains(out, "This template is empty") {
-		t.Errorf("empty template:\n%s", out)
 	}
 }
 
@@ -1056,8 +988,12 @@ func TestEntriesViewShowsWantedByThroughATemplate(t *testing.T) {
 console.log(renderEntries({rule_id:"r", analysed:true, incomplete:false, countries:[],
   entries:[{ip:"203.0.113.7/32", canonical:"203.0.113.7/32", comment:"", managed:true, owner:"static", owner_kind:"static",
             wanted_by:"static", via:["Lavoro → Lavoro Amm"], findings:[]}]}));`)
-	if !strings.Contains(out, "wanted by static address via Lavoro → Lavoro Amm") {
+	// The owner wants it, so the path sits beside it in Comes from.
+	if !strings.Contains(out, `static address <span class="muted">via Lavoro → Lavoro Amm</span>`) {
 		t.Errorf("template path not shown:\n%s", out)
+	}
+	if strings.Contains(out, "wanted by") {
+		t.Errorf("the owner wants it: no separate wanted-by line:\n%s", out)
 	}
 }
 
@@ -1339,7 +1275,7 @@ func TestPanelUsesNoBrowserDialogs(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(funcBodyOfHandler(t, appJS(t), `"#saveUnroutableBtn"`), "openDialog(") {
+	if !strings.Contains(funcBodyOfHandler(t, appJS(t), `"#saveSettingsBtn"`), "openDialog(") {
 		t.Error("clearing the never-authorise list is no longer confirmed in the page")
 	}
 }
@@ -1347,7 +1283,7 @@ func TestPanelUsesNoBrowserDialogs(t *testing.T) {
 // funcBodyOfHandler returns the source of the jQuery handler registered on sel.
 func funcBodyOfHandler(t *testing.T, src, sel string) string {
 	t.Helper()
-	start := strings.Index(src, "$("+sel+")")
+	start := strings.Index(src, "$("+sel+").on(")
 	if start < 0 {
 		t.Fatalf("no handler on %s", sel)
 	}
@@ -1356,4 +1292,2361 @@ func funcBodyOfHandler(t *testing.T, src, sel string) string {
 		t.Fatalf("handler on %s does not end", sel)
 	}
 	return src[start : start+end]
+}
+
+// --- navigation sidebar and routing (www/nav.js) ----------------
+
+func runNavScript(t *testing.T, body string) string {
+	t.Helper()
+	return runNodeScript(t, `const N = require("./www/nav.js");
+`+body)
+}
+
+// The route lives in location.hash so a reload stays in place. Ids are
+// URI-encoded; anything the grammar does not know is null, and resolveRoute
+// turns null or an id that no longer exists into the fallback: the first
+// rule with sources, else the first rule, else settings.
+func TestNavParsesRoutes(t *testing.T) {
+	out := runNavScript(t, `
+const cases = ["#rule/a%2Fb", "#rule/x/whitelist", "#template/t%201", "#settings", "rule/bare",
+  "", "#", "#bogus", "#rule/", "#rule/x/nope", "#rule/%E0%A4%A", "#template/", "#settings/x"];
+cases.forEach(h => console.log(h + " => " + JSON.stringify(N.parseRoute(h))));
+console.log("href " + N.routeHref({kind:"rule", id:"a/b c"}) + " " + N.routeHref({kind:"rule", id:"r", tab:"whitelist"}) +
+  " " + N.routeHref({kind:"template", id:"t&1"}) + " " + N.routeHref({kind:"settings"}));
+console.log("round " + JSON.stringify(N.parseRoute(N.routeHref({kind:"rule", id:"x/y?z#w"}))));
+const model = {rules:[{id:"b"}, {id:"c"}], idle:[{id:"a"}], templates:[{id:"t1"}]};
+const r = (route, m) => JSON.stringify(N.resolveRoute(route, m || model));
+console.log("fb-null " + r(null));
+console.log("fb-unknown-rule " + r({kind:"rule", id:"zzz", tab:null}));
+console.log("fb-unknown-tpl " + r({kind:"template", id:"gone"}));
+console.log("keep-idle " + r({kind:"rule", id:"a", tab:"whitelist"}));
+console.log("keep-tpl " + r({kind:"template", id:"t1"}));
+console.log("keep-settings " + r({kind:"settings"}));
+console.log("fb-no-sources " + r(null, {rules:[], idle:[{id:"a"}, {id:"z"}], templates:[]}));
+console.log("fb-nothing " + r(null, {rules:[], idle:[], templates:[]}));`)
+	for _, want := range []string{
+		`#rule/a%2Fb => {"kind":"rule","id":"a/b","tab":null}`,
+		`#rule/x/whitelist => {"kind":"rule","id":"x","tab":"whitelist"}`,
+		`#template/t%201 => {"kind":"template","id":"t 1"}`,
+		`#settings => {"kind":"settings"}`,
+		`rule/bare => {"kind":"rule","id":"bare","tab":null}`,
+		` => null`, `# => null`, `#bogus => null`, `#rule/ => null`, `#rule/x/nope => null`,
+		`#rule/%E0%A4%A => null`, `#template/ => null`, `#settings/x => null`,
+		"href #rule/a%2Fb%20c #rule/r/whitelist #template/t%261 #settings",
+		`round {"kind":"rule","id":"x/y?z#w","tab":null}`,
+		`fb-null {"kind":"rule","id":"b","tab":null}`,
+		`fb-unknown-rule {"kind":"rule","id":"b","tab":null}`,
+		`fb-unknown-tpl {"kind":"rule","id":"b","tab":null}`,
+		`keep-idle {"kind":"rule","id":"a","tab":"whitelist"}`,
+		`keep-tpl {"kind":"template","id":"t1"}`,
+		`keep-settings {"kind":"settings"}`,
+		`fb-no-sources {"kind":"rule","id":"a","tab":null}`,
+		`fb-nothing {"kind":"settings"}`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("routes lack %q:\n%s", want, out)
+		}
+	}
+}
+
+// The sidebar dot is the state of a rule's sources, worst first: red, amber,
+// grey hollow (offline — expected, not a fault), green, grey (no result yet).
+// One case per row, then precedence when several apply.
+func TestNavRuleDotFromResult(t *testing.T) {
+	out := runNavScript(t, `
+const cfg = {rule_id:"r", fqdns:["a.example"]};
+const ok = {RuleID:"r", Desired:{"1.2.3.4/32":"a.example"}};
+const cases = {
+  "pending": [null, cfg],
+  "no-sources": [ok, {rule_id:"r", fqdns:[]}],
+  "green": [ok, cfg],
+  "listfailed": [{RuleID:"r", ListFailed:true}, cfg],
+  "errors": [{RuleID:"r", Errors:["boom"]}, cfg],
+  "provider-failed": [{RuleID:"r", Providers:[{id:"cf", error:"timeout", prefixes:[]}]}, cfg],
+  "incomplete": [{RuleID:"r", IncompleteReason:"unknown_template"}, cfg],
+  "grace": [{RuleID:"r", Grace:{"a.example":"4m"}}, cfg],
+  "provider-stale": [{RuleID:"r", Providers:[{id:"cf", error:"timeout", prefixes:["1.0.0.0/24"]}]}, cfg],
+  "provider-blocked": [{RuleID:"r", Providers:[{id:"cf", error:"overlaps", blocked:true, prefixes:[]}]}, cfg],
+  "static-blocked": [{RuleID:"r", Statics:[{cidr:"192.0.2.0/24", blocked:true, error:"x"}]}, {rule_id:"r", static:[{cidr:"192.0.2.0/24"}]}],
+  "offline": [{RuleID:"r", Offline:{"a.example":["192.0.2.1"]}}, cfg],
+  "empty-maps": [{RuleID:"r", Grace:{}, Offline:{"a.example":[]}, Errors:[], Statics:[{cidr:"10.0.0.1/32"}]}, cfg],
+  "template-only": [ok, {rule_id:"r", templates:["t1"]}],
+  "red-over-amber-offline": [{RuleID:"r", ListFailed:true, IncompleteReason:"x", Grace:{"a":"1m"}, Offline:{"b":["192.0.2.1"]}}, cfg],
+  "provider-failed-over-grace": [{RuleID:"r", Grace:{"a":"1m"}, Providers:[{id:"cf", error:"e"}]}, cfg],
+  "amber-over-offline": [{RuleID:"r", IncompleteReason:"x", Offline:{"b":["192.0.2.1"]}}, cfg],
+  "stale-over-offline": [{RuleID:"r", Offline:{"b":["192.0.2.1"]}, Providers:[{id:"cf", error:"e", prefixes:["1.0.0.0/24"]}]}, cfg],
+};
+Object.keys(cases).forEach(k => console.log(k + "=" + N.ruleDotFromResult(cases[k][0], cases[k][1])));
+console.log("severity=" + JSON.stringify(N.SEVERITY));
+console.log("worst-words=" + N.worstState(["ok", "offline", "stale", "pending"]));
+console.log("worst-red=" + N.worstState(["grace", "failed", "ok"]));
+console.log("worst-dots=" + N.worstState(["green", "amber"]));
+console.log("worst-empty=" + N.worstState([]));`)
+	for _, want := range []string{
+		"pending=pending", "no-sources=pending", "green=green",
+		"listfailed=red", "errors=red", "provider-failed=red",
+		"incomplete=amber", "grace=amber", "provider-stale=amber", "provider-blocked=amber", "static-blocked=amber",
+		"offline=offline", "empty-maps=green", "template-only=green",
+		"red-over-amber-offline=red", "provider-failed-over-grace=red", "amber-over-offline=amber", "stale-over-offline=amber",
+		`severity=["red","amber","offline","green","pending"]`,
+		"worst-words=stale", "worst-red=failed", "worst-dots=amber", "worst-empty=null",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("dots lack %q:\n%s", want, out)
+		}
+	}
+}
+
+// Rules with any source of their own or a template come first, in Zoraxy's
+// order; the others go under "Rules without sources (N)". A rule known only
+// to the configuration (Zoraxy's rule API down, or the rule deleted there)
+// is still listed, by its id. The count is the size of the last Desired set,
+// blank when there is no result or the whitelist could not be listed.
+func TestNavSidebarSplitsRulesWithoutSources(t *testing.T) {
+	out := runNavScript(t, `
+const lastRun = new Date(2026, 11, 19, 14, 32, 10);
+const state = {
+  interval_seconds: 30, last_run: lastRun.toISOString(),
+  rules: [
+    {rule_id:"r2", fqdns:["a.example"]},
+    {rule_id:"r1", templates:["t1"], fqdns:[]},
+    {rule_id:"r4", fqdns:[], providers:[], static:[]},
+    {rule_id:"orphan", static:[{cidr:"10.0.0.1/32"}]},
+    {rule_id:"r5", providers:["cloudflare"]},
+  ],
+  results: [
+    {RuleID:"r2", Desired:{"1.2.3.4/32":"a.example", "5.6.7.8/32":"a.example"}},
+    {RuleID:"r1", Desired:{}},
+    {RuleID:"r5", ListFailed:true, Desired:{}},
+  ],
+  templates: [{id:"t1", name:"T"}],
+};
+const rules = [{id:"r1", name:"One"}, {id:"r2", name:"Two"}, {id:"r3", name:"Three"}, {id:"r4", name:"Four"}, {id:"r5", name:"Five"}];
+const m = N.sidebarModel(state, rules, lastRun.getTime() + 12000);
+console.log(JSON.stringify(m.rules));
+console.log(JSON.stringify(m.idle.map(r => r.id)));
+console.log(JSON.stringify(m.templates));
+console.log(m.lastRun + " " + m.nextIn);
+console.log(N.footerText(m));
+console.log(N.footerText(N.sidebarModel({interval_seconds:30, rules:[], results:[], templates:[]}, [], 0)));
+const late = N.sidebarModel(state, rules, lastRun.getTime() + 95000);
+console.log("late " + late.nextIn);
+const none = N.sidebarModel(null, null, 0);
+console.log("none " + JSON.stringify(none));`)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 8 {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+	want := []string{
+		`[{"id":"r1","name":"One","dot":"green","count":0},{"id":"r2","name":"Two","dot":"green","count":2},{"id":"r5","name":"Five","dot":"red","count":""},{"id":"orphan","name":"orphan","dot":"pending","count":""}]`,
+		`["r3","r4"]`,
+		`[{"id":"t1","name":"T","usage":"1 rule"}]`,
+		"14:32 18",
+		"Synced 14:32 · next in 18s",
+		"No sync yet",
+		"late 0",
+		`none {"rules":[],"idle":[],"templates":[],"lastRun":null,"nextIn":null}`,
+	}
+	for i, w := range want {
+		if strings.TrimSpace(lines[i]) != w {
+			t.Errorf("line %d = %s\nwant      %s", i, lines[i], w)
+		}
+	}
+}
+
+// A template's usage: "N rules" for rules that reference it directly, else
+// "in N" for templates that only nest it, else "unused".
+func TestNavTemplateUsageLabels(t *testing.T) {
+	out := runNavScript(t, `
+const templates = [{id:"a", name:"A"}, {id:"b", name:"B", templates:["a", "c"]}, {id:"c", name:"C"}, {id:"d", name:"D", templates:["c"]}, {id:"e", name:"E"}];
+const rules = [{rule_id:"r1", templates:["a"]}, {rule_id:"r2", templates:["a", "b"]}, {rule_id:"r3"}];
+const m = N.sidebarModel({rules, results:[], templates}, [], 0);
+console.log(m.templates.map(t => t.id + "=" + t.usage).join(","));`)
+	if got := strings.TrimSpace(out); got != "a=2 rules,b=1 rule,c=in 2,d=unused,e=unused" {
+		t.Errorf("usage labels = %s", got)
+	}
+}
+
+// Rule and template names are operator text; ids are anything Zoraxy or a
+// hand-edited file holds. Every one is escaped, and an id reaches its href
+// URI-encoded.
+func TestNavSidebarEscapesNames(t *testing.T) {
+	out := runNavScript(t, `
+const evil = "<img src=x onerror=alert(1)>";
+const model = {
+  rules: [{id:'r"1', name:evil, dot:"green", count:3}],
+  idle: [{id:"i<1>", name:evil + "idle", dot:"pending", count:""}],
+  templates: [{id:"t'1", name:evil + "tpl", usage:"unused"}],
+  lastRun: null, nextIn: null,
+};
+console.log(N.renderRuleItems(model, {kind:"rule", id:'r"1', tab:null}, true));
+console.log("----");
+console.log(N.renderTemplateItems(model, {kind:"template", id:"t'1"}));`)
+	if strings.Contains(out, "<img") {
+		t.Errorf("an unescaped name reached the sidebar:\n%s", out)
+	}
+	for _, want := range []string{
+		"&lt;img src=x onerror=alert(1)&gt;", "&lt;img src=x onerror=alert(1)&gt;idle", "&lt;img src=x onerror=alert(1)&gt;tpl",
+		`href="#rule/r%221"`, `href="#rule/i%3C1%3E"`, `href="#template/t&#39;1"`,
+		`class="item navRule active"`, `class="item navTemplate active"`, `aria-current="page"`,
+		"Rules without sources (1)", `aria-expanded="true"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("sidebar lacks %q:\n%s", want, out)
+		}
+	}
+	// Collapsed by default, unless the page shown is one of them.
+	closed := runNavScript(t, `
+const model = {rules:[{id:"r", name:"R", dot:"green", count:1}], idle:[{id:"i", name:"Idle", dot:"pending", count:""}], templates:[]};
+console.log(N.renderRuleItems(model, {kind:"rule", id:"r", tab:null}, false));
+console.log("----");
+console.log(N.renderRuleItems(model, {kind:"rule", id:"i", tab:null}, false));`)
+	parts := strings.Split(closed, "----")
+	if strings.Contains(parts[0], ">Idle<") || !strings.Contains(parts[0], `aria-expanded="false"`) {
+		t.Errorf("idle rules shown while collapsed:\n%s", parts[0])
+	}
+	if !strings.Contains(parts[1], ">Idle<") {
+		t.Errorf("the idle rule being shown is hidden in the collapsed group:\n%s", parts[1])
+	}
+}
+
+// The left column is navigation now: a Semantic secondary vertical menu,
+// which Zoraxy styles in both themes, with every item a link to a route.
+// The settings it used to hold moved, unchanged, to the #settings page, and
+// must stay reachable from the sidebar on every commit.
+func TestSidebarIsAMenuAndSettingsStayReachable(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatalf("reading embedded index.html: %v", err)
+	}
+	page := string(b)
+	for _, want := range []string{
+		`<div class="ui vertical secondary fluid menu" id="navRules"></div>`,
+		`<div class="ui vertical secondary fluid menu" id="navTemplates"></div>`,
+		`href="#settings"`,
+		`id="refreshBtn" aria-label="Refresh now"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	if strings.Contains(page, `id="ruleSelector"`) || strings.Contains(page, "five wide column") {
+		t.Error("the rule dropdown or the five-wide settings column is still there")
+	}
+	start := strings.Index(page, `id="pageSettings"`)
+	if start < 0 {
+		t.Fatal(`index.html has no id="pageSettings"`)
+	}
+	for _, id := range []string{
+		"intervalInput", "dnsServersInput", "graceInput", "unroutableInput", "restoreUnroutableBtn",
+		"providerIntervalInput", "saveSettingsBtn", "discardSettingsBtn", "prepareRollbackBtn",
+	} {
+		at := strings.Index(page, `id="`+id+`"`)
+		if at < 0 {
+			t.Errorf("index.html lost id=%q", id)
+		} else if at < start {
+			t.Errorf("id=%q is not on the settings page", id)
+		}
+	}
+}
+
+// --- one dialog, always in view (www/dialog.js) -----------------
+
+func runDialogScript(t *testing.T, body string) string {
+	t.Helper()
+	return runNodeScript(t, `const D = require("./www/dialog.js");
+`+body)
+}
+
+// The frame is floored to the panel's height, so it is often far taller than
+// the parent's window and the parent scrolls. A dialog centred in the frame
+// lands where nobody is looking: it is centred in the band of the frame that
+// is inside the parent's viewport, measured through frameElement, and kept
+// inside the document so it never makes the frame scroll on its own.
+func TestDialogPlacedInVisibleBand(t *testing.T) {
+	out := runDialogScript(t, `
+const doc = 3000, m = D.DIALOG_MARGIN;
+// The frame starts 120px down the parent's window, which is 920px tall.
+const geo = frameTop => ({ fromParent: true, frameTop: frameTop, parentHeight: 920, viewHeight: doc, scrollY: 0 });
+const atTop = D.visibleBand(geo(120));     // parent not scrolled: 0..800 of the frame
+const middle = D.visibleBand(geo(-1100));  // scrolled 1220px: 1100..2020
+const bottom = D.visibleBand(geo(-2200));  // scrolled to the end: 2200..3000
+console.log(JSON.stringify({
+  atTop, middle, bottom, m,
+  topCentred: D.dialogTop(atTop, 300, doc),
+  midCentred: D.dialogTop(middle, 300, doc),
+  bottomCentred: D.dialogTop(bottom, 300, doc),
+  tallMiddle: D.dialogTop(middle, 1500, doc),
+  tallBottom: D.dialogTop(bottom, 1200, doc),
+}));`)
+	var got struct {
+		AtTop, Middle, Bottom                 struct{ Top, Bottom, Height float64 }
+		M                                     float64
+		TopCentred, MidCentred, BottomCentred float64
+		TallMiddle, TallBottom                float64
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("decoding %q: %v", out, err)
+	}
+	band := func(name string, b struct{ Top, Bottom, Height float64 }, top, bottom float64) {
+		if b.Top != top || b.Bottom != bottom || b.Height != bottom-top {
+			t.Errorf("%s band = %+v, want %v..%v", name, b, top, bottom)
+		}
+	}
+	band("top", got.AtTop, 0, 800)
+	band("middle", got.Middle, 1100, 2020)
+	band("bottom", got.Bottom, 2200, 3000)
+	for _, c := range []struct {
+		name      string
+		got, want float64
+	}{
+		{"centred in the band at the top", got.TopCentred, 250},
+		{"centred in the band in the middle", got.MidCentred, 1410},
+		{"centred in the band at the bottom", got.BottomCentred, 2450},
+		// Taller than the band: its top where the band starts, so the title and
+		// the start of the preview are what the operator sees.
+		{"taller than the band", got.TallMiddle, 1100 + got.M},
+		// ...but never past the document's end: it would grow the frame's own
+		// scroll area, which the floor does not follow.
+		{"taller than the band, at the bottom", got.TallBottom, 3000 - 1200 - got.M},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s: top = %v, want %v", c.name, c.got, c.want)
+		}
+	}
+}
+
+// Embedded in a stricter sandbox, or opened on its own, the parent cannot be
+// measured: the dialog is centred in the frame's own viewport instead.
+func TestDialogFallsBackWithoutParent(t *testing.T) {
+	out := runDialogScript(t, `
+const throwing = { innerHeight: 700, scrollY: 50, get frameElement() { throw new Error("cross-origin"); } };
+const topLevel = { innerHeight: 700, scrollY: 50, frameElement: null };
+const embedded = { innerHeight: 3000, scrollY: 0, parent: { innerHeight: 920 },
+  frameElement: { getBoundingClientRect: () => ({ top: -1100 }) } };
+const res = {};
+for (const [k, w] of Object.entries({ throwing, topLevel, embedded })) {
+  const g = D.frameGeometry(w);
+  const b = D.visibleBand(g);
+  res[k] = { from: g.fromParent, top: b.top, bottom: b.bottom, dialog: D.dialogTop(b, 300, 3000) };
+}
+console.log(JSON.stringify(res));`)
+	for _, want := range []string{
+		`"throwing":{"from":false,"top":50,"bottom":750,"dialog":250}`,
+		`"topLevel":{"from":false,"top":50,"bottom":750,"dialog":250}`,
+		`"embedded":{"from":true,"top":1100,"bottom":2020,"dialog":1410}`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("geometry lacks %s:\n%s", want, out)
+		}
+	}
+}
+
+// Wiring check only: every confirmation goes through the one dialog, the
+// in-page panel it replaces is gone, and the DOM handlers hand their events to
+// the controller. What the controller decides is tested behaviourally in
+// TestDialogControllerDismissAndFocus; these greps only prove it is wired in.
+func TestDialogReplacesTheInPagePanel(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatalf("reading embedded index.html: %v", err)
+	}
+	page := string(b)
+	if strings.Contains(page, `id="dialogPanel"`) {
+		t.Error(`index.html still has the in-page #dialogPanel`)
+	}
+	for _, id := range []string{"dialogOverlay", "dialogBox", "dialogTitle", "dialogBody", "dialogConfirmBtn", "dialogCancelBtn"} {
+		if !strings.Contains(page, `id="`+id+`"`) {
+			t.Errorf("index.html lacks id=%q", id)
+		}
+	}
+	// Outside the container the frame floor measures: an open dialog must not
+	// grow the frame.
+	if box, end := strings.Index(page, `id="dialogBox"`), strings.Index(page, "</div><!-- /standardContainer -->"); box < 0 || end < 0 || box < end {
+		t.Error("the dialog must sit after the closing of .standardContainer, which the frame floor measures")
+	}
+	src := appJS(t)
+	if !strings.Contains(funcBody(t, src, "openDialog"), "showDialog(") || !strings.Contains(funcBody(t, src, "closeDialog"), "hideDialog(") {
+		t.Error("openDialog/closeDialog do not go through dialog.js")
+	}
+	d, err := content.ReadFile("www/dialog.js")
+	if err != nil {
+		t.Fatalf("reading embedded dialog.js: %v", err)
+	}
+	for _, want := range []string{
+		`dialogState.dismisses({ type: "keydown", key: ev.key })`,
+		`dialogState.dismisses({ type: "click", onOverlay: ev.target === ev.currentTarget })`,
+		"dialogState.show(", "dialogState.hide(", "contentHeight(", "dialogMaxHeight(",
+	} {
+		if !strings.Contains(string(d), want) {
+			t.Errorf("wiring: dialog.js no longer calls %s", want)
+		}
+	}
+	if regexp.MustCompile(`(?m)^[^/]*\.scrollHeight`).MatchString(string(d)) {
+		t.Error("dialog.js measures scrollHeight again, which counts the dialog itself")
+	}
+}
+
+// The document the dialog is clamped to is the one the frame floor sizes:
+// .standardContainer and the frame's own viewport. Measuring the whole
+// document would count the absolutely positioned dialog itself, and a long
+// preview on a short page would then overhang the real end and give the
+// frame a scroll area of its own.
+func TestDialogClampsToTheContentNotToItself(t *testing.T) {
+	out := runDialogScript(t, `
+const m = D.DIALOG_MARGIN;
+// A short page: 600px of content in a frame whose viewport is 700px.
+const doc = D.contentHeight(600, 700);
+const band = D.visibleBand({ fromParent: true, frameTop: 120, parentHeight: 920, viewHeight: 700, scrollY: 0 });
+console.log(JSON.stringify({
+  doc,
+  tall: D.contentHeight(2400, 900),
+  maxH: D.dialogMaxHeight(doc),
+  top: D.dialogTop(band, D.dialogMaxHeight(doc), doc),
+  m,
+}));`)
+	var got struct{ Doc, Tall, MaxH, Top, M float64 }
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("decoding %q: %v", out, err)
+	}
+	if got.Doc != 700 || got.Tall != 2400 {
+		t.Errorf("content height = %v / %v, want the larger of container and viewport (700 / 2400)", got.Doc, got.Tall)
+	}
+	if got.MaxH != 700-2*got.M {
+		t.Errorf("max height = %v, want %v", got.MaxH, 700-2*got.M)
+	}
+	// The tallest dialog fits inside the content: from margin to end - margin.
+	if got.Top != got.M || got.Top+got.MaxH > got.Doc-got.M {
+		t.Errorf("tall dialog on a short page: top %v, height %v, document %v", got.Top, got.MaxH, got.Doc)
+	}
+}
+
+// The browser half's decisions, driven through the controller dialog.js
+// wires to the DOM: who gets focus back, and what dismisses the dialog.
+func TestDialogControllerDismissAndFocus(t *testing.T) {
+	out := runDialogScript(t, `
+const body = { name: "body" }, btn = { name: "btn" }, inside = { name: "inside" }, gone = { name: "gone" };
+const ctx = (active, inBox) => ({ active, body, inBox: el => el === inside || !!inBox });
+const inDoc = el => el !== gone;
+const r = {};
+let c = D.dialogController();
+r.closedEscape = c.dismisses({ type: "keydown", key: "Escape" });
+c.show(ctx(btn));
+r.open = c.isOpen();
+r.escape = c.dismisses({ type: "keydown", key: "Escape" });
+r.enter = c.dismisses({ type: "keydown", key: "Enter" });
+r.overlay = c.dismisses({ type: "click", onOverlay: true });
+r.insideBox = c.dismisses({ type: "click", onOverlay: false });
+// Opened over itself (preview -> job): focus is inside the box now, and the
+// opener stays the button first pressed.
+c.show(ctx(inside));
+r.nestedReturn = (c.hide(inDoc) || {}).name || null;
+r.closedAfterHide = !c.isOpen();
+r.hideTwice = c.hide(inDoc);
+// An opener a repaint removed gets nothing back.
+c.show(ctx(gone));
+r.goneReturn = c.hide(inDoc);
+// Opened from nowhere (body focused): nothing to return to.
+c.show(ctx(body));
+r.bodyReturn = c.hide(inDoc);
+console.log(JSON.stringify(r));`)
+	want := `{"closedEscape":false,"open":true,"escape":true,"enter":false,"overlay":true,"insideBox":false,` +
+		`"nestedReturn":"btn","closedAfterHide":true,"hideTwice":null,"goneReturn":null,"bodyReturn":null}`
+	if strings.TrimSpace(out) != want {
+		t.Errorf("controller:\n got %s\nwant %s", strings.TrimSpace(out), want)
+	}
+}
+
+// --- the rule page (www/rulepage.js) ----------------------------
+
+func runRulePageScript(t *testing.T, body string) string {
+	t.Helper()
+	return runNodeScript(t, `const R = require("./www/rulepage.js");
+`+body)
+}
+
+// One add field for FQDNs and static addresses: a dotted quad, with or
+// without a prefix length, or anything with a colon (IPv6) is a static
+// address; everything else is an FQDN. Garbage is not caught here: it goes to
+// the route it looks like, and the server refuses it with its own message.
+func TestRulePageClassifiesSourceInput(t *testing.T) {
+	out := runRulePageScript(t, `
+const cases = ["1.2.3.4", "10.0.0.0/8", "2001:db8::1", "1password.com", "host-10.example.net",
+  " 10.0.0.1 ", "::ffff:1.2.3.4", "exa mple", "1.2.3", "10.0.0.0/", ""];
+cases.forEach(c => console.log(JSON.stringify(c) + " => " + R.classifySource(c)));`)
+	for _, want := range []string{
+		`"1.2.3.4" => static`, `"10.0.0.0/8" => static`, `"2001:db8::1" => static`,
+		`"1password.com" => fqdn`, `"host-10.example.net" => fqdn`,
+		`" 10.0.0.1 " => static`, `"::ffff:1.2.3.4" => static`, `"exa mple" => fqdn`,
+		`"1.2.3" => fqdn`, `"10.0.0.0/" => fqdn`, `"" => fqdn`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("classification lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The header's summary line: sources (own, providers and attached templates),
+// addresses authorised (the size of Desired), then one item per non-ok state,
+// worst first by nav.js's order, and the entries to review once known.
+func TestRulePageHeaderSummary(t *testing.T) {
+	out := runRulePageScript(t, `
+const cfg = {rule_id:"r", fqdns:["ok.example", "off.example", "grace.example", "gone.example"],
+  providers:["p_stale", "p_failed", "p_blocked"], static:[{cidr:"10.0.0.0/24"}, {cidr:"192.0.2.0/24"}], templates:["t1"]};
+const res = {RuleID:"r",
+  Resolved:{"ok.example":["1.2.3.4"], "grace.example":["5.6.7.8"]},
+  Grace:{"grace.example":"4m left"}, Offline:{"off.example":["192.0.2.1"]},
+  Providers:[{id:"p_stale", error:"timeout", prefixes:["8.8.8.0/24"]}, {id:"p_failed", error:"404"},
+             {id:"p_blocked", blocked:true, error:"overlaps"}],
+  Statics:[{cidr:"10.0.0.0/24"}, {cidr:"192.0.2.0/24", blocked:true}],
+  Desired:{"1.2.3.4/32":"ok.example", "5.6.7.8/32":"grace.example", "8.8.8.0/24":"p_stale", "10.0.0.0/24":"static"},
+  IncompleteReason:"unparseable_static"};
+const show = (label, s) => console.log(label + " " + JSON.stringify(s));
+show("full", R.ruleHeaderSummary(cfg, res, null));
+show("review", R.ruleHeaderSummary(cfg, res, 2).toReview);
+show("one", R.ruleHeaderSummary({rule_id:"r", fqdns:["ok.example"]}, {Resolved:{"ok.example":["1.2.3.4"]}, Desired:{"1.2.3.4/32":"ok.example"}}, 1));
+show("pending", R.ruleHeaderSummary({rule_id:"r", fqdns:["a.example"]}, null, undefined));
+show("listfailed", R.ruleHeaderSummary({rule_id:"r", fqdns:["a.example"]}, {ListFailed:true, Errors:["list r: 502"]}, null));
+show("empty", R.ruleHeaderSummary(null, null, null));
+console.log("html " + R.renderRuleHeading("Office", "r/1", R.ruleHeaderSummary(cfg, res, 2)));
+console.log("html-noreview " + R.renderRuleHeading("Office", "r", R.ruleHeaderSummary(cfg, res, 0)));`)
+	for _, want := range []string{
+		// own 4 FQDNs + 3 providers + 2 statics; t1 is not among the templates
+		// given, so it reaches nothing; 4 addresses.
+		// failed: one provider and one FQDN that resolved to nothing.
+		`full {"sources":9,"addresses":4,"items":[` +
+			`{"state":"failed","text":"2 failed"},{"state":"grace","text":"1 grace"},{"state":"stale","text":"1 stale"},` +
+			`{"state":"blocked","text":"2 blocked"},{"state":"suspended","text":"removals suspended"},` +
+			`{"state":"offline","text":"1 offline"}],"toReview":null}`,
+		`review 2`,
+		`one {"sources":1,"addresses":1,"items":[],"toReview":1}`,
+		`pending {"sources":1,"addresses":null,"items":[],"toReview":null}`,
+		`listfailed {"sources":1,"addresses":null,"items":[{"state":"error","text":"whitelist unreadable"}],"toReview":null}`,
+		`empty {"sources":0,"addresses":null,"items":[],"toReview":null}`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("summary lacks %q:\n%s", want, out)
+		}
+	}
+	var heading, noReview string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "html ") {
+			heading = line
+		}
+		if strings.HasPrefix(line, "html-noreview ") {
+			noReview = line
+		}
+	}
+	for _, want := range []string{
+		">Access rule<", ">Office<", "9 sources", "4 addresses authorised", "1 offline", "removals suspended",
+		`href="#rule/r%2F1/whitelist"`, "2 entries to review",
+	} {
+		if !strings.Contains(heading, want) {
+			t.Errorf("heading lacks %q:\n%s", want, heading)
+		}
+	}
+	// Worst first on screen too: failed before offline.
+	if strings.Index(heading, "2 failed") > strings.Index(heading, "1 offline") {
+		t.Errorf("heading does not put the worst state first:\n%s", heading)
+	}
+	if strings.Contains(noReview, "to review") {
+		t.Errorf("nothing to review, still announced:\n%s", noReview)
+	}
+}
+
+// The rule name is Zoraxy's, the id anything: escaped, and URI-encoded in hrefs.
+func TestRulePageHeaderEscapesRuleName(t *testing.T) {
+	out := runRulePageScript(t, `
+const evil = "<img src=x onerror=alert(1)>";
+console.log(R.renderRuleHeading(evil, 'r"<1>', R.ruleHeaderSummary({rule_id:"r", fqdns:["a"]}, {Resolved:{a:["1.1.1.1"]}, Desired:{x:"a"}}, 3)));
+console.log(R.renderRuleTabs('r"<1>', "whitelist", 1, 3));
+console.log(R.renderPageHeading("Template", evil, ""));`)
+	if strings.Contains(out, "<img") {
+		t.Errorf("an unescaped name reached the header:\n%s", out)
+	}
+	for _, want := range []string{"&lt;img src=x onerror=alert(1)&gt;", `href="#rule/r%22%3C1%3E/whitelist"`, `href="#rule/r%22%3C1%3E"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("header lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// Two tabs, Sources and Effective whitelist, as a Semantic secondary pointing
+// menu; the tab is part of the route, and the whitelist's count is the number
+// of entries to review, shown once the entries view has said.
+func TestRulePageTabsFollowTheRoute(t *testing.T) {
+	out := runRulePageScript(t, `
+console.log("src " + R.renderRuleTabs("r", null, 5, null));
+console.log("wl " + R.renderRuleTabs("r", "whitelist", 5, 2));`)
+	lines := strings.Split(out, "\n")
+	src, wl := lines[0], lines[1]
+	for _, want := range []string{
+		`class="ui secondary pointing menu ruleTabs"`, `role="tablist"`,
+		`class="item active" role="tab" aria-selected="true" href="#rule/r" data-focus="tab:sources">Sources`,
+		`class="item" role="tab" aria-selected="false" href="#rule/r/whitelist" data-focus="tab:whitelist">Effective whitelist`,
+		`>5<`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("sources tab lacks %q:\n%s", want, src)
+		}
+	}
+	if strings.Count(src, "ui mini label") != 1 {
+		t.Errorf("the whitelist tab shows a count before it is known:\n%s", src)
+	}
+	for _, want := range []string{
+		`class="item" role="tab" aria-selected="false" href="#rule/r" data-focus="tab:sources">Sources`,
+		`class="item active" role="tab" aria-selected="true" href="#rule/r/whitelist" data-focus="tab:whitelist">Effective whitelist`,
+		`>2<`,
+	} {
+		if !strings.Contains(wl, want) {
+			t.Errorf("whitelist tab lacks %q:\n%s", want, wl)
+		}
+	}
+}
+
+// What Add sends, decided by a pure function: a static address on a rule goes
+// to api/static/add with its note, an FQDN on a rule to api/fqdn/add without
+// one (a note typed while the input read as an address is dropped), and on a
+// template either is previewed as a source_add of the right kind.
+func TestRulePageAddRequest(t *testing.T) {
+	out := runRulePageScript(t, `
+const show = (label, r) => console.log(label + " " + JSON.stringify(r));
+show("static-rule", R.addRequest(" 10.0.0.0/8 ", " office ", {rule_id:"r1"}));
+show("fqdn-rule", R.addRequest("host.example.net", "", {rule_id:"r1"}));
+show("fqdn-stale-note", R.addRequest("host.example.net", "typed for an address", {rule_id:"r1"}));
+show("v6-rule", R.addRequest("2001:db8::1", "", {rule_id:"r1"}));
+show("static-tpl", R.addRequest("10.1.1.1", "x", {template_id:"t1"}));
+show("fqdn-tpl", R.addRequest("a.example", "x", {template_id:"t1"}));
+show("empty", R.addRequest("  ", "x", {rule_id:"r1"}));
+show("no-target", R.addRequest("a.example", "", {}));
+console.log("note " + ["10.0.0.1", "10.0.0.0/24", "::1", "a.example", "", "  "].map(v => R.noteEnabled(v)).join(","));`)
+	for _, want := range []string{
+		`static-rule {"preview":false,"endpoint":"./api/static/add","params":{"rule_id":"r1","cidr":"10.0.0.0/8","note":"office"}}`,
+		`fqdn-rule {"preview":false,"endpoint":"./api/fqdn/add","params":{"rule_id":"r1","fqdn":"host.example.net"}}`,
+		`fqdn-stale-note {"preview":false,"endpoint":"./api/fqdn/add","params":{"rule_id":"r1","fqdn":"host.example.net"}}`,
+		`v6-rule {"preview":false,"endpoint":"./api/static/add","params":{"rule_id":"r1","cidr":"2001:db8::1","note":""}}`,
+		`static-tpl {"preview":true,"op":"source_add","endpoint":"./api/source/add","params":{"template_id":"t1","kind":"static","value":"10.1.1.1","note":"x"}}`,
+		`fqdn-tpl {"preview":true,"op":"source_add","endpoint":"./api/source/add","params":{"template_id":"t1","kind":"fqdn","value":"a.example"}}`,
+		`empty null`,
+		`no-target null`,
+		`note true,true,true,false,false,false`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("add request lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// Wiring only: the single add box replaces the FQDN form and the static form
+// (one input, a note, Add, the attach control as a secondary button), and the
+// handlers call the pure decisions TestRulePageAddRequest covers.
+func TestRulePageHasOneAddField(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatalf("reading embedded index.html: %v", err)
+	}
+	page := string(b)
+	for _, gone := range []string{`id="fqdnInput"`, `id="addFqdnBtn"`, `id="staticCidrInput"`, `id="addStaticBtn"`, `id="attachBtn"`} {
+		if strings.Contains(page, gone) {
+			t.Errorf("index.html still has %s", gone)
+		}
+	}
+	for _, want := range []string{
+		`id="sourceInput"`, `id="sourceNoteInput"`, `class="ui green button" id="addSourceBtn"`,
+		`class="ui basic floating dropdown button" id="attachSelect"`, "Attach template or provider",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	h := funcBodyOfHandler(t, appJS(t), `"#addSourceBtn"`)
+	if !strings.Contains(h, "addRequest(") {
+		t.Errorf("wiring: the Add handler does not ask addRequest:\n%s", h)
+	}
+	if !strings.Contains(funcBodyOfHandler(t, appJS(t), `"#sourceInput"`), "noteEnabled(") {
+		t.Error("wiring: the note is not enabled through noteEnabled")
+	}
+}
+
+// --- the sources table ---------------------------------------
+
+func runSourcesScript(t *testing.T, body string) string {
+	t.Helper()
+	return runNodeScript(t, `const S = require("./www/sources.js");
+const T = require("./www/templates.js");
+const N = require("./www/nav.js");
+const R = require("./www/rulepage.js");
+`+body)
+}
+
+// Templates used by the table tests: A nests B, B nests C, and C nests A back
+// (a cycle only a hand-edited file can hold, which must end the walk). a.example
+// is reached twice (A and B), b.example twice (B and C).
+const sourcesFixtureTemplates = `
+const templates = [
+  {id:"A", name:"<i>Alpha</i>", fqdns:["a.example"], templates:["B"]},
+  {id:"B", name:"Beta", fqdns:["b.example", "a.example"], static:[{cidr:"10.0.0.0/24", note:"lan"}], templates:["C"]},
+  {id:"C", name:"Gamma", providers:["cloudflare"], fqdns:["b.example"], templates:["A"]},
+  {id:"E", name:"Empty"},
+];
+`
+
+func TestTemplateRowExpandsReachableSources(t *testing.T) {
+	out := runSourcesScript(t, sourcesFixtureTemplates+`
+console.log("reach " + JSON.stringify(T.reachableSources(["A"], templates)));
+console.log("reachC " + JSON.stringify(T.reachableSources(["C"], templates).map(s => s.kind + ":" + s.value)));
+console.log("none " + JSON.stringify(T.reachableSources(["E", "gone"], templates)));
+const res = {RuleID:"r", Resolved:{"a.example":["1.1.1.1"], "b.example":["2.2.2.2", "1.1.1.1"]},
+  Providers:[{id:"cloudflare", name:"Cloudflare", prefixes:["173.245.48.0/20"]}], Statics:[{cidr:"10.0.0.0/24"}],
+  Desired:{}};
+const m = S.templateRowModel("A", templates, res, [], 0);
+console.log("model " + JSON.stringify({name:m.name, n:m.sources.length, addresses:m.addresses, state:m.state}));
+const model = S.sourcesTableModel({rule_id:"r", templates:["A"], fqdns:["own.example"]}, res, templates, [], 0);
+const closed = S.renderSourcesTable(model, {ruleId:"r"});
+const open = S.renderSourcesTable(model, {ruleId:"r", expandedTemplates:new Set(["A"])});
+console.log("closedChildren " + (closed.match(/srcChild/g) || []).length);
+console.log("openChildren " + (open.match(/class="srcRow srcChild/g) || []).length);
+console.log("open " + open);`)
+	for _, want := range []string{
+		`reach [{"kind":"fqdn","value":"a.example","note":"","via":"A"},{"kind":"fqdn","value":"b.example","note":"","via":"B"},` +
+			`{"kind":"provider","value":"cloudflare","note":"","via":"C"},{"kind":"static","value":"10.0.0.0/24","note":"lan","via":"B"}]`,
+		`reachC ["fqdn:b.example","fqdn:a.example","provider:cloudflare","static:10.0.0.0/24"]`,
+		`none []`,
+		// Four sources; four distinct addresses (1.1.1.1 reached twice counts once).
+		`model {"name":"<i>Alpha</i>","n":4,"addresses":4,"state":"ok"}`,
+		`closedChildren 0`,
+		`openChildren 4`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	var open string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "open ") {
+			open = line
+		}
+	}
+	for _, want := range []string{
+		"&lt;i&gt;Alpha&lt;/i&gt;", `href="#template/A"`, "violet clone outline icon", "Template · 4 sources",
+		`aria-expanded="true"`, "via Beta", "via Gamma", "4 addresses",
+	} {
+		if !strings.Contains(open, want) {
+			t.Errorf("expanded table lacks %q:\n%s", want, open)
+		}
+	}
+	if strings.Contains(open, "<i>Alpha") {
+		t.Errorf("template name not escaped:\n%s", open)
+	}
+	// Templates first, then the rule's own sources.
+	if strings.Index(open, "Alpha") > strings.Index(open, "own.example") {
+		t.Errorf("template row does not come first:\n%s", open)
+	}
+	// A child row is the template's: it carries no menu of its own.
+	if n := strings.Count(open, "rowMenu"); n != 2 {
+		t.Errorf("%d row menus, want 2 (the template and own.example):\n%s", n, open)
+	}
+}
+
+func TestTemplateRowAggregatesStatus(t *testing.T) {
+	out := runSourcesScript(t, `
+const templates = [
+  {id:"ok", name:"Ok", fqdns:["ok.example"]},
+  {id:"grace", name:"Grace", fqdns:["ok.example", "grace.example"]},
+  {id:"off", name:"Off", fqdns:["ok.example", "off.example"]},
+  {id:"red", name:"Red", fqdns:["off.example", "grace.example"], providers:["p_failed"]},
+  {id:"stale", name:"Stale", providers:["p_stale"], fqdns:["off.example"]},
+  {id:"nested", name:"Nested", templates:["red"]},
+  {id:"empty", name:"Empty"},
+];
+const res = {RuleID:"r", Resolved:{"ok.example":["1.1.1.1"], "grace.example":["5.5.5.5"]},
+  Grace:{"grace.example":"4m"}, Offline:{"off.example":["192.0.2.1"]},
+  Providers:[{id:"p_failed", error:"404"}, {id:"p_stale", error:"timeout", prefixes:["8.8.8.0/24"]}], Desired:{}};
+["ok", "grace", "off", "red", "stale", "nested", "empty", "gone"].forEach(id =>
+  console.log(id + "=" + S.templateRowModel(id, templates, res, [], 0).state));
+console.log("pending=" + S.templateRowModel("ok", templates, null, [], 0).state);
+console.log("html " + S.renderSourcesTable(S.sourcesTableModel({rule_id:"r", templates:["gone", "red"]}, res, templates, [], 0), {ruleId:"r"}));`)
+	for _, want := range []string{
+		"ok=ok", "grace=grace", "off=offline", "red=failed", "stale=stale", "nested=failed", "empty=null", "gone=error", "pending=pending",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	for _, want := range []string{"unknown template gone", "status-error", "not found", "Template · 3 sources"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("table lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestIPv6Shortened(t *testing.T) {
+	out := runSourcesScript(t, `
+["2001:db8:8001:41e0:61ad:37c9:96ae:dac3", "2001:db8:8001:41e0:61ad:37c9:96ae:dac3/128", "203.0.113.7", "2001:db8::1", "2001:db8::/32", "2001:db8:aaaa:bbbb::1234:5678:def0", "2001:db8:aaaa:bbbb:cccc:dddd:eeee::"]
+  .forEach(a => console.log(a + " => " + JSON.stringify(S.shortenAddress(a))));
+console.log("html " + S.addressListHTML("k", ["2001:db8:8001:41e0:61ad:37c9:96ae:dac3", "<b>", "203.0.113.7"], "addresses", new Set()));
+console.log("empty " + S.addressListHTML("k", [], "addresses", new Set()));`)
+	for _, want := range []string{
+		`2001:db8:8001:41e0:61ad:37c9:96ae:dac3 => {"text":"2001:db8:8001:41e0:…:dac3","title":"2001:db8:8001:41e0:61ad:37c9:96ae:dac3"}`,
+		`2001:db8:8001:41e0:61ad:37c9:96ae:dac3/128 => {"text":"2001:db8:8001:41e0:…:dac3/128","title":"2001:db8:8001:41e0:61ad:37c9:96ae:dac3/128"}`,
+		`203.0.113.7 => {"text":"203.0.113.7","title":""}`,
+		`2001:db8::1 => {"text":"2001:db8::1","title":""}`,
+		`2001:db8::/32 => {"text":"2001:db8::/32","title":""}`,
+		// A compressed address is never cut: "::" and "…" together, or a
+		// trailing "…:", would each read as a different address.
+		`2001:db8:aaaa:bbbb::1234:5678:def0 => {"text":"2001:db8:aaaa:bbbb::1234:5678:def0","title":""}`,
+		`2001:db8:aaaa:bbbb:cccc:dddd:eeee:: => {"text":"2001:db8:aaaa:bbbb:cccc:dddd:eeee::","title":""}`,
+		`empty <span class="muted">—</span>`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	for _, want := range []string{
+		`title="2001:db8:8001:41e0:61ad:37c9:96ae:dac3">2001:db8:8001:41e0:…:dac3</span>`, "&lt;b&gt;", `class="ipList mono"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("address list lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "<b>") {
+		t.Errorf("an address reached the markup unescaped:\n%s", out)
+	}
+}
+
+func TestRowMenusOfferTheRightActions(t *testing.T) {
+	out := runSourcesScript(t, `
+const acts = (k, missing) => S.rowActions(k, missing).map(a => a.value).join(",");
+["fqdn", "provider", "static", "template"].forEach(k => console.log(k + "=" + acts(k, false)));
+console.log("missing=" + acts("template", true));
+console.log("menu " + S.rowMenuHTML({kind:"static", value:'a"b onmouseover=x', name:'a"b onmouseover=x'}));
+console.log("tmenu " + S.rowMenuHTML({kind:"template", value:"t1", name:"<b>Prova</b>"}));
+console.log("confirm " + S.rowConfirmItemsHTML("remove", "nb.example.net"));
+console.log("dconfirm " + S.rowConfirmItemsHTML("detach", "<b>Prova</b>"));
+const picks = [["remove", null], ["confirm", "remove"], ["cancel", "remove"], ["detach", null], ["confirm", "detach"], ["open", null], ["confirm", null], ["bogus", null]];
+picks.forEach(p => console.log("pick " + p.join("/") + " " + JSON.stringify(S.rowMenuPick(p[0], p[1]))));
+console.log("req " + JSON.stringify([S.rowRemoveRequest("fqdn", "a.example", "r1"), S.rowRemoveRequest("provider", "cloudflare", "r1"),
+  S.rowRemoveRequest("static", "10.0.0.0/24", "r1"), S.rowRemoveRequest("template", "t1", "r1")]));`)
+	for _, want := range []string{
+		"fqdn=remove", "provider=remove", "static=remove", "template=open,detach", "missing=detach",
+		`pick remove/ {"confirm":"remove"}`, `pick confirm/remove {"run":"remove"}`, `pick cancel/remove {"close":true}`,
+		`pick detach/ {"confirm":"detach"}`, `pick confirm/detach {"run":"detach"}`, `pick open/ {"run":"open"}`,
+		`pick confirm/ {"close":true}`, `pick bogus/ {"close":true}`,
+		`req [{"endpoint":"./api/fqdn/remove","params":{"rule_id":"r1","fqdn":"a.example"},"done":"FQDN removed"},` +
+			`{"endpoint":"./api/provider/remove","params":{"rule_id":"r1","provider":"cloudflare"},"done":"Provider removed"},` +
+			`{"endpoint":"./api/static/remove","params":{"rule_id":"r1","cidr":"10.0.0.0/24"},"done":"Static address removed"},null]`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	for _, want := range []string{
+		`data-value="a&quot;b onmouseover=x"`, `aria-label="Actions for a&quot;b onmouseover=x"`, `tabindex="0"`, "ellipsis horizontal icon",
+		`aria-label="Actions for template &lt;b&gt;Prova&lt;/b&gt;"`,
+		`Remove nb.example.net?`, `data-value="confirm"`, `data-value="cancel"`, "Detach &lt;b&gt;Prova&lt;/b&gt;?",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("menus lack %q:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{`a"b`, "<b>Prova"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("menus carry %q unescaped:\n%s", bad, out)
+		}
+	}
+}
+
+func TestOfflineRowWording(t *testing.T) {
+	out := runSourcesScript(t, `
+console.log("note " + S.offlineNote(["192.0.2.1"]));
+console.log("note2 " + S.offlineNote(["192.0.2.1", "192.0.2.2"]));
+const res = {RuleID:"r", Offline:{"phone.example":["192.0.2.1"]}, Desired:{}};
+console.log("row " + S.renderSourcesTable(S.sourcesTableModel({rule_id:"r", fqdns:["phone.example"]}, res, [], [], 0), {ruleId:"r"}));`)
+	for _, want := range []string{
+		"note The DDNS reports the device offline (192.0.2.1). Nothing authorised until it comes back.",
+		"note2 The DDNS reports the device offline (192.0.2.1, 192.0.2.2). Nothing authorised until it comes back.",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	for _, want := range []string{"status-offline", "power off icon", "The DDNS reports the device offline (192.0.2.1)."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("row lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Resolved only into") {
+		t.Errorf("row keeps the old wording:\n%s", out)
+	}
+}
+
+// One fixture, three consumers. The reconciler writes an Errors
+// entry for an FQDN in its grace window, for a stale provider and for a
+// blocked static; each of those has a state of its own (amber), so none of
+// them may turn the sidebar dot red while the header and the rows say amber.
+// A failed FQDN and an error no source accounts for are red in all of them.
+func TestRuleDotHeaderAndRowsAgree(t *testing.T) {
+	out := runSourcesScript(t, `
+const templates = [{id:"t1", name:"Home", fqdns:["phone.example", "grace.example"]}];
+const cfg = {rule_id:"r", fqdns:["ok.example"], providers:["p_stale"], static:[{cidr:"192.0.2.0/24"}], templates:["t1"]};
+const base = {RuleID:"r",
+  Resolved:{"ok.example":["1.1.1.1"], "grace.example":["5.5.5.5"]},
+  Grace:{"grace.example":"4m"}, Offline:{"phone.example":["192.0.2.1"]},
+  Providers:[{id:"p_stale", error:"timeout", prefixes:["8.8.8.0/24"]}],
+  Statics:[{cidr:"192.0.2.0/24", blocked:true, error:"static 192.0.2.0/24 overlaps unroutable_cidrs: not authorised"}],
+  Errors:["resolve grace.example: i/o timeout (keeping last known IPs, 4m of grace left)",
+          "provider p_stale: timeout",
+          "static 192.0.2.0/24 overlaps unroutable_cidrs: not authorised"],
+  Desired:{"1.1.1.1/32":"ok.example", "5.5.5.5/32":"grace.example", "8.8.8.0/24":"p_stale"}};
+const failed = Object.assign({}, base, {Errors: base.Errors.concat(["resolve gone.example: NXDOMAIN"])});
+const failedCfg = Object.assign({}, cfg, {fqdns: ["ok.example", "gone.example"]});
+const stray = Object.assign({}, base, {Errors: base.Errors.concat(["add 9.9.9.9: 502 bad gateway"])});
+const three = (c, res) => {
+  const dot = N.ruleDotFromResult(res, c);
+  const header = N.worstState(R.ruleHeaderSummary(c, res, null, templates).items.map(i => N.stateLevel(i.state))) || "green";
+  const model = S.sourcesTableModel(c, res, templates, [], 0);
+  const rows = N.worstState(model.rows.map(r => r.state).filter(s => s).map(s => N.stateLevel(s))) || "green";
+  return dot + "," + header + "," + rows;
+};
+console.log("amber " + three(cfg, base));
+console.log("red " + three(failedCfg, failed));
+console.log("stray " + three(cfg, stray).split(",").slice(0, 2).join(","));
+console.log("items " + JSON.stringify(R.ruleHeaderSummary(cfg, stray, null, templates).items));`)
+	for _, want := range []string{
+		"amber amber,amber,amber",
+		"red red,red,red",
+		"stray red,red",
+		`items [{"state":"error","text":"1 sync error"},{"state":"grace","text":"1 grace"},{"state":"stale","text":"1 stale"},{"state":"blocked","text":"1 blocked"},{"state":"offline","text":"1 offline"}]`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The header counts the effective sources, those its templates
+// reach included, each once.
+func TestRuleHeaderCountsTemplateReachedSources(t *testing.T) {
+	out := runSourcesScript(t, `
+const templates = [{id:"t1", name:"Home", fqdns:["gone.example", "ok.example"], templates:["t2"]},
+                   {id:"t2", name:"Deep", static:[{cidr:"10.0.0.0/24"}]}];
+const cfg = {rule_id:"r", fqdns:["ok.example"], templates:["t1"]};
+const res = {RuleID:"r", Resolved:{"ok.example":["1.1.1.1"]}, Statics:[{cidr:"10.0.0.0/24"}],
+  Errors:["resolve gone.example: NXDOMAIN"], Desired:{"1.1.1.1/32":"ok.example", "10.0.0.0/24":"static"}};
+console.log("summary " + JSON.stringify(R.ruleHeaderSummary(cfg, res, null, templates)));
+console.log("effective " + JSON.stringify(S.effectiveSources(cfg, templates).map(s => s.kind + ":" + s.value)));`)
+	for _, want := range []string{
+		`summary {"sources":3,"addresses":2,"items":[{"state":"failed","text":"1 failed"}],"toReview":null}`,
+		`effective ["fqdn:ok.example","fqdn:gone.example","static:10.0.0.0/24"]`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// An Errors entry no source owns — Zoraxy refusing an add or a remove, a
+// template cycle, a chain nested too deep — is listed under the header,
+// escaped, so the red dot and "N sync errors" can be explained. The depth
+// note says the rule was applied in full: it is listed but is no fault, so it
+// neither counts as a sync error nor turns the dot red. An unresolved FQDN's
+// row says why, from its own "resolve <fqdn>: …" entry.
+func TestUnownedSyncErrorsAreShown(t *testing.T) {
+	out := runSourcesScript(t, `
+const hostile = "<img src=x onerror=alert(1)>";
+const cfg = {rule_id:"r", fqdns:["ok.example", "gone.example"]};
+const res = {RuleID:"r", Resolved:{"ok.example":["192.0.2.10"]}, Desired:{"192.0.2.10/32":"ok.example"},
+  Errors:["resolve gone.example: lookup gone.example: no such host " + hostile,
+          "add 198.51.100.7/32: 502 bad gateway " + hostile,
+          "templates form a cycle: A → B " + hostile + " → A (each template applied once)"]};
+const okCfg = {rule_id:"r", fqdns:["ok.example"]};
+const deep = {RuleID:"r", Resolved:{"ok.example":["192.0.2.10"]}, Desired:{"192.0.2.10/32":"ok.example"},
+  Errors:["templates nested deeper than 8 (applied in full)"]};
+console.log("msgs " + JSON.stringify(R.ruleSyncMessages(res)));
+console.log("items " + JSON.stringify(R.ruleHeaderSummary(cfg, res, null, []).items));
+console.log("dot " + N.ruleDotFromResult(res, cfg));
+console.log("html " + R.renderRuleHeading("Office", "r", R.ruleHeaderSummary(cfg, res, null, []), R.ruleSyncMessages(res)));
+console.log("deep-dot " + N.ruleDotFromResult(deep, okCfg));
+console.log("deep-items " + JSON.stringify(R.ruleHeaderSummary(okCfg, deep, null, []).items));
+console.log("deep-msgs " + JSON.stringify(R.ruleSyncMessages(deep)));
+console.log("deep-html " + R.renderRuleHeading("Office", "r", R.ruleHeaderSummary(okCfg, deep, null, []), R.ruleSyncMessages(deep)));
+console.log("none " + JSON.stringify(R.ruleSyncMessages(null)));
+console.log("row " + S.renderSourcesTable(S.sourcesTableModel(cfg, res, [], [], 0), {ruleId:"r"}));`)
+	lines := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if i := strings.Index(line, " "); i > 0 {
+			lines[line[:i]] = line[i+1:]
+		}
+	}
+	for key, want := range map[string]string{
+		"msgs": `[{"text":"add 198.51.100.7/32: 502 bad gateway <img src=x onerror=alert(1)>","fault":true},` +
+			`{"text":"templates form a cycle: A → B <img src=x onerror=alert(1)> → A (each template applied once)","fault":true}]`,
+		"items":      `[{"state":"failed","text":"1 failed"},{"state":"error","text":"2 sync errors"}]`,
+		"dot":        "red",
+		"deep-dot":   "green",
+		"deep-items": "[]",
+		"deep-msgs":  `[{"text":"templates nested deeper than 8 (applied in full)","fault":false}]`,
+		"none":       "[]",
+	} {
+		if lines[key] != want {
+			t.Errorf("%s = %s\nwant %s", key, lines[key], want)
+		}
+	}
+	for key, wants := range map[string][]string{
+		"html": {"2 sync errors", "add 198.51.100.7/32: 502 bad gateway &lt;img src=x onerror=alert(1)&gt;",
+			"templates form a cycle: A → B &lt;img src=x onerror=alert(1)&gt; → A (each template applied once)"},
+		"deep-html": {"templates nested deeper than 8 (applied in full)"},
+		"row":       {"status-error", "lookup gone.example: no such host &lt;img src=x onerror=alert(1)&gt;"},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(lines[key], want) {
+				t.Errorf("%s lacks %q:\n%s", key, want, lines[key])
+			}
+		}
+	}
+	for _, key := range []string{"html", "deep-html", "row"} {
+		if strings.Contains(lines[key], "<img") {
+			t.Errorf("%s draws a message unescaped:\n%s", key, lines[key])
+		}
+	}
+	if strings.Contains(lines["deep-html"], "sync error") || strings.Contains(lines["deep-html"], `aria-label="error"`) {
+		t.Errorf("the depth note reads as a fault:\n%s", lines["deep-html"])
+	}
+	// The rule page draws the messages, through the same pure function.
+	if !strings.Contains(funcBody(t, appJS(t), "renderRulePage"), "ruleSyncMessages(") {
+		t.Error("wiring: renderRulePage does not draw the sync messages")
+	}
+}
+
+// The rule's header and tabs are redrawn by the poll whenever their counts
+// change; the focus is put back through data-focus, so every focusable
+// element they draw needs one, and they are drawn through drawKeepingFocus,
+// the one focus-keeping helper the sidebar uses too.
+func TestEveryFocusableInTheRuleHeaderAndTabsHasAFocusKey(t *testing.T) {
+	out := runRulePageScript(t, `
+const sum = R.ruleHeaderSummary({rule_id:"r", fqdns:["a.example"]}, {Resolved:{"a.example":["192.0.2.1"]}, Desired:{"192.0.2.1/32":"a.example"}, Errors:["add 198.51.100.1/32: 502"]}, 3, []);
+console.log(R.renderRuleHeading("Office", "r", sum, [{text:"add 198.51.100.1/32: 502", fault:true}]));
+console.log(R.renderRuleTabs("r", null, 1, 3));
+console.log(R.renderRuleTabs("r", "whitelist", 1, 3));`)
+	tags := regexp.MustCompile(`<(a|button|summary|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`).FindAllString(out, -1)
+	if len(tags) < 5 {
+		t.Fatalf("found only %d focusable elements; the fixture no longer draws what it should:\n%s", len(tags), out)
+	}
+	for _, tag := range tags {
+		if !strings.Contains(tag, "data-focus=") {
+			t.Errorf("focusable element without data-focus: %s", tag)
+		}
+	}
+	app := appJS(t)
+	body := funcBody(t, app, "renderRulePage")
+	for _, want := range []string{`drawKeepingFocus($("#pageHeading")`, `drawKeepingFocus($("#ruleTabs")`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("wiring: renderRulePage lacks %s:\n%s", want, body)
+		}
+	}
+	b, _ := content.ReadFile("www/router.js")
+	router := string(b)
+	if strings.Contains(router, "function drawNavPart") || strings.Contains(router, `getAttribute("data-focus")`) {
+		t.Error("router.js keeps its own copy of the focus-preserving redraw")
+	}
+	if strings.Count(funcBody(t, router, "renderNav"), "drawKeepingFocus(") != 3 {
+		t.Errorf("renderNav does not draw its three parts through drawKeepingFocus:\n%s", funcBody(t, router, "renderNav"))
+	}
+}
+
+// Wiring only: the Applied sets chips are gone, the table is drawn through
+// the pure renderer only when its HTML changes, and the row menus act through
+// rowMenuPick and rowRemoveRequest.
+func TestSourcesTableWiring(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatalf("reading embedded index.html: %v", err)
+	}
+	page := string(b)
+	for _, gone := range []string{`id="appliedSets"`, "Applied sets"} {
+		if strings.Contains(page, gone) {
+			t.Errorf("index.html still has %s", gone)
+		}
+	}
+	app := appJS(t)
+	for _, gone := range []string{"renderAppliedSets", ".detachSet", ".removeBtn", ".removeStaticBtn", ".removeProviderBtn"} {
+		if strings.Contains(app, gone) {
+			t.Errorf("app.js still uses %s", gone)
+		}
+	}
+	body := funcBody(t, app, "renderTable")
+	for _, want := range []string{"sourcesTableModel(", "renderSourcesTable(", "drawKeepingFocus("} {
+		if !strings.Contains(body, want) {
+			t.Errorf("wiring: renderTable lacks %s:\n%s", want, body)
+		}
+	}
+	if !strings.Contains(app, "rowMenuPick(") || !strings.Contains(app, "rowRemoveRequest(") {
+		t.Error("wiring: the row menu does not act through rowMenuPick and rowRemoveRequest")
+	}
+	if !strings.Contains(funcBody(t, app, "renderRulePage"), "stateTemplates()") {
+		t.Error("wiring: the header is not given the templates")
+	}
+}
+
+// The poll redraws the table whenever its HTML changes (a grace countdown, a
+// stale age), and renderTable puts the focus back through data-focus. Every
+// focusable element the table draws must therefore carry one, or a redraw
+// drops the operator's focus to <body>.
+func TestEveryFocusableInTheSourcesTableHasAFocusKey(t *testing.T) {
+	out := runSourcesScript(t, sourcesFixtureTemplates+`
+const res = {RuleID:"r", Resolved:{"a.example":["1.1.1.1"], "many.example":["1.0.0.1","1.0.0.2","1.0.0.3","1.0.0.4","1.0.0.5","1.0.0.6","1.0.0.7","1.0.0.8","1.0.0.9"]},
+  Providers:[{id:"cloudflare", name:"Cloudflare", error:"t", prefixes:["173.245.48.0/20"]}], Statics:[{cidr:"10.0.0.0/24"}], Desired:{}};
+const cfg = {rule_id:"r", templates:["A", "E", "gone"], fqdns:["many.example"], providers:["cloudflare"], static:[{cidr:"10.0.0.0/24"}]};
+console.log(S.renderSourcesTable(S.sourcesTableModel(cfg, res, templates, [], 0),
+  {expandedTemplates:new Set(["A"]), expanded:new Set(["fqdn:many.example"])}));`)
+	tags := regexp.MustCompile(`<(a|button|summary|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`).FindAllString(out, -1)
+	if len(tags) < 8 {
+		t.Fatalf("found only %d focusable elements; the fixture no longer draws what it should:\n%s", len(tags), out)
+	}
+	kinds := map[string]bool{}
+	for _, tag := range tags {
+		kinds[strings.Fields(strings.TrimPrefix(tag, "<"))[0]] = true
+		if !strings.Contains(tag, "data-focus=") {
+			t.Errorf("focusable element without data-focus: %s", tag)
+		}
+	}
+	for _, k := range []string{"a", "button", "summary", "div"} {
+		if !kinds[k] {
+			t.Errorf("the fixture draws no <%s>; this guard no longer covers it", k)
+		}
+	}
+}
+
+// --- the effective whitelist tab ------------------------------
+
+func runEntriesModule(t *testing.T, body string) string {
+	t.Helper()
+	return runNodeScript(t, `const E = require("./www/entries.js");
+const mk = (ip, o) => ({ip:ip, canonical:ip, comment:"", managed:false, owner:"", owner_kind:"", findings:[], via:[], wanted_by:"", ...o});
+const fnd = (...codes) => ({findings: codes.map(c => ({code:c, detail:""}))});
+const fixture = {rule_id:"r", state:"analysed", analysed:true, incomplete:false, countries:[{cc:"it", comment:""}], entries:[
+  mk("198.51.100.1/32", {...fnd("manual_duplicate"), wanted_by:"static", adoptable:true, comment:"LAN"}),
+  mk("198.51.100.2/32", {managed:true, owner:"old.example.com", owner_kind:"fqdn", ...fnd("pending_removal")}),
+  mk("198.51.100.3/32", {managed:true, owner:"a.example.com", owner_kind:"fqdn", ...fnd("restored")}),
+  mk("2001:db8::1", {managed:true, owner:"a.example.com", owner_kind:"fqdn", ...fnd("bare_ipv6")}),
+  mk("203.0.113.0/24", {managed:true, owner:"static", owner_kind:"static", wanted_by:"static", via:["Prova"]}),
+  mk("203.0.113.*", {canonical:"", ...fnd("not_analysed")}),
+  mk("192.0.2.5/32", {comment:"NAS backup"}),
+]};
+`+body)
+}
+
+// To review is exactly an entry carrying one of four findings: a manual
+// duplicate, a pending removal, a bare IPv6 or an entry that cannot be read.
+// Restored and contained are facts, not questions. Before the view has
+// loaded the count is unknown (null), never zero.
+func TestToReviewDefinition(t *testing.T) {
+	out := runEntriesModule(t, `
+const codes = ["manual_duplicate", "pending_removal", "bare_ipv6", "not_analysed", "restored", "contained", "future"];
+console.log(codes.map(c => c + "=" + E.entryToReview(mk("192.0.2.1", fnd(c)))).join(","));
+console.log("none=" + E.entryToReview(mk("192.0.2.1", {})) + ",two=" + E.entryToReview(mk("192.0.2.1", fnd("restored", "pending_removal"))));
+console.log("count=" + E.entriesToReviewCount(fixture) + ",null=" + E.entriesToReviewCount(null) + ",empty=" + E.entriesToReviewCount({entries:[]}));`)
+	for _, want := range []string{
+		"manual_duplicate=true,pending_removal=true,bare_ipv6=true,not_analysed=true,restored=false,contained=false,future=false",
+		"none=false,two=true",
+		"count=4,null=null,empty=0",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("to review lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The filter's counts and membership, client-side over the loaded view; an
+// unknown filter shows everything rather than nothing.
+func TestEntriesFilterCounts(t *testing.T) {
+	out := runEntriesModule(t, `
+console.log(JSON.stringify(E.entriesFilterCounts(fixture)));
+for (const f of ["all", "review", "managed", "manual", "bogus"]) {
+  console.log(f + ":" + E.filterEntries(fixture, f).map(e => e.ip).join(" "));
+}
+console.log("BAR " + E.renderEntries(fixture, {filter:"review"}));`)
+	lines := strings.Split(out, "\n")
+	if lines[0] != `{"all":7,"review":4,"managed":4,"manual":3}` {
+		t.Errorf("counts = %s", lines[0])
+	}
+	for _, want := range []string{
+		"all:198.51.100.1/32 198.51.100.2/32 198.51.100.3/32 2001:db8::1 203.0.113.0/24 203.0.113.* 192.0.2.5/32",
+		"review:198.51.100.1/32 198.51.100.2/32 2001:db8::1 203.0.113.*",
+		"managed:198.51.100.2/32 198.51.100.3/32 2001:db8::1 203.0.113.0/24",
+		"manual:198.51.100.1/32 203.0.113.* 192.0.2.5/32",
+		"bogus:198.51.100.1/32 198.51.100.2/32 198.51.100.3/32 2001:db8::1 203.0.113.0/24 203.0.113.* 192.0.2.5/32",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("filter lacks %q:\n%s", want, out)
+		}
+	}
+	bar := out[strings.Index(out, "BAR "):]
+	for _, want := range []string{
+		`role="group" aria-label="Filter the entries"`,
+		`data-filter="all" data-focus="filter:all" aria-pressed="false">All <span class="filterCount">7</span>`,
+		`class="ui blue button" data-filter="review" data-focus="filter:review" aria-pressed="true">To review <span class="filterCount">4</span>`,
+		`>Managed <span class="filterCount">4</span>`,
+		`>Manual <span class="filterCount">3</span>`,
+		"Countries: IT",
+	} {
+		if !strings.Contains(bar, want) {
+			t.Errorf("filtered view lacks %q:\n%s", want, bar)
+		}
+	}
+	// Only the four rows to review are drawn, each on the amber ground.
+	if n := strings.Count(bar, "<tr class=\"toReview\">"); n != 4 || strings.Contains(bar, "198.51.100.3/32") || strings.Contains(bar, "192.0.2.5/32") {
+		t.Errorf("review filter drew %d rows to review, or a row it should not:\n%s", n, bar)
+	}
+	// A filter that matches nothing says so, instead of an empty table.
+	none := runEntriesModule(t, `console.log(E.renderEntries({...fixture, entries:[fixture.entries[2]]}, {filter:"manual"}));`)
+	if !strings.Contains(none, "No entries match this filter.") || strings.Contains(none, "<table") {
+		t.Errorf("empty filter result:\n%s", none)
+	}
+}
+
+// Columns Entry / Comes from / Notes. A manual entry is tagged manual with its
+// comment; a template path sits beside the source that wants the entry;
+// Adopt and Release stay where entryActions puts them, at the end of the
+// notes cell, on rows to review drawn on the amber ground.
+func TestEntriesKeepAdoptAndRelease(t *testing.T) {
+	out := runEntriesModule(t, `console.log(E.renderEntries(fixture));`)
+	for _, want := range []string{
+		"<th>Entry</th><th>Comes from</th><th>Notes</th>",
+		`<tr class="toReview"><td class="mono">198.51.100.1/32</td><td><span class="ui basic mini label">manual</span> <span class="muted">“LAN”</span></td>`,
+		`<div class="entryActions"><button class="ui basic mini button adoptBtn" data-cidr="198.51.100.1/32" data-focus="adopt:198.51.100.1/32"`,
+		`<tr><td class="mono">203.0.113.0/24</td><td>static address <span class="muted">via Prova</span></td>`,
+		`<div class="entryActions"><button class="ui basic mini button releaseBtn" data-cidr="203.0.113.0/24" data-focus="release:203.0.113.0/24"`,
+		"Not managed by the plugin, left untouched.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("view lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "<th>Owner</th>") || strings.Contains(out, "<th>Comment</th>") {
+		t.Errorf("old columns still drawn:\n%s", out)
+	}
+	// The actions come after the findings, inside the notes cell.
+	row := out[strings.Index(out, "198.51.100.1/32"):]
+	row = row[:strings.Index(row, "</tr>")]
+	finding, adopt := strings.Index(row, "also added by hand"), strings.Index(row, "adoptBtn")
+	if finding < 0 || adopt < 0 || finding > adopt {
+		t.Errorf("Adopt is not at the end of the notes (finding at %d, Adopt at %d):\n%s", finding, adopt, row)
+	}
+}
+
+// The poll redraws the entries when their HTML changes, and the focus is put
+// back through data-focus: every focusable element the view draws needs one.
+func TestEveryFocusableInTheEntriesViewHasAFocusKey(t *testing.T) {
+	out := runEntriesModule(t, `console.log(E.renderEntries(fixture, {filter:"all"}));`)
+	tags := regexp.MustCompile(`<(a|button|summary|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`).FindAllString(out, -1)
+	if len(tags) < 6 {
+		t.Fatalf("found only %d focusable elements; the fixture no longer draws what it should:\n%s", len(tags), out)
+	}
+	for _, tag := range tags {
+		if !strings.Contains(tag, "data-focus=") {
+			t.Errorf("focusable element without data-focus: %s", tag)
+		}
+	}
+}
+
+// The entries are fetched for the rule in the route, and only while a rule
+// page is shown: never on a template or the settings page.
+func TestEntriesFetchedOnlyForTheRuleInTheRoute(t *testing.T) {
+	out := runEntriesModule(t, `
+const routes = [null, {kind:"rule", id:"r1", tab:null}, {kind:"rule", id:"r2", tab:"whitelist"}, {kind:"template", id:"t"}, {kind:"settings"}, {kind:"rule", id:""}];
+console.log(routes.map(r => JSON.stringify(E.entriesRuleFor(r))).join(","));`)
+	if strings.TrimSpace(out) != `null,"r1","r2",null,null,null` {
+		t.Errorf("entries rule per route = %s", strings.TrimSpace(out))
+	}
+}
+
+// The whitelist tab's badge is the number to review, amber, and only when
+// there is something to review.
+func TestRuleTabsBadgeCountsEntriesToReview(t *testing.T) {
+	out := runRulePageScript(t, `
+console.log("two " + R.renderRuleTabs("r", null, 5, 2));
+console.log("zero " + R.renderRuleTabs("r", null, 5, 0));`)
+	lines := strings.Split(out, "\n")
+	if !strings.Contains(lines[0], `Effective whitelist <span class="ui mini orange label">2</span>`) {
+		t.Errorf("badge missing or not amber:\n%s", lines[0])
+	}
+	if strings.Contains(lines[1], "orange") || strings.Count(lines[1], "ui mini label") != 1 {
+		t.Errorf("nothing to review, still a badge:\n%s", lines[1])
+	}
+}
+
+// Wiring only: the entries view is the whitelist tab's content, no longer a
+// <details>; it is fetched for the rule in the route; the poll redraws it only
+// when its HTML changes and puts the focus back; the filter, the count in the
+// header and the tab badge go through the functions tested above.
+func TestEffectiveWhitelistTabWiring(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatalf("reading embedded index.html: %v", err)
+	}
+	page := string(b)
+	for _, gone := range []string{`id="entriesView"`, "details.howto", "All entries on this rule"} {
+		if strings.Contains(page, gone) {
+			t.Errorf("index.html still has %s", gone)
+		}
+	}
+	if !regexp.MustCompile(`<div id="tabWhitelist"[^>]*>\s*<div id="entriesBody"></div>`).MatchString(page) {
+		t.Error("#entriesBody is not the whitelist tab's content")
+	}
+	app := appJS(t)
+	for _, gone := range []string{"#entriesView", "entriesOpenOnRoute", "entriesRouteApplied"} {
+		if strings.Contains(app, gone) {
+			t.Errorf("app.js still uses %s", gone)
+		}
+	}
+	load := funcBody(t, app, "loadEntries")
+	for _, want := range []string{"entriesRuleFor(currentRoute)", "renderEntriesLoading()", "apiGet("} {
+		if !strings.Contains(load, want) {
+			t.Errorf("wiring: loadEntries lacks %s:\n%s", want, load)
+		}
+	}
+	draw := funcBody(t, app, "drawEntries")
+	for _, want := range []string{"renderEntries(", "entriesFilterChoice", "drawKeepingFocus("} {
+		if !strings.Contains(draw, want) {
+			t.Errorf("wiring: drawEntries lacks %s:\n%s", want, draw)
+		}
+	}
+	keep := funcBody(t, app, "drawKeepingFocus")
+	for _, want := range []string{`data("drawn") === html`, "data-focus", "drawIfChanged("} {
+		if !strings.Contains(keep, want) {
+			t.Errorf("wiring: drawKeepingFocus lacks %s:\n%s", want, keep)
+		}
+	}
+	page2 := funcBody(t, app, "renderRulePage")
+	if !strings.Contains(page2, "entriesToReviewCount(") || strings.Contains(page2, "stateTemplates()), null") {
+		t.Errorf("wiring: renderRulePage does not give the header and tabs the count to review:\n%s", page2)
+	}
+	if !regexp.MustCompile(`\$\("#entriesBody"\)\.on\("click", "\[data-filter\]", function \(\) \{\s*entriesFilterChoice = \$\(this\)\.attr\("data-filter"\);\s*drawEntries\(\);`).MatchString(app) {
+		t.Error("wiring: no handler sets the filter from the buttons and redraws")
+	}
+}
+
+// --- the template page -----------------------------------------
+
+func runTemplatePageScript(t *testing.T, body string) string {
+	t.Helper()
+	return runNodeScript(t, `const P = require("./www/templatepage.js");
+const T = require("./www/templates.js");
+const S = require("./www/sources.js");
+const N = require("./www/nav.js");
+`+body)
+}
+
+// L (Lavoro) nests LA and LT; P (Partner) nests L; X nests P. C1 and C2 nest
+// each other, as do C3 and C4, and C3 also nests L: cycles only a hand-edited
+// file can hold, which must end the walk. ufficio.example.net is reached twice.
+const templatePageFixture = `
+const templates = [
+  {id:"L", name:"Lavoro", fqdns:["ufficio.example.net"], providers:["cloudflare"], static:[{cidr:"192.0.2.7/32", note:"linea backup"}], templates:["LA", "LT", "gone"]},
+  {id:"LA", name:"Lavoro Amm", fqdns:["amm.example.net"]},
+  {id:"LT", name:"Lavoro Tec", fqdns:["ufficio.example.net"]},
+  {id:"P", name:"Partner", templates:["L"]},
+  {id:"X", name:"Extra", templates:["P"]},
+  {id:"C1", name:"Cyc1", templates:["C2"]},
+  {id:"C2", name:"Cyc2", templates:["C1"]},
+  {id:"C3", name:"Cyc3", templates:["C4", "L"]},
+  {id:"C4", name:"Cyc4", templates:["C3"]},
+  {id:"Z", name:"Alone", fqdns:["z.example.net"]},
+];
+const cfgRules = [
+  {rule_id:"r1", templates:["L"]},
+  {rule_id:"r2", templates:["P"]},
+  {rule_id:"r3", templates:["X"]},
+  {rule_id:"r4", fqdns:["amm.example.net"]},
+  {rule_id:"r5", templates:["C1"]},
+  {rule_id:"r6", templates:["P", "L"]},
+  {rule_id:"r7", templates:["C4"]},
+];
+const available = [{id:"cloudflare", name:"Cloudflare"}];
+const results = [
+  {RuleID:"r1", Resolved:{"ufficio.example.net":["198.51.100.7"], "amm.example.net":["198.51.100.8"]},
+   Providers:[{id:"cloudflare", name:"Cloudflare", prefixes:["203.0.113.0/24"]}], Statics:[{cidr:"192.0.2.7/32"}], Desired:{}},
+  {RuleID:"r2", Resolved:{"ufficio.example.net":["198.51.100.7", "198.51.100.9"]}, Errors:["zoraxy refused an add"], Desired:{}},
+  {RuleID:"r3", ListFailed:true, Resolved:{"ufficio.example.net":["198.51.100.66"]}},
+  {RuleID:"r4", Resolved:{"amm.example.net":["198.51.100.99"]}, Desired:{}},
+];
+const rules = [{id:"r1", name:"Ufficio"}, {id:"r2", name:"Fornitori"}];
+`
+
+// Every rule that reaches the template, directly or through the template it
+// applies, through any depth of nesting; a direct use wins over a nested one,
+// and a cycle ends the walk.
+func TestReachesIsTransitive(t *testing.T) {
+	out := runTemplatePageScript(t, templatePageFixture+`
+const show = id => console.log(id + " " + T.templateReaches(id, cfgRules, templates).map(r => r.ruleId + (r.via ? "<" + r.via : "")).join(","));
+["L", "P", "LA", "C1", "C2", "Z", "missing"].forEach(show);
+const chips = P.templateReachChips("L", cfgRules, templates, results, rules);
+console.log("chips " + JSON.stringify(chips.map(c => [c.id, c.name, c.viaName, c.dot])));
+console.log("dots " + [N.ruleDotFromResult(results[0], cfgRules[0]), N.ruleDotFromResult(results[1], cfgRules[1])].join(","));`)
+	for _, want := range []string{
+		"L r1,r2<P,r3<X,r6,r7<C4", // direct, via one, via two, direct wins, through a cycle
+		"P r2,r3<X,r6",
+		"LA r1<L,r2<P,r3<X,r6<P,r7<C4",
+		"C1 r5",
+		"C2 r5<C1",
+		"Z ",
+		"missing ",
+		`chips [["r1","Ufficio",null,"green"],["r2","Fornitori","Partner","red"],["r3","r3","Extra","red"],["r6","r6",null,"pending"],["r7","r7","Cyc4","pending"]]`,
+		"dots green,red",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The summary counts what the template reaches: its sources through any depth
+// of nesting, each once; the distinct addresses they hold in the results of
+// the rules that reach it (a rule whose whitelist could not be read, or one
+// that does not reach the template, says nothing); and those rules.
+func TestTemplateSummaryCounts(t *testing.T) {
+	out := runTemplatePageScript(t, templatePageFixture+`
+console.log("L " + JSON.stringify(P.templateSummary("L", templates, cfgRules, results, available)));
+console.log("LA " + JSON.stringify(P.templateSummary("LA", templates, cfgRules, results, available)));
+console.log("Z " + JSON.stringify(P.templateSummary("Z", templates, cfgRules, results, available)));
+console.log("hL " + P.renderTemplateHeading({id:"L", name:"Lavoro"}, P.templateSummary("L", templates, cfgRules, results, available), {}));
+console.log("hZ " + P.renderTemplateHeading({id:"Z", name:"Alone"}, P.templateSummary("Z", templates, cfgRules, results, available), {}));
+console.log("one " + P.renderTemplateHeading({id:"C2", name:"Cyc2"}, P.templateSummary("C2", templates, cfgRules, results, available), {}));`)
+	for _, want := range []string{
+		`L {"sources":4,"addresses":5,"reaches":5}`,
+		`LA {"sources":1,"addresses":1,"reaches":5}`,
+		`Z {"sources":1,"addresses":null,"reaches":0}`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	lines := strings.Split(out, "\n")
+	find := func(prefix string) string {
+		for _, l := range lines {
+			if strings.HasPrefix(l, prefix) {
+				return l
+			}
+		}
+		t.Fatalf("no line %q:\n%s", prefix, out)
+		return ""
+	}
+	hL, hZ, one := find("hL "), find("hZ "), find("one ")
+	for _, want := range []string{">Template<", ">Lavoro<", "4 sources", "5 addresses", "reaches 5 rules"} {
+		if !strings.Contains(hL, want) {
+			t.Errorf("heading lacks %q:\n%s", want, hL)
+		}
+	}
+	if !strings.Contains(hZ, "1 source<") || strings.Contains(hZ, "address") || !strings.Contains(hZ, "reaches no rule") {
+		t.Errorf("an unreached template has no addresses to count:\n%s", hZ)
+	}
+	if !strings.Contains(one, "reaches 1 rule<") {
+		t.Errorf("singular:\n%s", one)
+	}
+}
+
+// The sources table of the template page: nested templates first, linking to
+// their page, then FQDNs, providers and statics; Source / Kind / Addresses /
+// ⋯. A reference to a template that no longer exists can only be detached.
+func TestTemplatePageTable(t *testing.T) {
+	out := runTemplatePageScript(t, templatePageFixture+`
+const tpl = templates[0];
+const model = P.templatePageModel(tpl, templates, available, P.reachedResults("L", cfgRules, templates, results));
+console.log("rows " + JSON.stringify(model.rows.map(r => [r.kind, r.value, r.addrs.length])));
+console.log(P.renderTemplateSourcesTable(model, {}));
+console.log("empty " + P.renderTemplateSourcesTable(P.templatePageModel({id:"E", name:"E"}, templates, available, []), {}));`)
+	for _, want := range []string{
+		`rows [["template","LA",1],["template","LT",2],["template","gone",0],["fqdn","ufficio.example.net",2],["provider","cloudflare",1],["static","192.0.2.7/32",1]]`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	for _, want := range []string{
+		`href="#template/LA"`, "Template · 1 source", "1 address", "unknown template gone",
+		`data-kind="template" data-value="gone" data-name="unknown template gone" data-missing="true"`,
+		">FQDN<", ">Provider<", ">Static<", "Cloudflare", "linea backup", "198.51.100.9", "203.0.113.0/24",
+		"empty <tr><td colspan=\"4\">", "This template is empty",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("table lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// Every value the template page draws is operator text or server text: the
+// heading (both its modes), the Reaches chips, the table and the refusal of a
+// delete all go through esc(); and every focusable element carries a
+// data-focus key, so a redraw by the poll puts the focus back.
+func TestTemplatePageEscapes(t *testing.T) {
+	out := runTemplatePageScript(t, `
+const templates = [
+  {id:"t\"1", name:"<b>Tpl</b>", fqdns:["x<b>.example.net"], providers:["evil"], static:[{cidr:"192.0.2.1/32\" onclick=x", note:"<img src=x>"}], templates:["n<1>"]},
+  {id:"n<1>", name:"<u>Nested</u>", fqdns:["n.example.net"]},
+  {id:"via", name:"<s>Via</s>", templates:["t\"1"]},
+];
+const cfgRules = [{rule_id:"r<1>", templates:["t\"1"]}, {rule_id:"r2", templates:["via"]}];
+const rules = [{id:"r<1>", name:"<i>Rule</i>"}];
+const available = [{id:"evil", name:"<em>Evil</em>"}];
+const results = [{RuleID:"r<1>", Resolved:{"x<b>.example.net":["198.51.100.1"]}, Desired:{}}];
+const tpl = templates[0];
+const summary = P.templateSummary(tpl.id, templates, cfgRules, results, available);
+console.log(P.renderTemplateHeading(tpl, summary, {}));
+console.log(P.renderTemplateHeading(tpl, summary, {renaming: true}));
+console.log(P.renderReaches(P.templateReachChips(tpl.id, cfgRules, templates, results, rules)));
+console.log(P.renderReaches([]));
+console.log(P.renderTemplateSourcesTable(P.templatePageModel(tpl, templates, available, P.reachedResults(tpl.id, cfgRules, templates, results)), {}));
+console.log(P.renderDeleteRefusal('template "<b>Tpl</b>" is still used by rule "r<1>": detach it first <script>', P.templateReferrerItems(tpl.id, cfgRules, templates, rules)));`)
+	for _, bad := range []string{"<b>Tpl", "<u>", "<i>Rule", "<s>", "<em>", "<img", `/32" onclick`, "x<b>.", "<script>", `"t"1"`, "r<1>"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("unescaped %q:\n%s", bad, out)
+		}
+	}
+	for _, want := range []string{
+		"&lt;b&gt;Tpl&lt;/b&gt;", `value="&lt;b&gt;Tpl&lt;/b&gt;"`, "&lt;i&gt;Rule&lt;/i&gt;", "via &lt;s&gt;Via&lt;/s&gt;",
+		`href="#rule/r%3C1%3E"`, `href="#template/n%3C1%3E"`, `href="#template/via"`, "&lt;u&gt;Nested&lt;/u&gt;",
+		"&lt;em&gt;Evil&lt;/em&gt;", "&lt;img src=x&gt;", "&lt;script&gt;", "No rule reaches this template",
+		"Every change here is previewed against these rules before it is saved.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	tags := regexp.MustCompile(`<(a|button|summary|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`).FindAllString(out, -1)
+	kinds := map[string]bool{}
+	for _, tag := range tags {
+		kinds[strings.Fields(strings.TrimPrefix(tag, "<"))[0]] = true
+		if !strings.Contains(tag, "data-focus=") {
+			t.Errorf("focusable element without data-focus: %s", tag)
+		}
+	}
+	for _, k := range []string{"a", "button", "input", "div"} {
+		if !kinds[k] {
+			t.Errorf("the fixture draws no <%s>; this guard no longer covers it", k)
+		}
+	}
+}
+
+// The template's ⋯ holds Rename and Delete; a row's Remove and Detach on the
+// template page go straight to their preview, which is their confirmation, and
+// name what the preview asks the server for.
+func TestTemplatePageMenus(t *testing.T) {
+	out := runTemplatePageScript(t, templatePageFixture+`
+console.log("page=" + S.rowActions("templatePage", false).map(a => a.value).join(","));
+console.log("menu " + S.rowMenuHTML({kind:"templatePage", value:"L", name:"Lavoro"}));
+const picks = [["rename", null, false], ["delete", null, false], ["remove", null, true], ["detach", null, true], ["remove", null, false], ["open", null, true]];
+picks.forEach(p => console.log("pick " + p.join("/") + " " + JSON.stringify(S.rowMenuPick(p[0], p[1], p[2]))));
+const tpl = templates[0];
+console.log("req " + JSON.stringify([P.templateRowRequest("template", "LA", tpl, templates, available),
+  P.templateRowRequest("provider", "cloudflare", tpl, templates, available),
+  P.templateRowRequest("static", "192.0.2.7/32", tpl, templates, available)]));
+console.log("refs " + JSON.stringify(P.templateReferrerItems("L", cfgRules, templates, rules)));`)
+	for _, want := range []string{
+		"page=rename,delete",
+		`pick rename//false {"run":"rename"}`, `pick delete//false {"run":"delete"}`,
+		`pick remove//true {"run":"remove"}`, `pick detach//true {"run":"detach"}`,
+		`pick remove//false {"confirm":"remove"}`, `pick open//true {"run":"open"}`,
+		`req [{"op":"detach","params":{"template_id":"L","id":"LA"},"endpoint":"./api/template/detach","title":"Detach Lavoro Amm from Lavoro"},` +
+			`{"op":"source_remove","params":{"template_id":"L","kind":"provider","value":"cloudflare"},"endpoint":"./api/source/remove","title":"Remove Cloudflare from Lavoro"},` +
+			`{"op":"source_remove","params":{"template_id":"L","kind":"static","value":"192.0.2.7/32"},"endpoint":"./api/source/remove","title":"Remove 192.0.2.7/32 from Lavoro"}]`,
+		`refs [{"kind":"rule","id":"r1","name":"Ufficio"},{"kind":"rule","id":"r6","name":"r6"},{"kind":"template","id":"P","name":"Partner"},{"kind":"template","id":"C3","name":"Cyc3"}]`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(out, `aria-label="Actions for template Lavoro"`) {
+		t.Errorf("the page menu does not name the template:\n%s", out)
+	}
+}
+
+// The add box is shared: its secondary button attaches to a rule and includes
+// into a template.
+func TestAddBoxSecondaryLabel(t *testing.T) {
+	out := runNodeScript(t, `const R = require("./www/rulepage.js");
+console.log(R.attachLabel("rule") + "|" + R.attachLabel("template"));`)
+	if strings.TrimSpace(out) != "Attach template or provider|Include template or provider" {
+		t.Errorf("labels = %s", out)
+	}
+}
+
+// One fetch of the entries per poll cycle: a render fetches only when the
+// page's rule changed since the entries were last drawn, and an answer is
+// drawn only for the rule on screen and only when it is newer than the one
+// already drawn.
+func TestEntriesFetchedOncePerCycle(t *testing.T) {
+	out := runEntriesModule(t, `
+const rule = id => ({kind:"rule", id:id, tab:null});
+console.log("render " + [E.entriesFetchOnRender(rule("a"), null), E.entriesFetchOnRender(rule("a"), "a"),
+  E.entriesFetchOnRender(rule("b"), "a"), E.entriesFetchOnRender({kind:"template", id:"t"}, "a"),
+  E.entriesFetchOnRender({kind:"settings"}, null), E.entriesFetchOnRender(null, null)].join(","));
+console.log("apply " + [E.entriesAnswerApplies("a", 3, "a", 2), E.entriesAnswerApplies("a", 2, "a", 3),
+  E.entriesAnswerApplies("a", 3, "a", 3), E.entriesAnswerApplies("a", 4, "b", 0), E.entriesAnswerApplies("a", 1, "a", 0)].join(","));`)
+	for _, want := range []string{"render true,false,true,false,false,false", "apply true,false,false,false,true"} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	app := appJS(t)
+	if strings.Contains(app, "setInterval(loadEntries") {
+		t.Error("wiring: the entries still have a poll of their own besides the state's")
+	}
+	if n := len(regexp.MustCompile(`setInterval\(`).FindAllString(app, -1)); n != 2 {
+		t.Errorf("wiring: app.js has %d setInterval calls, want 2 (the poll and the frame resync)", n)
+	}
+	if !strings.Contains(funcBody(t, app, "pollTick"), "loadEntries()") || !strings.Contains(app, "setInterval(pollTick, 5000)") {
+		t.Error("wiring: the poll does not fetch the entries")
+	}
+	if !strings.Contains(funcBody(t, app, "renderCurrent"), "entriesFetchOnRender(") {
+		t.Error("wiring: renderCurrent fetches the entries without asking entriesFetchOnRender")
+	}
+	if !strings.Contains(funcBody(t, app, "loadEntries"), "entriesAnswerApplies(") {
+		t.Error("wiring: loadEntries draws an answer without asking entriesAnswerApplies")
+	}
+}
+
+// Wiring only: the template editor's form and its Back to the rule button are
+// gone, the page is drawn by templatepage.js, renderMode is gone (the router
+// chooses the page), and the template list's dead code is removed.
+func TestTemplatePageWiring(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatalf("reading embedded index.html: %v", err)
+	}
+	page := string(b)
+	for _, gone := range []string{`id="templateNameInput"`, `id="renameTemplateBtn"`, `id="deleteTemplateBtn"`, `id="closeTemplateBtn"`, "Back to the rule", "<th>Remove</th>"} {
+		if strings.Contains(page, gone) {
+			t.Errorf("index.html still has %s", gone)
+		}
+	}
+	for _, want := range []string{`id="templateReaches"`, `<th>Source</th><th>Kind</th><th>Addresses</th>`, `src="./templatepage.js"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("index.html lacks %s", want)
+		}
+	}
+	if strings.Index(page, `src="./templatepage.js"`) > strings.Index(page, `src="./app.js"`) {
+		t.Error("./templatepage.js must load before ./app.js")
+	}
+	app := appJS(t)
+	for _, gone := range []string{"renderMode", "renderTemplateEditorRows", "#closeTemplateBtn", "#renameTemplateBtn", "#deleteTemplateBtn", "tplRemoveBtn"} {
+		if strings.Contains(app, gone) {
+			t.Errorf("app.js still uses %s", gone)
+		}
+	}
+	tb, err := content.ReadFile("www/templates.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{"renderTemplateList", "templateUsage", "usageText", "#templateList", "renderTemplateEditorRows"} {
+		if strings.Contains(string(tb), gone) {
+			t.Errorf("templates.js still has %s", gone)
+		}
+	}
+	body := funcBody(t, app, "renderTemplatePage")
+	for _, want := range []string{"renderTemplateHeading(", "templateSummary(", "renderReaches(", "templateReachChips(", "drawKeepingFocus("} {
+		if !strings.Contains(body, want) {
+			t.Errorf("wiring: renderTemplatePage lacks %s:\n%s", want, body)
+		}
+	}
+	if !strings.Contains(funcBody(t, app, "deleteTemplate"), "renderDeleteRefusal(") {
+		t.Error("wiring: a refused delete is not shown in the dialog")
+	}
+	// The dialog gives focus back to the ⋯ that opened it: a menu that opens
+	// on focus reopened then and froze the heading (seen in a browser).
+	menus := funcBody(t, app, "initRowMenus")
+	if !strings.Contains(menus, "showOnFocus: false") || !strings.Contains(menus, "stopImmediatePropagation()") {
+		t.Errorf("wiring: row menus open on focus, or not on Enter/Space:\n%s", menus)
+	}
+	if !strings.Contains(funcBody(t, app, "renderPage"), "attachLabel(") {
+		t.Error("wiring: the add box's secondary button is not labelled per page")
+	}
+}
+
+// --- one settings page with one Save (www/settings.js) ----------
+
+func runSettingsScript(t *testing.T, body string) string {
+	t.Helper()
+	return runNodeScript(t, `const S = require("./www/settings.js");
+`+body)
+}
+
+const settingsFixture = `
+const initial = {interval: "30", dns_servers: "192.0.2.53, 198.51.100.53", grace: "3600",
+  provider_interval: "43200", unroutable: "192.0.2.0/24, 2001:db8::/32"};
+`
+
+// Only what changed is saved: a list typed with other spacing, or a number
+// with a stray blank, is the same value and is not sent again.
+func TestSettingsSavePlanOnlyChangedFields(t *testing.T) {
+	out := runSettingsScript(t, settingsFixture+`
+const edited = Object.assign({}, initial, {
+  dns_servers: "192.0.2.53,198.51.100.53",
+  interval: " 30 ",
+  grace: "600",
+  unroutable: "192.0.2.0/24,\n2001:db8::/32, 203.0.113.0/24",
+});
+console.log(JSON.stringify(S.savePlan(initial, edited)));
+console.log(JSON.stringify(S.dirtyFields(initial, edited)));
+console.log(JSON.stringify(S.savePlan(initial, Object.assign({}, initial))));`)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	want := `[{"field":"grace","endpoint":"./api/grace","payload":{"seconds":"600"}},` +
+		`{"field":"unroutable","endpoint":"./api/unroutable","payload":{"cidrs":"192.0.2.0/24,,2001:db8::/32, 203.0.113.0/24"}}]`
+	if lines[0] != want {
+		t.Errorf("save plan:\n got %s\nwant %s", lines[0], want)
+	}
+	if lines[1] != `["grace","unroutable"]` {
+		t.Errorf("dirty fields: %s", lines[1])
+	}
+	if lines[2] != `[]` {
+		t.Errorf("an untouched form plans a save: %s", lines[2])
+	}
+}
+
+// The order is fixed, the page's: whatever order the operator edited in,
+// a failure always leaves the same fields saved.
+func TestSettingsSavePlanOrder(t *testing.T) {
+	out := runSettingsScript(t, settingsFixture+`
+const edited = {unroutable: "192.0.2.0/24", provider_interval: "7200", grace: "0", dns_servers: "", interval: "60"};
+console.log(JSON.stringify(S.savePlan(initial, edited).map(s => s.field + " " + s.endpoint + " " + JSON.stringify(s.payload))));`)
+	want := `["interval ./api/interval {\"seconds\":\"60\"}",` +
+		`"dns_servers ./api/dns-servers {\"servers\":\"\"}",` +
+		`"grace ./api/grace {\"seconds\":\"0\"}",` +
+		`"provider_interval ./api/provider-interval {\"seconds\":\"7200\"}",` +
+		`"unroutable ./api/unroutable {\"cidrs\":\"192.0.2.0/24\"}"]`
+	if strings.TrimSpace(out) != want {
+		t.Errorf("save order:\n got %s\nwant %s", strings.TrimSpace(out), want)
+	}
+}
+
+// Save runs the existing routes one after the other. The first refusal
+// stops the run: what came before is saved and says so, the refused field
+// carries the server's error, and what follows was never sent.
+func TestSettingsSaveStopsAtFirstFailure(t *testing.T) {
+	out := runSettingsScript(t, `
+const plan = ["interval", "dns_servers", "grace", "provider_interval", "unroutable"]
+  .map(f => ({field: f, endpoint: "./api/" + f, payload: {}}));
+const sent = [];
+let inFlight = 0, overlapped = false;
+const run = (step, cb) => {
+  sent.push(step.field);
+  if (++inFlight > 1) overlapped = true;
+  setTimeout(() => { inFlight--; cb(step.field === "grace" ? "grace must be >= 0" : null); }, 5);
+};
+S.runSavePlan(plan, run, results => {
+  console.log(JSON.stringify(sent));
+  console.log(JSON.stringify(results));
+  console.log(overlapped);
+});`)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+	if lines[0] != `["interval","dns_servers","grace"]` {
+		t.Errorf("sent after a failure, or not in order: %s", lines[0])
+	}
+	want := `[{"field":"interval","status":"saved"},{"field":"dns_servers","status":"saved"},` +
+		`{"field":"grace","status":"failed","error":"grace must be >= 0"},` +
+		`{"field":"provider_interval","status":"unsaved"},{"field":"unroutable","status":"unsaved"}]`
+	if lines[1] != want {
+		t.Errorf("results:\n got %s\nwant %s", lines[1], want)
+	}
+	if lines[2] != "false" {
+		t.Error("two saves were in flight at once")
+	}
+	empty := runSettingsScript(t, `S.runSavePlan([], () => { throw new Error("ran"); }, r => console.log(JSON.stringify(r)));`)
+	if strings.TrimSpace(empty) != "[]" {
+		t.Errorf("an empty plan: %s", empty)
+	}
+}
+
+// Clearing a non-empty never-authorise list turns an access-control
+// protection off: it is confirmed. Separator-only input is empty too (the
+// server's ParseCIDRList drops blanks); an empty list staying empty is not.
+func TestSettingsClearingUnroutableNeedsConfirmation(t *testing.T) {
+	out := runSettingsScript(t, `
+const stored = ["192.0.2.0/24"];
+console.log(JSON.stringify([
+  S.clearingUnroutableNeedsConfirmation(stored, ""),
+  S.clearingUnroutableNeedsConfirmation(stored, " , "),
+  S.clearingUnroutableNeedsConfirmation(stored, "\n,\n"),
+  S.clearingUnroutableNeedsConfirmation(stored, "192.0.2.0/24"),
+  S.clearingUnroutableNeedsConfirmation([], ""),
+  S.clearingUnroutableNeedsConfirmation(undefined, ""),
+]));`)
+	if strings.TrimSpace(out) != `[true,true,true,false,false,false]` {
+		t.Errorf("confirmation decisions: %s", out)
+	}
+}
+
+// Leaving the settings page with unsaved changes asks first; staying on it,
+// arriving at it, or leaving a clean page does not.
+func TestSettingsLeavingWithUnsavedChangesAsks(t *testing.T) {
+	out := runSettingsScript(t, `
+const st = {kind: "settings"}, rule = {kind: "rule", id: "a", tab: null}, tpl = {kind: "template", id: "t"};
+console.log(JSON.stringify([
+  S.leavingWithUnsavedChangesAsks(st, rule, 2),
+  S.leavingWithUnsavedChangesAsks(st, tpl, 1),
+  S.leavingWithUnsavedChangesAsks(st, null, 1),
+  S.leavingWithUnsavedChangesAsks(st, rule, 0),
+  S.leavingWithUnsavedChangesAsks(st, st, 3),
+  S.leavingWithUnsavedChangesAsks(rule, st, 3),
+  S.leavingWithUnsavedChangesAsks(null, rule, 3),
+]));`)
+	if strings.TrimSpace(out) != `[true,true,true,false,false,false,false]` {
+		t.Errorf("leave decisions: %s", out)
+	}
+}
+
+// What a route change away from the settings page does: go, ask about the
+// unsaved changes, or wait while a save is in flight (its remaining steps
+// would still send values a Discard had reverted on screen). The poll's
+// syncRoute holds the settings page on the same decision, so a state answer
+// landing between a link click and its hashchange never switches page
+// without asking; Discard does nothing while a save runs.
+func TestSettingsLeaveDecisionWaitsForASave(t *testing.T) {
+	out := runSettingsScript(t, `
+const st = {kind: "settings"}, rule = {kind: "rule", id: "a", tab: null};
+console.log(JSON.stringify([
+  S.leaveSettingsDecision(st, rule, 0, false),
+  S.leaveSettingsDecision(st, rule, 2, false),
+  S.leaveSettingsDecision(st, rule, 2, true),
+  S.leaveSettingsDecision(st, rule, 0, true),
+  S.leaveSettingsDecision(st, null, 1, false),
+  S.leaveSettingsDecision(st, st, 2, true),
+  S.leaveSettingsDecision(rule, st, 2, true),
+  S.leaveSettingsDecision(null, rule, 2, true),
+]));`)
+	if strings.TrimSpace(out) != `["go","ask","wait","wait","ask","go","go","go"]` {
+		t.Errorf("leave decisions: %s", out)
+	}
+	app := appJS(t)
+	allowed := funcBody(t, app, "routeChangeAllowed")
+	for _, want := range []string{"leaveSettingsDecision(", "settingsSaving", `"wait"`} {
+		if !strings.Contains(allowed, want) {
+			t.Errorf("wiring: routeChangeAllowed lacks %s:\n%s", want, allowed)
+		}
+	}
+	if !strings.Contains(funcBody(t, app, "discardSettings"), "settingsSaving") {
+		t.Error("wiring: discardSettings does not refuse while a save runs")
+	}
+	if !strings.Contains(funcBody(t, app, "runSettingsSave"), "settingsLeaveAfterSave") {
+		t.Error("wiring: a leave that waited for the save is not followed once it ends")
+	}
+	b, _ := content.ReadFile("www/router.js")
+	sync := funcBody(t, string(b), "syncRoute")
+	for _, want := range []string{"leaveSettingsDecision(", "settingsDirtyCount()", "settingsSaving"} {
+		if !strings.Contains(sync, want) {
+			t.Errorf("wiring: syncRoute does not hold the settings page (%s):\n%s", want, sync)
+		}
+	}
+}
+
+// A rename in progress belongs to its template's page: leaving the page
+// ends it, so coming back shows the heading, not a stale rename field.
+func TestRenameEndsWhenTheRouteLeavesTheTemplate(t *testing.T) {
+	out := runTemplatePageScript(t, `
+console.log(JSON.stringify([
+  P.renamingAfterRoute("t1", {kind: "template", id: "t1"}),
+  P.renamingAfterRoute("t1", {kind: "template", id: "t2"}),
+  P.renamingAfterRoute("t1", {kind: "rule", id: "t1", tab: null}),
+  P.renamingAfterRoute("t1", {kind: "settings"}),
+  P.renamingAfterRoute("t1", null),
+  P.renamingAfterRoute(null, {kind: "template", id: "t1"}),
+]));`)
+	if strings.TrimSpace(out) != `["t1",null,null,null,"t1",null]` {
+		t.Errorf("rename after route: %s", out)
+	}
+	b, _ := content.ReadFile("www/router.js")
+	if !strings.Contains(funcBody(t, string(b), "syncRoute"), "renamingTemplate = renamingAfterRoute(") {
+		t.Error("wiring: syncRoute does not end a rename when the route leaves its template")
+	}
+}
+
+// The 5s poll refreshes what the operator has not touched and never what
+// they changed or are typing in. The new state becomes the baseline, so an
+// edit that the server now holds anyway stops counting as unsaved.
+func TestSettingsPollKeepsEditedFields(t *testing.T) {
+	out := runSettingsScript(t, settingsFixture+`
+const edited = Object.assign({}, initial, {grace: "600", dns_servers: "192.0.2.1"});
+const fresh = {interval: "45", dns_servers: "192.0.2.1", grace: "7200", provider_interval: "7200", unroutable: "192.0.2.0/24"};
+const r = S.settingsAfterPoll(initial, edited, fresh, "provider_interval");
+console.log(JSON.stringify(r.edited));
+console.log(JSON.stringify(r.initial === fresh));
+console.log(JSON.stringify(S.dirtyFields(r.initial, r.edited)));
+console.log(JSON.stringify(S.settingsFromState({interval_seconds: 30, dns_servers: null, grace_seconds: 0,
+  provider_interval_seconds: 43200, unroutable_cidrs: ["192.0.2.0/24", "2001:db8::/32"]})));
+console.log(JSON.stringify([S.unsavedLabel(0), S.unsavedLabel(1), S.unsavedLabel(3)]));`)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if lines[0] != `{"interval":"45","dns_servers":"192.0.2.1","grace":"600","provider_interval":"43200","unroutable":"192.0.2.0/24"}` {
+		t.Errorf("after the poll: %s", lines[0])
+	}
+	if lines[1] != "true" {
+		t.Error("the polled state is not the new baseline")
+	}
+	if lines[2] != `["grace","provider_interval"]` {
+		t.Errorf("dirty after the poll: %s", lines[2])
+	}
+	if lines[3] != `{"interval":"30","dns_servers":"","grace":"0","provider_interval":"43200","unroutable":"192.0.2.0/24, 2001:db8::/32"}` {
+		t.Errorf("values from the state: %s", lines[3])
+	}
+	if lines[4] != `["","1 unsaved change","3 unsaved changes"]` {
+		t.Errorf("unsaved labels: %s", lines[4])
+	}
+}
+
+// Restore built-in ranges fills the field without saving, keeping what the
+// operator typed; the per-field result escapes the server's text.
+func TestSettingsBuiltInRangesAndResults(t *testing.T) {
+	out := runSettingsScript(t, `
+console.log(JSON.stringify(S.withBuiltInRanges("203.0.113.0/24, 192.0.2.0/24", ["192.0.2.0/24", "2001:db8::/32"])));
+console.log(JSON.stringify(S.withBuiltInRanges("192.0.2.0/24", ["192.0.2.0/24"])));
+console.log(S.settingResultHTML({status: "failed", error: "bad <cidr>"}));
+console.log("----");
+console.log(S.settingResultHTML({status: "saved"}));
+console.log("----");
+console.log(S.settingResultHTML({status: "unsaved"}));
+console.log("----");
+console.log(S.settingResultHTML(null));`)
+	parts := strings.Split(out, "----")
+	lines := strings.Split(strings.TrimSpace(parts[0]), "\n")
+	if lines[0] != `{"value":"203.0.113.0/24, 192.0.2.0/24, 2001:db8::/32","added":1}` {
+		t.Errorf("built-in ranges merged: %s", lines[0])
+	}
+	if lines[1] != `{"value":"192.0.2.0/24","added":0}` {
+		t.Errorf("built-in ranges already there: %s", lines[1])
+	}
+	if !strings.Contains(lines[2], "bad &lt;cidr&gt;") || strings.Contains(lines[2], "<cidr>") {
+		t.Errorf("the server's error is not escaped: %s", lines[2])
+	}
+	if !strings.Contains(parts[1], "Saved") || !strings.Contains(parts[2], "Not saved") || strings.TrimSpace(parts[3]) != "" {
+		t.Errorf("result texts: %q", parts[1:])
+	}
+}
+
+// Carried from the template page: while a template's name is being renamed
+// its heading is not redrawn by the poll, wherever the focus is (on Save or
+// Cancel the typed name used to be replaced by the stored one).
+func TestTemplateHeadingBusyWhileRenaming(t *testing.T) {
+	out := runTemplatePageScript(t, `
+console.log(JSON.stringify([
+  P.templateHeadingBusy({menuOpen: false, renamingId: "t1", tplId: "t1"}),
+  P.templateHeadingBusy({menuOpen: true, renamingId: null, tplId: "t1"}),
+  P.templateHeadingBusy({menuOpen: false, renamingId: null, tplId: "t1"}),
+  P.templateHeadingBusy({menuOpen: false, renamingId: "t2", tplId: "t1"}),
+]));`)
+	if strings.TrimSpace(out) != `[true,true,false,false]` {
+		t.Errorf("heading busy decisions: %s", out)
+	}
+	src := appJS(t)
+	if !strings.Contains(src, "templateHeadingBusy(") || strings.Contains(src, `$h.find(".tplRenameInput").is(":focus")`) {
+		t.Error("renderTemplatePage does not decide through templateHeadingBusy")
+	}
+}
+
+// Wiring only: the settings page is four groups with one Save and Discard,
+// no per-field Save; settings.js loads before app.js; Save goes through the
+// tested plan and runner; the leave guard sits on the hash change; and the
+// page never prompts through the browser on unload.
+func TestSettingsPageWiring(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatalf("reading embedded index.html: %v", err)
+	}
+	page := string(b)
+	start := strings.Index(page, `id="pageSettings"`)
+	if start < 0 {
+		t.Fatal("no settings page")
+	}
+	settings := page[start:]
+	if end := strings.Index(settings, "<!-- /pageSettings -->"); end > 0 {
+		settings = settings[:end]
+	} else {
+		t.Fatal("the settings page has no end marker <!-- /pageSettings -->")
+	}
+	for _, want := range []string{
+		">Name resolution<", ">Providers<", ">Safety<", ">Maintenance<",
+		`id="saveSettingsBtn"`, `id="discardSettingsBtn"`, `id="settingsUnsaved"`,
+		`<textarea id="unroutableInput"`, `id="restoreUnroutableBtn"`, `id="prepareRollbackBtn"`,
+		">Restore built-in ranges<", `data-help="grace"`,
+	} {
+		if !strings.Contains(settings, want) {
+			t.Errorf("settings page lacks %q", want)
+		}
+	}
+	for _, gone := range []string{"saveIntervalBtn", "saveDnsServersBtn", "saveGraceBtn", "saveUnroutableBtn", "saveProviderIntervalBtn"} {
+		if strings.Contains(page, gone) {
+			t.Errorf("a per-field Save is still there: %s", gone)
+		}
+	}
+	// Every focusable control on the page carries data-focus.
+	for _, m := range regexp.MustCompile(`<(input|textarea|button|a)\b[^>]*>`).FindAllString(settings, -1) {
+		if !strings.Contains(m, "data-focus=") {
+			t.Errorf("focusable without data-focus: %s", m)
+		}
+	}
+	if !strings.Contains(page, `src="./settings.js"`) || strings.Index(page, `src="./settings.js"`) > strings.Index(page, `src="./app.js"`) {
+		t.Error("./settings.js must load before ./app.js")
+	}
+	src := appJS(t)
+	save := funcBodyOfHandler(t, src, `"#saveSettingsBtn"`)
+	for _, want := range []string{"savePlan(", "runSettingsSave(", "clearingUnroutableNeedsConfirmation(", "openDialog("} {
+		if !strings.Contains(save, want) {
+			t.Errorf("the Save handler does not call %s", want)
+		}
+	}
+	runner := src[strings.Index(src, "function runSettingsSave("):]
+	if end := strings.Index(runner, "\n}\n"); end > 0 {
+		runner = runner[:end]
+	}
+	if !strings.Contains(runner, "runSavePlan(") || !strings.Contains(runner, "apiPost(step.endpoint, step.payload") {
+		t.Error("runSettingsSave does not send the plan through runSavePlan and apiPost")
+	}
+	// leaveSettingsDecision asks through leavingWithUnsavedChangesAsks
+	// (TestSettingsLeaveDecisionWaitsForASave).
+	if !strings.Contains(src, "leaveSettingsDecision(") || !strings.Contains(src, "settingsAfterPoll(") {
+		t.Error("app.js does not guard leaving, or the poll does not go through settingsAfterPoll")
+	}
+	router, err := content.ReadFile("www/router.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(router), "routeChangeAllowed(") {
+		t.Error("the hash change is not guarded (routeChangeAllowed)")
+	}
+	for _, f := range []string{"www/app.js", "www/settings.js", "www/router.js"} {
+		b, _ := content.ReadFile(f)
+		if strings.Contains(string(b), "beforeunload") {
+			t.Errorf("%s prompts on unload; the sandbox has no modals", f)
+		}
+	}
+}
+
+// --- narrow frames and measured colours -------------------
+
+// panelColoursPassContrast is the contrast guard of the Dev Standards page
+// "Temi chiaro/scuro nei plugin Zoraxy — un colore si misura", run over the
+// panel's own palette on both themes. It measures the PROPERTY (contrast), not
+// a direction: text 4.5:1, a dot, a ring, a fill or an edge 3:1, each against
+// the ground it is painted on.
+//
+// The palette is read from index.html: the --fqdn-* custom properties declared
+// on `body` (light) and overridden on `body.darkTheme` (dark). The grounds are
+// literals copied from Zoraxy v3.3.5's src/web/darktheme.css and main.css;
+// nothing re-reads them, so they must be re-checked against the new sheets on
+// every Zoraxy upgrade: the panel is painted --theme_bg in dark (#121214; darktheme.css
+// outranks our body rule), not --theme_bg_primary; a dark table cell is
+// --table_bg_default (#2a2a2d); the selected sidebar item is main.css's
+// --theme_background gradient, whose first stop (where the dot sits) is
+// #543ab7 light and #5583ee dark.
+//
+// The guard is seen to measure before it is believed: a known-bad ink routed
+// through measure() must fail, and each theme's pass must fail on its own when
+// handed the other theme's inks. Every declared --fqdn-* must appear in PAIRS,
+// so a new variable cannot be painted without being measured.
+const panelGuardScript = `
+const fs = require("fs");
+const page = fs.readFileSync("www/index.html", "utf8");
+const css = (page.match(/<style>([\s\S]*?)<\/style>/) || ["", ""])[1].replace(/\/\*[\s\S]*?\*\//g, "");
+
+const hex = s => [1, 3, 5].map(i => parseInt(s.substr(i, 2), 16));
+const over = (fg, a, bg) => fg.map((v, i) => v * a + bg[i] * (1 - a));
+const lum = c => {
+  const f = c.map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+  return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2];
+};
+const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+
+// The palette: every --fqdn-* declared in a rule whose selector is exactly
+// "body" (light, and the default for dark) or "body.darkTheme" (dark only).
+const declared = sel => {
+  const out = {};
+  for (const m of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    if (m[1].trim() !== sel) continue;
+    for (const d of m[2].matchAll(/(--fqdn-[a-z-]+)\s*:\s*(#[0-9a-f]{6})/gi)) out[d[1]] = d[2].toLowerCase();
+  }
+  return out;
+};
+const LIGHT = declared("body");
+const DARK = Object.assign({}, LIGHT, declared("body.darkTheme"));
+
+// Zoraxy v3.3.5's grounds (see the Go comment above).
+const GROUND = {
+  light: { panel: "#ffffff", cell: "#ffffff", highlight: "#543ab7" },
+  dark:  { panel: "#121214", cell: "#2a2a2d", highlight: "#5583ee" },
+};
+// The dialog's overlay, read from the sheet: the dimmed page is the ground
+// the dialog's boundary is seen against.
+const dim = css.match(/\.fqdnDialogDimmer\s*\{[^}]*background-color:\s*rgba\(0,\s*0,\s*0,\s*([\d.]+)\)/);
+// The row-to-review tint, read from the sheet: translucent, under
+// the theme's own ink (Semantic's rgba(0,0,0,.87) light, darktheme.css's
+// forced #fff dark).
+const tint = css.match(/body \.ui\.table tbody tr\.toReview > td \{[^}]*background-color:\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)/);
+
+const TEXT = 4.5, SHAPE = 3;
+// Every colour the panel declares. fg/bg are palette names or literals; a
+// function receives the theme's palette and grounds. Every declared --fqdn-*
+// must appear here (the coverage check below fails otherwise); painting an
+// existing variable on a NEW ground means adding that ground to its pair.
+const PAIRS = [
+  // the status vocabulary, as words in the sources table and the dialog
+  ["status ok, word", TEXT, "--fqdn-ok", ["panel", "cell"]],
+  ["status amber, word", TEXT, "--fqdn-warn", ["panel", "cell"]],
+  ["status red, word", TEXT, "--fqdn-bad", ["panel", "cell"]],
+  ["status grey, word", TEXT, "--fqdn-idle", ["panel", "cell"]],
+  // ... and as dots: sidebar, rule header, reach chips
+  ["dot ok", SHAPE, "--fqdn-ok", ["panel"]],
+  ["dot amber", SHAPE, "--fqdn-warn", ["panel"]],
+  ["dot red", SHAPE, "--fqdn-bad", ["panel"]],
+  ["dot pending / offline ring", SHAPE, "--fqdn-idle", ["panel"]],
+  // on the selected sidebar item every dot wears a ring in the item's ink,
+  // and the offline dot is that ring alone
+  ["dot ring on the selected item", SHAPE, "--fqdn-on-fill", ["highlight"]],
+  // the template icon (sidebar, sources table, template rows)
+  ["template icon", SHAPE, "--fqdn-template", ["panel"]],
+  // the entries filter: the pressed button is a fill under white
+  ["filter pressed, label", TEXT, "--fqdn-on-fill", [P => P["--fqdn-press"]]],
+  ["filter pressed, fill vs ground", SHAPE, "--fqdn-press", ["panel"]],
+  // the tab badges: to review is an amber fill, the count a neutral one
+  ["to-review badge, text", TEXT, "--fqdn-on-fill", [P => P["--fqdn-attn"]]],
+  ["to-review badge, fill vs ground", SHAPE, "--fqdn-attn", ["panel"]],
+  ["count badge, text", TEXT, "--fqdn-badge-ink", [P => P["--fqdn-badge"]]],
+  // a neutral outline: reach chips, the manual tag, the dark dialog's border
+  ["outline (chip, tag)", SHAPE, "--fqdn-edge", ["panel"]],
+  // the settings page's changed-field ring
+  ["changed-field ring", SHAPE, "--fqdn-dirty", ["panel"]],
+];
+
+function measure(name, P) {
+  const G = GROUND[name], bad = [], seen = [];
+  const col = v => (typeof v === "function" ? v(P) : v.startsWith("--") ? P[v] : G[v] || v);
+  for (const [what, bar, fgName, grounds] of PAIRS) {
+    const fg = col(fgName);
+    if (!fg) { bad.push(name + ": " + what + ": " + fgName + " is not declared"); continue; }
+    for (const bg of [...new Set(grounds.map(col))]) {
+      const r = ratio(hex(fg), hex(bg));
+      seen.push(name + " " + what + " " + fg + " on " + bg + " " + r.toFixed(2));
+      if (r < bar) bad.push(name + ": " + what + " " + fg + " on " + bg + " measures " + r.toFixed(2) + ", want >= " + bar);
+    }
+  }
+  // The dialog's boundary against the dimmed page: its own fill in light
+  // (white on a page under the overlay), its border in dark, where the fill
+  // (#121214 under nothing) is the page's own colour.
+  if (!dim) bad.push(name + ": no .fqdnDialogDimmer overlay in the sheet");
+  else {
+    const a = parseFloat(dim[1]);
+    const dimmed = over([0, 0, 0], a, hex(G.panel));
+    const edge = name === "light" ? hex("#ffffff") : hex(P["--fqdn-edge"] || "#000000");
+    const r = ratio(edge, dimmed);
+    seen.push(name + " dialog boundary on dimmed page " + r.toFixed(2));
+    if (r < SHAPE) bad.push(name + ": the dialog's boundary measures " + r.toFixed(2) + " against the dimmed page, want >= 3");
+  }
+  // A row to review: the theme's ink on the tinted row, and the tint against
+  // a plain row (a tint that cannot be told apart marks nothing).
+  if (!tint) bad.push(name + ": no body .ui.table tbody tr.toReview > td background");
+  else {
+    const row = over([+tint[1], +tint[2], +tint[3]], parseFloat(tint[4]), hex(G.cell));
+    const ink = name === "light" ? over([0, 0, 0], 0.87, row) : [255, 255, 255];
+    const r1 = ratio(ink, row), r2 = ratio(row, hex(G.cell));
+    seen.push(name + " to-review row ink " + r1.toFixed(2) + ", tint vs plain " + r2.toFixed(2));
+    if (r1 < TEXT) bad.push(name + ": text on a row to review measures " + r1.toFixed(2) + ", want >= 4.5");
+    if (r2 < 1.1) bad.push(name + ": a row to review measures " + r2.toFixed(2) + " against a plain row, want >= 1.1");
+  }
+  return { bad, seen };
+}
+
+// The guard measures: a known-bad ink (Semantic's orange as the ok word on
+// white, 2.94) fails through the real measure() path, and each theme's pass
+// fails alone on the other theme's inks.
+const known = measure("light", Object.assign({}, LIGHT, { "--fqdn-ok": "#f2711c" })).bad
+  .some(l => l.startsWith("light: status ok, word #f2711c on #ffffff measures 2.94"));
+const swapLight = measure("light", Object.assign({}, LIGHT, declared("body.darkTheme"))).bad.length;
+const swapDark = measure("dark", Object.assign({}, DARK, LIGHT)).bad.length;
+console.log("SELFCHECK known=" + known + " light-with-dark-inks=" + swapLight + " dark-with-light-inks=" + swapDark);
+
+// Every declared variable is measured: a name declared on either theme that
+// no pair names, as foreground or ground, is painted without a measurement.
+const inPairs = new Set(PAIRS.map(p => [p[2]].concat(p[3]).map(String).join(" ")).join(" ").match(/--fqdn-[a-z-]+/g));
+for (const v of Object.keys(DARK)) {
+  if (!inPairs.has(v)) console.log("FAIL " + v + " is declared but no pair in PAIRS measures it");
+}
+
+// Light first, dark second: the fallback of every var(--fqdn-x, y) is the
+// LIGHT value, the worst case when the variable does not resolve.
+for (const m of css.matchAll(/var\(\s*(--fqdn-[a-z-]+)\s*,\s*(#[0-9a-f]{6})\s*\)/gi)) {
+  if (LIGHT[m[1]] !== m[2].toLowerCase()) console.log("FAIL fallback of " + m[1] + " is " + m[2] + ", not its light value " + LIGHT[m[1]]);
+}
+
+// Every rule that paints with the palette outranks the darktheme.css rule it
+// competes with, the cheap way: classes, never an id (the status cells'
+// #fqdnTable predates them and is the one allowed). The rivals, counted
+// from darktheme.css v3.3.5: body.darkTheme .ui.table tbody td (0,3,3);
+// body.darkTheme .ui.basic.label (0,4,1), which fills a basic label;
+// body.darkTheme .ui.segment:not(.basic):not(.tab) (0,5,1). darktheme.css
+// loads after this sheet, so a tie loses.
+const spec = sel => {
+  const s = sel.replace(/:not\(([^)]*)\)/g, " $1 ");
+  const ids = (s.match(/#[\w-]+/g) || []).length;
+  const cls = (s.match(/\.[\w-]+|\[[^\]]+\]|:(?!:)[\w-]+/g) || []).length;
+  const els = (s.replace(/#[\w-]+|\.[\w-]+|\[[^\]]+\]|:+[\w-]+/g, " ").match(/[a-z][\w-]*/gi) || []).length;
+  return [ids, cls, els];
+};
+const gt = (a, b) => a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2];
+for (const m of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+  if (!/var\(\s*--fqdn-/.test(m[2])) continue;
+  for (const sel of m[1].split(",").map(x => x.trim()).filter(Boolean)) {
+    if (/#(?!fqdnTable\b)[\w-]+/.test(sel)) console.log("FAIL " + sel + " paints the palette through an id");
+    const rival = /\.segment\b/.test(sel) ? [0, 5, 1] : /\.label\b/.test(sel) ? [0, 4, 1] : [0, 3, 3];
+    if (!gt(spec(sel), rival)) console.log("FAIL " + sel + " does not outrank (" + rival.join(",") + "): " + spec(sel).join(","));
+  }
+}
+
+for (const [name, P] of [["light", LIGHT], ["dark", DARK]]) {
+  const r = measure(name, P);
+  r.seen.forEach(l => console.log("SEEN " + l));
+  r.bad.forEach(l => console.log("FAIL " + l));
+}
+`
+
+func TestPanelColoursPassContrast(t *testing.T) {
+	out := runNodeScript(t, panelGuardScript)
+	if !strings.Contains(out, "SELFCHECK known=true ") {
+		t.Fatalf("the guard passes a known-bad pair, so it measures nothing:\n%s", out)
+	}
+	m := regexp.MustCompile(`light-with-dark-inks=(\d+) dark-with-light-inks=(\d+)`).FindStringSubmatch(out)
+	if m == nil || m[1] == "0" || m[2] == "0" {
+		t.Errorf("a theme's pass does not fail on the other theme's inks, so it is not measuring that theme:\n%s", out)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "FAIL ") {
+			t.Error(strings.TrimPrefix(l, "FAIL "))
+		}
+	}
+	if testing.Verbose() {
+		t.Log("\n" + out)
+	}
+}
+
+// The compact sidebar of a narrow frame opens with the page shown: its kind,
+// and its name with the mark the full sidebar gives it — a rule's dot (none
+// for a rule without sources), a template's violet icon. Names are escaped.
+func TestNavCurrentPage(t *testing.T) {
+	out := runNavScript(t, `
+const model = {rules:[{id:"r1", name:"<b>One</b>", dot:"offline", count:1}], idle:[{id:"i", name:"Idle", dot:"pending", count:""}],
+  templates:[{id:"t1", name:"Home", usage:"1 rule"}]};
+console.log("rule " + N.renderNavCurrent(model, {kind:"rule", id:"r1"}));
+console.log("idle " + N.renderNavCurrent(model, {kind:"rule", id:"i"}));
+console.log("tpl " + N.renderNavCurrent(model, {kind:"template", id:"t1"}));
+console.log("set " + N.renderNavCurrent(model, {kind:"settings"}));
+console.log("gone " + N.renderNavCurrent(model, {kind:"rule", id:"x<y"}));
+console.log("none [" + N.renderNavCurrent(model, null) + "]");`)
+	lines := strings.Split(out, "\n")
+	checks := []struct{ line, want string }{
+		{lines[0], `Access rule</div>`}, {lines[0], `aria-label="offline"`}, {lines[0], "&lt;b&gt;One&lt;/b&gt;"},
+		{lines[1], `<span class="navName">Idle</span>`},
+		{lines[2], `Template</div>`}, {lines[2], "violet clone outline icon"}, {lines[2], ">Home<"},
+		{lines[3], ">Settings<"}, {lines[3], "cog icon"},
+		{lines[4], "x&lt;y"},
+		{lines[5], "none []"},
+	}
+	for _, c := range checks {
+		if !strings.Contains(c.line, c.want) {
+			t.Errorf("lacks %q:\n%s", c.want, c.line)
+		}
+	}
+	if strings.Contains(lines[0], "<b>") || strings.Contains(lines[1], "navDot") {
+		t.Errorf("unescaped name, or a dot on a rule without sources:\n%s", out)
+	}
+}
+
+// "Rules without sources" redraws its menu, which dropped
+// the keyboard focus. Every control the sidebar draws carries a data-focus
+// key, and drawKeepingFocus (app.js) puts the focus back by that key after a redraw.
+func TestSidebarKeepsFocusAcrossARedraw(t *testing.T) {
+	out := runNavScript(t, `
+const model = {rules:[{id:"r", name:"R", dot:"green", count:1}], idle:[{id:"i", name:"I", dot:"pending", count:""}], templates:[{id:"t", name:"T", usage:"unused"}]};
+console.log(N.renderRuleItems(model, {kind:"rule", id:"r"}, false));
+console.log(N.renderTemplateItems(model, {kind:"template", id:"t"}));`)
+	for _, want := range []string{`class="item navIdleToggle" href="#" role="button" data-focus="nav:idle"`,
+		`href="#rule/r" data-focus="nav:#rule/r"`, `href="#template/t" data-focus="nav:#template/t"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("sidebar lacks %q:\n%s", want, out)
+		}
+	}
+	// The sidebar is redrawn through app.js drawKeepingFocus, the one
+	// focus-keeping helper (TestEveryFocusableInTheRuleHeaderAndTabsHasAFocusKey).
+	body := funcBody(t, appJS(t), "drawKeepingFocus")
+	for _, want := range []string{`getAttribute("data-focus")`, `trigger("focus")`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("drawKeepingFocus does not restore the focus (%q):\n%s", want, body)
+		}
+	}
+}
+
+// Narrow frames: below 760 px the layout's own media rule stacks the columns
+// (Semantic's stackable grid would stack at 767 and keep the whole sidebar);
+// the sidebar is the compact block, the page shown then a Rules / Templates /
+// Settings switcher; every table sits in its own scroll box.
+func TestNarrowFrameLayout(t *testing.T) {
+	b, _ := content.ReadFile("www/index.html")
+	page := string(b)
+	for _, want := range []string{
+		`<div class="ui grid fqdnLayout">`, `@media (max-width: 759.98px)`,
+		`<div class="navCurrent" id="navCurrent"></div>`,
+		`id="navSwitchRules" aria-expanded="false" aria-controls="navRules"`,
+		`id="navSwitchTemplates" aria-expanded="false" aria-controls="navTemplates"`,
+		`href="#settings" id="navSwitchSettings"`,
+		`<div id="tabSources" class="tableScroll">`, `<div class="tableScroll templateOnly"`,
+		`.tableScroll.overflowing { overflow-x: auto; }`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	if strings.Contains(page, `class="ui stackable grid"`) {
+		t.Error("the layout is still Semantic's stackable grid")
+	}
+	entries := runEntriesModule(t, `console.log(E.renderEntries(fixture));`)
+	if !strings.Contains(entries, `<div class="tableScroll"><table class="ui unstackable basic celled compact table entriesTable">`) {
+		t.Errorf("the entries table is not in its own scroll box:\n%s", entries)
+	}
+	app := appJS(t)
+	if !strings.Contains(funcBody(t, app, "markScrollingTables"), `classList.toggle("overflowing"`) || !strings.Contains(app, "startTableScrollMarks();") {
+		t.Error("app.js does not mark the tables wider than their box")
+	}
+	r, _ := content.ReadFile("www/router.js")
+	if !strings.Contains(funcBody(t, string(r), "renderNav"), `renderNavCurrent(model, currentRoute)`) {
+		t.Error("renderNav does not draw the current page of the compact sidebar")
+	}
+}
+
+// What the browser check at 400 px found: a row menu opened
+// downward out of a scrolling table's box and was cut off, the visually hidden
+// "Actions" escaped the box and widened the whole page, the link to the page
+// already shown left the compact list open, and the menu's question was 8.6 px.
+// Each is a line of CSS or wiring a reader can miss; the browser saw them.
+func TestNarrowFrameFindingsStayFixed(t *testing.T) {
+	b, _ := content.ReadFile("www/index.html")
+	page := string(b)
+	for _, want := range []string{
+		`.tableScroll { position: relative; }`,
+		`body .ui.table .rowMenu.ui.dropdown .menu > .header { text-transform: none; white-space: normal; max-width: 22em; font-size: 0.92857143rem; }`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	app := appJS(t)
+	menus := funcBody(t, app, "initRowMenus")
+	if !strings.Contains(menus, `$dd.closest(".tableScroll")`) || !strings.Contains(menus, `context: $box.length ? $box : window`) {
+		t.Errorf("row menus are not measured against their table's box:\n%s", menus)
+	}
+	if !strings.Contains(funcBody(t, app, "rowMenuChoice"), `$dd.dropdown("set direction")`) {
+		t.Error("a row menu turned into its confirmation does not choose its direction again")
+	}
+	r, _ := content.ReadFile("www/router.js")
+	start := funcBody(t, string(r), "startRouter")
+	if !strings.Contains(start, `$("#navRules, #navTemplates").on("click", "a.navRule, a.navTemplate"`) || !strings.Contains(start, `this.getAttribute("href") !== location.hash`) {
+		t.Errorf("the compact list does not close on the link to the page already shown:\n%s", start)
+	}
 }

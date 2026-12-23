@@ -1,5 +1,5 @@
 // FQDN Whitelist Sync — GUI logic.
-// Native-Zoraxy look: rule selector dropdown + per-rule FQDN table.
+// Native-Zoraxy look: navigation sidebar (nav.js, router.js) + per-rule sources table (sources.js).
 // GETs use plain $.getJSON; POSTs use $.cjax (CSRF token from the meta tag).
 // $.cjax fires the request but returns nothing, so success/error handlers go
 // inside the payload. Chaining .done()/.fail() onto it throws a TypeError
@@ -10,9 +10,12 @@
 let rulesCache = [];   // Zoraxy access rules: [{id,name,whitelist_enabled}]
 let stateCache = null; // {interval_seconds,last_run,rules,results}
 let currentRule = "default";
-// The template being edited, or null for the rule view. While it is set the
-// right column is the template editor and every change is previewed first.
+// The template whose page is shown, or null on a rule or the settings page
+// (router.js sets both from the route). On a template every change is
+// previewed first.
 let currentTemplate = null;
+// The template whose name is being edited in its heading, or null.
+let renamingTemplate = null;
 // Two different failures, two flags. /api/state is served from the plugin's
 // own memory, so it failing means the plugin is gone; /api/rules proxies to
 // Zoraxy's access API and answers 502 when *that* is down (httpapi.go), with
@@ -95,33 +98,11 @@ function cfgRule(id) { return ((stateCache && stateCache.rules) || []).find(r =>
 function resultFor(id) { return ((stateCache && stateCache.results) || []).find(r => r.RuleID === id); }
 function stateTemplates() { return (stateCache && stateCache.templates) || []; }
 function stateProviders() { return (stateCache && stateCache.available_providers) || []; }
+function cfgRules() { return (stateCache && stateCache.rules) || []; }
+function stateResults() { return (stateCache && stateCache.results) || []; }
 function editedTemplate() { return currentTemplate ? stateTemplates().find(t => t.id === currentTemplate) : null; }
 // What a change applies to: the template being edited, or the selected rule.
 function editTarget() { return currentTemplate ? { template_id: currentTemplate } : { rule_id: currentRule }; }
-
-// Match Zoraxy's native rule icons: yellow star = default, green filter = whitelist-only.
-function ruleIcon(r) {
-    if (r.id === "default") return '<i class="ui yellow star icon"></i>';
-    if (r.whitelist_enabled) return '<i class="ui green filter icon"></i>';
-    return '<i class="ui grey filter icon"></i>';
-}
-
-function populateRuleDropdown() {
-    const $menu = $("#ruleMenu").empty();
-    rulesCache.forEach(r => {
-        $menu.append(`<div class="item" data-value="${esc(r.id)}">${ruleIcon(r)} ${esc(r.name)}</div>`);
-    });
-    $("#ruleSelector").dropdown({
-        onChange: function (val) {
-            if (val) { currentRule = val; currentTemplate = null; renderCurrent(); }
-        }
-    });
-    const ids = rulesCache.map(r => r.id);
-    if (!ids.includes(currentRule)) {
-        currentRule = ids.includes("default") ? "default" : (ids[0] || "default");
-    }
-    $("#ruleSelector").dropdown("set selected", currentRule);
-}
 
 function renderStatusMsg() {
     const $m = $("#syncStatusMsg");
@@ -154,6 +135,12 @@ function renderStatusMsg() {
                 esc(rulesUnavailable) + '). The rule list may be incomplete; syncing is unaffected.').show();
         return;
     }
+    // What follows describes the selected rule: on any other page it would
+    // describe a rule the operator is not looking at.
+    if (currentRoute && currentRoute.kind !== "rule") {
+        $m.hide();
+        return;
+    }
     const info = ruleInfo(currentRule);
     if (!info) {
         $m.attr("class", "ui warning message")
@@ -169,281 +156,318 @@ function renderStatusMsg() {
     }
 }
 
-// A week of staleness turns the row red. Orange says "degraded but holding",
-// which is true for hours or days; past that it is an authorisation nobody has
-// checked, and it should stop looking survivable.
-const STALE_ALARM_MS = 7 * 24 * 60 * 60 * 1000;
-
-// An icon and its word are one unit: the Status column is narrow enough that
-// "offline" and "unresolved" were breaking between the two, leaving the icon
-// stranded on its own line. Anything appended after this — the stale age — is
-// free to wrap.
-// icon is a Semantic class name and text a fixed label, both literals at every
-// call site. text is escaped anyway: this function has no way to tell a literal
-// from something a future caller derives from the API, and that is exactly how
-// the escaping discipline elsewhere in this file gets quietly broken.
-function statusLabel(icon, text) {
-    return '<span class="statusLabel"><i class="' + icon + ' icon"></i> ' + esc(text) + "</span>";
-}
-
-// Above this many entries an address cell collapses to a count. The threshold
-// is on the count, not on the kind of source: the problem is length, and the
-// kind is only a proxy for it. A provider publishing three ranges should not be
-// hidden, and an FQDN fronted by a CDN that resolves to fifteen addresses
-// should be — Cloudflare's twenty-two happens to be the case that made this
-// visible, not the case the rule is written for. Eight is two wrapped lines at
-// the panel's usual width.
-const COLLAPSE_ABOVE = 8;
-
-// Which sources the operator has opened. renderTable rebuilds every row from
-// scratch on the five-second poll, so without this a list opened by hand would
-// snap shut a few seconds later, repeatedly, while being read.
+// Which address lists the operator has opened. The table is redrawn whenever
+// the poll brings a change, so without this a list opened by hand would snap
+// shut while being read.
 const expandedSources = new Set();
+// Which template rows are expanded, per rule (rule id, NUL, template id).
+const expandedTemplates = new Set();
 
-// "How the sync works" explains what the plugin is about to do, which is worth
-// a lot before anything is configured and nothing afterwards. So it opens
-// itself on a rule with no sources — there is no table to read there and this
-// is the only thing worth showing — and closes once sources exist, leaving the
-// summary as the way back to it.
-//
-// The default is applied only when the rule or its emptiness actually changes,
-// never on every render. Re-asserting it each cycle would slam the panel shut
-// five seconds after an operator opened it, which is the same defect the
-// address lists have to avoid.
-// Keyed per rule, not a single last-applied value. With one scalar, switching
-// to another rule and back re-applied the default to the first one and closed a
-// panel the operator had opened by hand — the same defect this memo exists to
-// prevent, reached by a different route.
-const howtoAppliedTo = new Map();
-function applyHowtoDefault(ruleID, isEmpty) {
-    // loadRules() paints once before loadState() has answered, so the config is
-    // not merely empty, it is unknown — and opening on that flashes the panel
-    // open for one tick on every load. Same distinction renderTable already
-    // draws for the table body.
-    if (!stateCache) return;
-    if (howtoAppliedTo.get(ruleID) === isEmpty) return;
-    howtoAppliedTo.set(ruleID, isEmpty);
-    // By id: the class is styling, shared with the entries view above it.
-    const el = document.getElementById("howto");
-    if (el) el.open = isEmpty;
-}
-
-// addressCell renders the Addresses column for one source. key identifies the
-// source across re-renders; noun is what its entries are called, because a
-// provider's CIDR blocks and an FQDN's resolved addresses are not the same
-// thing and the summary should not pretend otherwise.
-function addressCell(key, items, noun) {
-    if (!items || items.length === 0) return '<span class="muted">—</span>';
-    const list = '<div class="ipList">' + items.map(v => "<span>" + esc(v) + "</span>").join("") + "</div>";
-    if (items.length <= COLLAPSE_ABOVE) return list;
-    const open = expandedSources.has(key) ? " open" : "";
-    // The invitation disappears once it is open, where it would be telling the
-    // operator to do something they have already done. The chevron stays and
-    // turns, so the control still reads as a control.
-    return '<details class="addrs" data-key="' + esc(key) + '"' + open + ">" +
-        "<summary><b>" + items.length + "</b> " + esc(noun) +
-        '<span class="hint"> — click to show</span>' +
-        '<i class="chevron down icon"></i></summary>' +
-        list + "</details>";
-}
-
-function renderProviderRow($t, id, status) {
-    const prefixes = (status && status.prefixes) || [];
-    // "ranges", not "published ranges": when the provider is blocked, or its
-    // first fetch after a restart failed, this list is what the whitelist
-    // already held rather than anything the provider is currently known to
-    // publish. The row's note says which case it is.
-    const listText = addressCell("provider:" + id, prefixes, "ranges");
-
-    let statusCls, statusTxt, note = "";
-    if (!status) {
-        // handleProviderAdd only triggers a reconcile, it does not wait for
-        // one, so the render right after clicking Add lands before any cycle
-        // has looked at this provider — there is no ProviderStatus for it
-        // yet. Grey and "pending", the FQDN table's own never-run state:
-        // falling into the ok branch below would paint ranges as authorised
-        // before anything has actually been fetched.
-        statusCls = "status-pending";
-        statusTxt = statusLabel("clock outline", "pending");
-    } else if (status.blocked) {
-        // The reconciler refused these ranges because they overlap the
-        // never-authorise list, and revoked the ones already whitelisted. The
-        // stale branch below would be false three times over here — the list
-        // is fresh, nothing failed to refresh, and a range was revoked rather
-        // than kept — and false at the exact moment the operator is looking to
-        // see whether their edit took effect.
-        statusCls = "status-blocked";
-        statusTxt = statusLabel("ban", "blocked");
-        note = '<div class="graceNote">Ranges overlapping your never-authorise list were revoked (' +
-               esc(status.error) + ') — ' +
-               (prefixes.length
-                   ? "the ranges listed stay authorised."
-                   : "nothing is authorised for this provider.") +
-               "</div>";
-    } else if (!status.error) {
-        statusCls = "status-ok";
-        statusTxt = statusLabel("check circle", "ok");
-    } else if (prefixes.length > 0) {
-        // last_success empty is not "just refreshed" (age zero) — the
-        // provider cache is not persisted across restarts (reconciler.go),
-        // so after a restart whose first fetch fails these prefixes are
-        // carried forward from what the whitelist already owned, never
-        // confirmed by this run at all. That is the most stale a provider
-        // can be, so it reads as maximally aged (red) and says so, rather
-        // than showing the same orange and a blank age as a fetch that
-        // merely failed five minutes ago.
-        const confirmed = !!status.last_success;
-        const age = confirmed ? Date.now() - new Date(status.last_success).getTime() : Infinity;
-        statusCls = age > STALE_ALARM_MS ? "status-stale-long" : "status-stale";
-        const ageText = confirmed
-            ? (status.stale_for ? " — " + esc(status.stale_for) : "")
-            : " — not confirmed since the plugin started";
-        statusTxt = statusLabel("hourglass half", "stale") + ageText;
-        // "the ranges it holds", not "below": above the collapse threshold the
-        // list is behind a summary rather than printed underneath.
-        note = '<div class="graceNote">Cannot refresh the list (' + esc(status.error) +
-               ') — the ranges it holds stay authorised.</div>';
-    } else {
-        statusCls = "status-error";
-        statusTxt = statusLabel("times circle", "failed");
-        note = '<div class="graceNote">' + esc(status.error) + ' — nothing is authorised for this provider.</div>';
-    }
-
-    $t.append(`
-        <tr>
-            <td><i class="cloud icon"></i> ${esc((status && status.name) || id)}${note}</td>
-            <td>${listText}</td>
-            <td class="${statusCls}">${statusTxt}</td>
-            <td><button class="ui icon basic mini red button removeProviderBtn" data-provider="${esc(id)}"><i class="trash alternate icon"></i></button></td>
-        </tr>`);
-}
-
+// The sources table (sources.js), drawn only when its HTML changes, so an
+// unchanged poll leaves the focus, an opened address list and an expanded
+// template row alone. An open row menu is the operator in the middle of a
+// choice, perhaps confirming a removal: a redraw would close it, so the
+// drawing waits for the next poll. The focused control is found again after
+// a redraw by its data-focus key.
 function renderTable() {
+    if (currentRoute && currentRoute.kind === "template") {
+        renderTemplateTable();
+        return;
+    }
+    const $t = $("#fqdnTable");
+    if ($t.find(".rowMenu.active").length > 0) return;
+    const prefix = currentRule + "\u0000";
+    const openTemplates = new Set(Array.from(expandedTemplates)
+        .filter(k => k.indexOf(prefix) === 0).map(k => k.slice(prefix.length)));
+    const model = sourcesTableModel(cfgRule(currentRule), resultFor(currentRule), stateTemplates(), stateProviders());
+    const html = renderSourcesTable(model, { expanded: expandedSources, expandedTemplates: openTemplates, unreachable: !!unreachable });
+    if (drawKeepingFocus($t, html)) initRowMenus($t);
+}
+
+// The template page's sources table, under the same rules as the rule's: drawn
+// only when its HTML changes, never while one of its menus is open, the focus
+// found again by its data-focus key. Addresses are those of the rules the
+// template reaches.
+function renderTemplateTable() {
     const tpl = editedTemplate();
-    if (tpl) {
-        $("#templateTable").html(renderTemplateEditorRows(tpl, stateTemplates(), stateProviders()));
-        return;
-    }
-    const cfg = cfgRule(currentRule);
-    $("#appliedSets").html(renderAppliedSets(cfg || {}, stateTemplates()));
-    const appliedTemplates = (cfg && cfg.templates) || [];
-    const res = resultFor(currentRule) || {};
-    const resolved = res.Resolved || {};
-    const grace = res.Grace || {};
-    const offline = res.Offline || {};
-    const providers = res.Providers || [];
-    const $t = $("#fqdnTable").empty();
-    const fqdns = (cfg && cfg.fqdns) || [];
-    const configuredProviders = (cfg && cfg.providers) || [];
-    const statics = (cfg && cfg.static) || [];
+    const $t = $("#templateTable");
+    if (!tpl || $t.find(".rowMenu.active").length > 0) return;
+    const results = reachedResults(tpl.id, cfgRules(), stateTemplates(), stateResults());
+    const html = renderTemplateSourcesTable(templatePageModel(tpl, stateTemplates(), stateProviders(), results), { expanded: expandedSources });
+    if (drawKeepingFocus($t, html)) initRowMenus($t);
+}
 
-    const noOwnSources = fqdns.length === 0 && configuredProviders.length === 0 && statics.length === 0;
-    applyHowtoDefault(currentRule, noOwnSources && appliedTemplates.length === 0);
-
-    if (noOwnSources) {
-        // "Nothing configured" and "we cannot ask" look identical from here,
-        // and only one of them is a green tick.
-        $t.append(unreachable
-            ? '<tr><td colspan="4"><i class="exclamation triangle icon"></i> Cannot reach the plugin — this list is unknown, not empty.</td></tr>'
-            : appliedTemplates.length > 0
-                ? '<tr><td colspan="4"><span class="muted">No sources of its own: this rule\'s whitelist comes from its applied templates — see All entries on this rule below.</span></td></tr>'
-                : '<tr><td colspan="4"><i class="green check circle icon"></i> Nothing synced for this rule yet. Add an FQDN, a provider, a static address or a template above.</td></tr>');
-        return;
-    }
-
-    configuredProviders.forEach(id => renderProviderRow($t, id, providers.find(p => p.id === id)));
-    // A rule whose result is not in yet has no res: renderStaticRow reads that
-    // as pending. resultFor can be undefined, `res` above is already defaulted.
-    statics.forEach(s => $t.append(renderStaticRow(s, resultFor(currentRule))));
-
-    fqdns.forEach(fqdn => {
-        const ips = resolved[fqdn];
-        const ok = ips && ips.length > 0;
-        const ipText = ok ? addressCell("fqdn:" + fqdn, ips, "addresses") : '<span class="muted">—</span>';
-        const graceLeft = grace[fqdn];
-        const offlineIPs = offline[fqdn];
-        let statusCls, statusTxt;
-        if (graceLeft) {
-            // DNS is failing but the last known IPs are still whitelisted:
-            // neither ok nor revoked. Show it, so the operator can tell that
-            // access is preserved and for how long.
-            statusCls = "status-grace";
-            statusTxt = statusLabel("hourglass half", "grace") + " — " + esc(graceLeft) + " left";
-        } else if (offlineIPs && offlineIPs.length > 0 && !ok) {
-            // The DDNS positively reports the device unreachable (sentinel-only
-            // answer): checked before ok, so no routable address left never
-            // renders green.
-            statusCls = "status-offline";
-            statusTxt = statusLabel("power off", "offline");
-        } else if (ok) {
-            statusCls = "status-ok"; statusTxt = statusLabel("check circle", "ok");
-        } else if (stateCache && stateCache.last_run) {
-            statusCls = "status-error"; statusTxt = statusLabel("times circle", "unresolved");
-        } else {
-            statusCls = "status-pending"; statusTxt = statusLabel("clock outline", "pending");
-        }
-        $t.append(`
-            <tr>
-                <td><i class="globe icon"></i> ${esc(fqdn)}${graceLeft ? '<div class="graceNote">DNS failing — last known IPs kept until the window closes.</div>' : ""}${(offlineIPs && offlineIPs.length > 0 && !ok) ? '<div class="graceNote">Resolved only into a never-authorise range (' + esc(offlineIPs.join(", ")) + ') — not authorised.</div>' : ""}</td>
-                <td>${ipText}</td>
-                <td class="${statusCls}">${statusTxt}</td>
-                <td><button class="ui icon basic mini red button removeBtn" data-fqdn="${esc(fqdn)}"><i class="trash alternate icon"></i></button></td>
-            </tr>`);
+// Each row's ⋯ is a Semantic dropdown. Remove and Detach ask inside the menu
+// first (rowMenuPick); closing the menu, however it closes, puts its items
+// back.
+function initRowMenus($t) {
+    $t.find(".rowMenu").each(function () {
+        const $dd = $(this);
+        $dd.data("items", $dd.find(".menu").html());
+        // Semantic opens a closed dropdown from the keyboard on ArrowDown only;
+        // with showOnFocus off (below) Enter and Space must open it too. Bound
+        // before Semantic's own handler, and stopped there, so the key that
+        // opens the menu does not also pick its first item.
+        $dd.on("keydown", function (ev) {
+            if ((ev.key === "Enter" || ev.key === " ") && !$dd.hasClass("visible")) {
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+                $dd.dropdown("show");
+            }
+        });
+        // In a narrow frame a table scrolls inside its box, and the box clips
+        // whatever leaves it: a last row's menu opened downward was cut off
+        // (seen at 400 px). Measured against that box instead of the window,
+        // Semantic opens such a menu upward, inside the table.
+        const $box = $dd.closest(".tableScroll");
+        $dd.dropdown({
+            context: $box.length ? $box : window,
+            action: function (text, value) { rowMenuChoice($dd, value); },
+            // The dialog gives the focus back to the ⋯ that opened it; opening
+            // on focus would reopen the menu then, and an open menu holds off
+            // every redraw of its table or heading. Enter, Space and the
+            // arrow keys still open it.
+            showOnFocus: false,
+            // Opened from the keyboard, Enter acts on the first item at once.
+            onShow: function () {
+                if ($dd.find(".menu .item.selected").length === 0) $dd.find(".menu .item").first().addClass("selected");
+            },
+            onHide: function () {
+                if (!$dd.data("pending")) return;
+                $dd.removeData("pending");
+                $dd.find(".menu").html($dd.data("items"));
+                $dd.dropdown("refresh");
+            },
+        });
     });
 }
 
-// The rule view or the template editor, the templates list and the attach
-// control: everything that depends on which of the two is selected.
-function renderMode() {
-    const tpl = editedTemplate();
-    $(".ruleOnly").toggle(!tpl);
-    $(".templateOnly").toggle(!!tpl);
-    if (tpl) {
-        $("#ruleTitle").text("Template: " + tpl.name);
-        if (!$("#templateNameInput").is(":focus")) $("#templateNameInput").val(tpl.name);
-    } else {
-        const info = ruleInfo(currentRule);
-        $("#ruleTitle").text(info ? info.name : currentRule);
+function rowMenuChoice($dd, value) {
+    // On a template's page every change is previewed: the preview is the
+    // confirmation, so the menu asks nothing of its own.
+    const onTemplate = !!currentRoute && currentRoute.kind === "template";
+    const pick = rowMenuPick(value, $dd.data("pending") || null, onTemplate);
+    const kind = $dd.attr("data-kind"), id = $dd.attr("data-value"), name = $dd.attr("data-name");
+    if (pick.confirm) {
+        $dd.data("pending", pick.confirm);
+        $dd.find(".menu").html(rowConfirmItemsHTML(pick.confirm, name));
+        $dd.dropdown("refresh");
+        // The question is taller than the menu it replaces: choose the
+        // direction again, or the confirmation can leave the table's box.
+        $dd.dropdown("set direction");
+        // The keyboard's place in the menu: on the action, Enter confirms.
+        $dd.find(".menu .item").removeClass("selected").first().addClass("selected");
+        return;
     }
-    const rules = (stateCache && stateCache.rules) || [];
-    $("#templateList").html(renderTemplateList(stateTemplates(), rules, tpl ? tpl.id : null));
-    const refs = tpl || cfgRule(currentRule) || {};
+    $dd.dropdown("hide");
+    if (!pick.run) return;
+    const rule = currentRule;
+    if (pick.run === "open") {
+        navigateTo({ kind: "template", id: id });
+        return;
+    }
+    if (pick.run === "rename") { startRename(id); return; }
+    if (pick.run === "delete") { deleteTemplate(); return; }
+    if (onTemplate) {
+        const tpl = editedTemplate();
+        if (!tpl) return;
+        const req = templateRowRequest(kind, id, tpl, stateTemplates(), stateProviders());
+        previewChange(req.op, req.params, req.endpoint, req.title);
+        return;
+    }
+    if (pick.run === "detach") {
+        // Detaching a template moves addresses: previewed, as before.
+        previewChange("detach", { rule_id: rule, id: id }, "./api/template/detach",
+            "Detach " + name + " from " + (ruleInfo(rule) || { name: rule }).name);
+        return;
+    }
+    const req = rowRemoveRequest(kind, id, rule);
+    if (req) apiPost(req.endpoint, req.params, () => { notify(req.done, true); loadState(); }, "Remove failed");
+}
+
+// A part is redrawn only when its HTML changes: the poll renders the page
+// every five seconds, and a link the operator has focused with the keyboard
+// keeps its focus across an unchanged poll.
+function drawIfChanged($el, html) {
+    if ($el.data("drawn") === html) return;
+    $el.data("drawn", html);
+    $el.html(html);
+}
+
+// drawIfChanged for a part the operator works in: when the HTML did change,
+// the focused control is found again after the redraw by its data-focus key
+// (every focusable element the renderers draw carries one). Returns whether it
+// drew, so the caller initialises what the new HTML holds. The one
+// focus-keeping redraw: the page's parts and the sidebar's (router.js) both
+// go through it.
+function drawKeepingFocus($el, html) {
+    if ($el.data("drawn") === html) return false;
+    const active = document.activeElement;
+    const focusKey = active && $el[0] && $.contains($el[0], active) ? active.getAttribute("data-focus") : null;
+    drawIfChanged($el, html);
+    if (focusKey) {
+        $el.find("[data-focus]").filter(function () { return this.getAttribute("data-focus") === focusKey; }).first().trigger("focus");
+    }
+    return true;
+}
+
+// The page the route names (router.js shows its parts), the sidebar, and the
+// add box's secondary button: what it offers and what it is called.
+function renderPage() {
+    const onTemplate = !!currentRoute && currentRoute.kind === "template";
+    if (onTemplate) {
+        renderTemplatePage();
+    } else {
+        renderRulePage();
+    }
+    renderNav();
+    const tpl = editedTemplate();
+    const refs = (onTemplate ? tpl : cfgRule(currentRule)) || {};
+    $("#attachSelect > .text").text(attachLabel(onTemplate ? "template" : "rule"));
     populateAttachDropdown(attachChoices(refs, stateTemplates(), stateProviders(), tpl ? tpl.id : null));
 }
 
-function renderCurrent() {
-    renderMode();
-    renderStatusMsg();
-    renderTable();
-    loadEntries();
+// The template's heading (name, rename, summary, its ⋯) and the rules it
+// reaches. The heading is left alone while its menu is open or a rename is in
+// progress (templateHeadingBusy): a redraw would close the one and put the
+// stored name back over the typed one. force draws it anyway, once: the
+// rename's own opening and closing.
+function renderTemplatePage(force) {
+    const tpl = editedTemplate();
+    if (!tpl) {
+        // The route names a template the state has not confirmed yet.
+        drawIfChanged($("#pageHeading"), renderPageHeading("Template", currentTemplate || "", ""));
+        return;
+    }
+    if (renamingTemplate !== null && renamingTemplate !== tpl.id) renamingTemplate = null;
+    const $h = $("#pageHeading");
+    const busy = templateHeadingBusy({ menuOpen: $h.find(".rowMenu.active").length > 0, renamingId: renamingTemplate, tplId: tpl.id });
+    if (force || !busy) {
+        const summary = templateSummary(tpl.id, stateTemplates(), cfgRules(), stateResults(), stateProviders());
+        if (drawKeepingFocus($h, renderTemplateHeading(tpl, summary, { renaming: renamingTemplate === tpl.id }))) initRowMenus($h);
+    }
+    drawKeepingFocus($("#templateReaches"),
+        renderReaches(templateReachChips(tpl.id, cfgRules(), stateTemplates(), stateResults(), rulesCache)));
 }
 
-// "All entries on this rule" is fetched only while its <details> is open, so a
-// closed panel costs the plugin nothing. The height follows through the
-// existing syncFrameHeight observers; nothing here sizes the frame.
+function startRename(id) {
+    renamingTemplate = id;
+    renderTemplatePage(true);
+    $("#pageHeading .tplRenameInput").trigger("focus").trigger("select");
+}
+
+function endRename() {
+    renamingTemplate = null;
+    renderTemplatePage();
+    $("#pageHeading .tplRenameBtn").trigger("focus");
+}
+
+function saveRename() {
+    const tpl = editedTemplate();
+    const name = String($("#pageHeading .tplRenameInput").val() || "").trim();
+    if (!tpl || !name) { notify("Enter a template name", false); return; }
+    // Rules reference a template by id: a rename moves no address.
+    apiPost("./api/template/rename", { id: tpl.id, name: name }, () => {
+        notify("Template renamed", true);
+        renamingTemplate = null;
+        // The field is gone once the state brings the new name: the focus
+        // goes back to the pencil that opened it.
+        loadState().done(() => $("#pageHeading .tplRenameBtn").trigger("focus"));
+    }, "Rename failed");
+}
+
+// Delete is previewed like any template change. A template still in use is
+// refused by the preview itself; the refusal, with who uses the template
+// linked to their pages, is shown in the dialog. Once it is gone the next
+// state answer moves the route to the fallback page.
+function deleteTemplate() {
+    const tpl = editedTemplate();
+    if (!tpl) return;
+    previewChange("template_delete", { id: tpl.id }, "./api/template/delete", "Delete template " + tpl.name, null, function (err) {
+        openDialog("Cannot delete " + tpl.name,
+            renderDeleteRefusal(err, templateReferrerItems(tpl.id, cfgRules(), stateTemplates(), rulesCache)), null, null);
+    });
+}
+
+// The rule's header, its tabs and which tab's pane is shown. Until /api/state
+// answers there is nothing to count, so the header holds only the name. The
+// count to review comes from the entries view once it has loaded for this
+// rule (null until then, which omits it).
+function renderRulePage() {
+    const info = ruleInfo(currentRule);
+    const name = info ? info.name : currentRule;
+    const tab = currentRoute && currentRoute.kind === "rule" ? currentRoute.tab : null;
+    const toReview = entriesShownFor === currentRule ? entriesToReviewCount(entriesViewCache) : null;
+    const summary = ruleHeaderSummary(cfgRule(currentRule), resultFor(currentRule), toReview, stateTemplates());
+    drawKeepingFocus($("#pageHeading"), stateCache
+        ? renderRuleHeading(name, currentRule, summary, ruleSyncMessages(resultFor(currentRule)))
+        : renderPageHeading("Access rule", name, ""));
+    drawKeepingFocus($("#ruleTabs"), renderRuleTabs(currentRule, tab, stateCache ? summary.sources : null, toReview));
+    const onWhitelist = tab === "whitelist";
+    $("#tabSources").toggle(!onWhitelist);
+    $("#tabWhitelist").toggle(onWhitelist);
+}
+
+// The entries are fetched by the poll (pollTick); a render fetches them only
+// when the page's rule is not the one they were last drawn for.
+function renderCurrent() {
+    renderPage();
+    renderStatusMsg();
+    renderTable();
+    if (entriesFetchOnRender(currentRoute, entriesShownFor)) loadEntries();
+}
+
+// The entries of the rule in the route are fetched while a rule page is shown,
+// on either tab: their count to review is in the header and on the tab badge.
+// Never on a template or the settings page (entriesRuleFor). The height
+// follows through the existing syncFrameHeight observers.
 // entriesShownFor is the rule #entriesBody was last drawn for: on a switch the
 // old table is replaced by a placeholder at once, never left under the new
-// rule's title until the fetch answers.
+// rule's title until the fetch answers, and the filter goes back to All.
 let entriesShownFor = null;
+let entriesViewCache = null;     // the last view loaded for entriesShownFor
+let entriesFilterChoice = "all"; // the filter the operator picked on this rule
+// Each request is numbered as it is sent; an answer older than the one drawn
+// (two in flight, answering out of order) is dropped (entriesAnswerApplies).
+let entriesSeq = 0;
+let entriesDrawnSeq = 0;
 function loadEntries() {
-    if (!$("#entriesView").prop("open")) return;
-    const rule = currentRule;
+    const rule = entriesRuleFor(currentRoute);
+    if (!rule) return;
     if (entriesShownFor !== rule) {
         entriesShownFor = rule;
-        $("#entriesBody").html(renderEntriesLoading());
+        entriesViewCache = null;
+        entriesFilterChoice = "all";
+        drawIfChanged($("#entriesBody"), renderEntriesLoading());
     }
+    const seq = ++entriesSeq;
+    const applies = () => entriesAnswerApplies(rule, seq, entriesRuleFor(currentRoute), entriesDrawnSeq);
     apiGet("./api/entries?rule_id=" + encodeURIComponent(rule), function (view) {
-        if (rule !== currentRule) return;
-        $("#entriesBody").html(renderEntries(view));
+        if (!applies()) return;
+        entriesDrawnSeq = seq;
+        entriesViewCache = view;
+        drawEntries();
+        renderRulePage();
     }, function (err) {
-        if (err && rule === currentRule) $("#entriesBody").html(renderEntriesError(err));
+        if (!err || !applies()) return;
+        entriesDrawnSeq = seq;
+        entriesViewCache = null;
+        drawIfChanged($("#entriesBody"), renderEntriesError(err));
+        renderRulePage();
     });
+}
+
+// The entries view, drawn only when its HTML changes, so an unchanged poll
+// leaves the focus and the chosen filter alone; after a redraw the focused
+// button (a filter, Adopt, Release) is found again by its data-focus key.
+function drawEntries() {
+    drawKeepingFocus($("#entriesBody"), renderEntries(entriesViewCache, { filter: entriesFilterChoice }));
 }
 
 function loadRules() {
     return apiGet("./api/rules", function (rules) {
         rulesCache = Array.isArray(rules) ? rules : [];
-        populateRuleDropdown();
+        syncRoute();
         renderCurrent();
     }, setRulesUnavailable);
 }
@@ -451,27 +475,14 @@ function loadRules() {
 function loadState() {
     return apiGet("./api/state", function (state) {
         stateCache = state;
-        if (!$("#intervalInput").is(":focus")) {
-            $("#intervalInput").val(state.interval_seconds);
-        }
-        if (!$("#dnsServersInput").is(":focus")) {
-            $("#dnsServersInput").val((state.dns_servers || []).join(", "));
-        }
-        if (!$("#graceInput").is(":focus")) {
-            $("#graceInput").val(state.grace_seconds);
-        }
-        if (!$("#unroutableInput").is(":focus")) {
-            $("#unroutableInput").val((state.unroutable_cidrs || []).join(", "));
-        }
-        if (!$("#providerIntervalInput").is(":focus")) {
-            $("#providerIntervalInput").val(state.provider_interval_seconds);
-        }
-        // A template deleted elsewhere (or by this panel) leaves the editor.
-        if (currentTemplate && !editedTemplate()) currentTemplate = null;
-        $("#lastRun").text(state.last_run ? "Last sync: " + new Date(state.last_run).toLocaleString() : "No sync yet");
+        syncSettingsFromState(state);
+        // The route is checked against the state on every answer: a template
+        // deleted elsewhere, or a missing route on the first answer, moves the
+        // page to the fallback, and that page is drawn whole.
+        if (syncRoute()) { renderCurrent(); return; }
         // The first paint (loadRules) precedes this answer, so a message that
         // depends on the state — the schema-too-new banner — is drawn here.
-        renderMode();
+        renderPage();
         renderStatusMsg();
         renderTable();
     }, setUnreachable);
@@ -481,9 +492,8 @@ function loadState() {
 // template does not have yet; the provider registry comes from /api/state, so
 // the panel knows no provider by name of its own.
 //
-// Unlike populateRuleDropdown, this runs on every 5s poll (loadState), not
-// once at startup, so it cannot unconditionally tear the control down and
-// rebuild it the way that one does: the guard below turns every poll whose
+// This runs on every 5s poll (loadState), not once at startup, so it cannot
+// unconditionally tear the control down and rebuild it: the guard below turns every poll whose
 // choices did not change into a no-op comparison instead of an init call that
 // would fight the operator for a menu they currently have open or a value
 // they just picked.
@@ -498,11 +508,20 @@ function populateAttachDropdown(choices) {
     }
     attachDropdownValues = values;
 
-    const current = attachDropdownReady ? $("#attachSelect").dropdown("get value") : null;
-    $("#attachMenu").html(renderAttachMenu(choices));
+    $("#attachMenu").html(choices.length > 0
+        ? renderAttachMenu(choices)
+        : '<div class="disabled item">Nothing left to attach</div>');
 
     if (!attachDropdownReady) {
-        $("#attachSelect").dropdown();
+        // A button that opens a menu: picking an item attaches it at once, and
+        // the button keeps its own label (a custom action replaces Semantic's,
+        // which would write the item's text into the button).
+        $("#attachSelect").dropdown({
+            action: function (text, value) {
+                $("#attachSelect").dropdown("hide");
+                attachChoice(value);
+            },
+        });
         attachDropdownReady = true;
     } else {
         // The menu items changed under an already-initialised dropdown:
@@ -510,38 +529,182 @@ function populateAttachDropdown(choices) {
         // which would reset any menu the operator has open right now.
         $("#attachSelect").dropdown("refresh");
     }
-    if (current && choices.some(c => c.value === current)) {
-        $("#attachSelect").dropdown("set selected", current);
-    } else {
-        $("#attachSelect").dropdown("clear");
-    }
 }
 
-// --- confirmation panel and previews ------------------------------------
-//
-// Drawn in the page rather than as a modal: the frame is floored to the
-// panel's own height, so a fixed overlay centres itself in a box thousands of
-// pixels tall, and the sandbox (no allow-modals) silently answers confirm()
-// with false. The panel grows the content, and the existing floor follows.
-let dialogConfirm = null;
-let dialogSeq = 0; // which content the panel shows: a job's poll stops when it changes
+// Attaches the "template:<id>" or "provider:<id>" picked in the attach menu to
+// the rule or template shown. A provider on a rule is added directly; every
+// other attach is previewed first.
+function attachChoice(value) {
+    if (!value || value.indexOf(":") < 0) return;
+    if (!currentTemplate && !currentRule) return;
+    const sep = value.indexOf(":");
+    const kind = value.slice(0, sep), id = value.slice(sep + 1);
+    if (kind === "provider" && !currentTemplate) {
+        apiPost("./api/provider/add", { rule_id: currentRule, provider: id },
+            () => { notify("Provider added", true); loadState(); }, "Add failed");
+        return;
+    }
+    const target = editedTemplate() ? editedTemplate().name : (ruleInfo(currentRule) || { name: currentRule }).name;
+    if (kind === "provider") {
+        previewChange("source_add", { template_id: currentTemplate, kind: "provider", value: id }, "./api/source/add",
+            "Add " + id + " to " + target);
+        return;
+    }
+    previewChange("attach", $.extend(editTarget(), { id: id }), "./api/template/attach",
+        currentTemplate
+            ? "Include " + templateName(id, stateTemplates()) + " in " + target
+            : "Attach " + templateName(id, stateTemplates()) + " to " + target);
+}
 
-function openDialog(title, bodyHTML, confirmLabel, onConfirm) {
+// --- the settings page --------------------------------------------------
+//
+// The page is static HTML; what changes is the fields' values, which are
+// outlined while they differ from the stored ones, the unsaved count, and the
+// line under each field after a Save. The 5s poll goes through
+// settingsAfterPoll: a field the operator changed or is in keeps what is on
+// screen. While a Save runs the poll leaves the form alone; the run ends with
+// a fresh state.
+let settingsInitial = null; // the stored values, from the last state answer
+let settingsResults = {};   // field -> what the last Save did with it
+let settingsSaving = false;
+
+function settingsEdited() {
+    const out = {};
+    SETTINGS_FIELDS.forEach(f => { out[f.key] = String($("#" + f.input).val() || ""); });
+    return out;
+}
+
+function focusedSettingKey() {
+    const a = document.activeElement;
+    const f = a ? SETTINGS_FIELDS.find(x => x.input === a.id) : null;
+    return f ? f.key : null;
+}
+
+function setSettingValues(values) {
+    SETTINGS_FIELDS.forEach(f => {
+        const $el = $("#" + f.input);
+        if ($el.val() !== values[f.key]) $el.val(values[f.key]);
+    });
+}
+
+function syncSettingsFromState(state) {
+    if (settingsSaving) return;
+    const fresh = settingsFromState(state);
+    const r = settingsAfterPoll(settingsInitial || settingsEdited(), settingsEdited(), fresh, focusedSettingKey());
+    settingsInitial = r.initial;
+    setSettingValues(r.edited);
+    renderSettings();
+}
+
+function settingsDirtyCount() {
+    return settingsInitial ? dirtyFields(settingsInitial, settingsEdited()).length : 0;
+}
+
+function renderSettings() {
+    const dirty = settingsInitial ? dirtyFields(settingsInitial, settingsEdited()) : [];
+    SETTINGS_FIELDS.forEach(f => {
+        const $field = $('#pageSettings .settingField[data-field="' + f.key + '"]');
+        $field.toggleClass("settingDirty", dirty.includes(f.key));
+        const html = settingResultHTML(settingsResults[f.key] || null);
+        const $res = $field.find(".settingResult");
+        if ($res.data("drawn") !== html) { $res.data("drawn", html); $res.html(html); }
+    });
+    $("#settingsUnsaved").text(settingsSaving ? "Saving…" : unsavedLabel(dirty.length));
+    $("#saveSettingsBtn").prop("disabled", settingsSaving || dirty.length === 0).toggleClass("loading", settingsSaving);
+    $("#discardSettingsBtn").prop("disabled", settingsSaving || dirty.length === 0);
+}
+
+// Runs the plan through the existing routes, one at a time. A saved field
+// becomes the stored value at once, so it stops counting as unsaved even
+// before the state answers; a refused one keeps what the operator typed.
+function runSettingsSave(plan, edited) {
+    settingsSaving = true;
+    settingsResults = {};
+    renderSettings();
+    runSavePlan(plan, function (step, cb) {
+        apiPost(step.endpoint, step.payload, function () {
+            settingsInitial = Object.assign({}, settingsInitial, { [step.field]: edited[step.field] });
+            cb(null);
+        }, "Save failed", function (err) { cb(err || "Save failed"); });
+    }, function (results) {
+        settingsSaving = false;
+        results.forEach(r => { settingsResults[r.field] = r; });
+        renderSettings();
+        if (results.every(r => r.status === "saved")) notify(results.length === 1 ? "Setting saved" : "Settings saved", true);
+        loadState();
+        // A route change made during the save waited for it: follow it now,
+        // through the guard again (a refused field still asks).
+        const target = settingsLeaveAfterSave;
+        settingsLeaveAfterSave = null;
+        if (target !== null && target !== location.hash) location.hash = target;
+    });
+}
+
+// Never while a save runs: its remaining steps would still send the values
+// the form had just been put back from.
+function discardSettings() {
+    if (!settingsInitial || settingsSaving) return;
+    settingsResults = {};
+    setSettingValues(settingsInitial);
+    renderSettings();
+}
+
+// Called by the router before it follows a hash change (a sidebar link, a
+// link in a page, the address bar). Leaving the settings page with unsaved
+// changes asks first: the hash is put back to the settings page, without a
+// history entry, and the dialog offers Stay or Discard; Discard goes on to
+// where the operator was going. Nothing is asked when the whole page
+// unloads: the sandbox has no modals.
+// While a save is in flight the change waits for it (leaveSettingsDecision):
+// the hash goes back to the settings page and runSettingsSave follows the
+// target once the save has ended.
+let settingsLeaveAfterSave = null;
+function routeChangeAllowed() {
+    const next = parseRoute(location.hash);
+    const n = settingsDirtyCount();
+    const decision = leaveSettingsDecision(currentRoute, next, n, settingsSaving);
+    if (decision === "go") return true;
+    const target = location.hash;
+    if (window.history && history.replaceState) history.replaceState(null, "", routeHref(currentRoute));
+    if (decision === "wait") {
+        settingsLeaveAfterSave = target;
+        notify("Saving the settings — the page changes once the save ends", true);
+        return false;
+    }
+    openDialog("Leave the settings page?",
+        "<p>" + esc(unsavedLabel(n)) + " will be lost. Save them first, or discard them.</p>",
+        "Discard", function () {
+            discardSettings();
+            closeDialog();
+            location.hash = target;
+        }, "Stay");
+    return false;
+}
+
+// --- the dialog and previews -------------------------------------------
+//
+// One dialog for every confirmation, preview and job: dialog.js shows it in
+// the band of the frame the operator can see (the frame is floored to the
+// panel's height, so a fixed overlay would centre itself far from them), and
+// the sandbox (no allow-modals) silently answers confirm() with false.
+// Escape and a click on the overlay are Cancel.
+let dialogConfirm = null;
+let dialogSeq = 0; // which content the dialog shows: a job's poll stops when it changes
+
+function openDialog(title, bodyHTML, confirmLabel, onConfirm, cancelLabel) {
     dialogSeq++;
     $("#dialogTitle").text(title);
     $("#dialogBody").html(bodyHTML);
     dialogConfirm = onConfirm || null;
     $("#dialogConfirmBtn").text(confirmLabel || "Confirm").toggle(!!onConfirm).prop("disabled", false);
-    $("#dialogCancelBtn").text(onConfirm ? "Cancel" : "Close");
-    $("#dialogPanel").show();
-    const el = document.getElementById("dialogPanel");
-    if (el && el.scrollIntoView) el.scrollIntoView({ block: "start" });
+    $("#dialogCancelBtn").text(cancelLabel || (onConfirm ? "Cancel" : "Close"));
+    showDialog(closeDialog);
 }
 
 function closeDialog() {
     dialogSeq++;
     dialogConfirm = null;
-    $("#dialogPanel").hide();
+    hideDialog();
     $("#dialogBody").empty();
 }
 
@@ -549,10 +712,12 @@ function closeDialog() {
 // through here: preview first, then confirm with the preview's revision, so
 // what is saved is what the operator read. A rule-target single source change
 // keeps the direct flow.
-function previewChange(op, params, endpoint, title, done) {
+// onFail, when given, is called with a refused preview's error (a template
+// delete in use shows it in the dialog).
+function previewChange(op, params, endpoint, title, done, onFail) {
     apiPost("./api/preview", $.extend({ op: op }, params), function (preview) {
         openPreview(op, params, endpoint, title, preview, done);
-    }, "Preview failed");
+    }, "Preview failed", onFail);
 }
 
 function ruleNameOf(id) { const r = ruleInfo(id); return r ? r.name : null; }
@@ -630,63 +795,90 @@ function confirmChange(endpoint, params, revision, done) {
 }
 
 $(function () {
-    $("#addFqdnBtn").on("click", function () {
-        const fqdn = $("#fqdnInput").val().trim();
-        if (!currentRule || !fqdn) { notify("Enter a FQDN", false); return; }
-        if (currentTemplate) {
-            previewChange("source_add", { template_id: currentTemplate, kind: "fqdn", value: fqdn }, "./api/source/add",
-                "Add " + fqdn + " to " + editedTemplate().name, () => $("#fqdnInput").val(""));
+    // One field for FQDNs and static addresses. classifySource picks the
+    // route; the server validates, so anything it refuses comes back with its
+    // own message. A template target is previewed first, as before.
+    $("#sourceInput").on("input", function () {
+        $("#sourceNoteInput").prop("disabled", !noteEnabled($(this).val()));
+    });
+
+    $("#addSourceBtn").on("click", function () {
+        const value = $("#sourceInput").val().trim();
+        const req = addRequest(value, $("#sourceNoteInput").val(), editTarget());
+        if (!req) { notify("Enter a hostname, an address or a CIDR", false); return; }
+        const clear = () => {
+            $("#sourceInput").val("");
+            $("#sourceNoteInput").val("").prop("disabled", true);
+        };
+        if (req.preview) {
+            previewChange(req.op, req.params, req.endpoint, "Add " + value + " to " + (editedTemplate() || { name: currentTemplate }).name, clear);
             return;
         }
-        apiPost("./api/fqdn/add", { rule_id: currentRule, fqdn: fqdn },
-            () => { $("#fqdnInput").val(""); notify("FQDN added", true); loadState(); }, "Add failed");
+        apiPost(req.endpoint, req.params, resp => {
+            clear();
+            // The server stores a static address in canonical form; say so
+            // when it is not what was typed, or the row would look like a
+            // different entry.
+            notify(req.params.cidr
+                ? (resp && resp.cidr && resp.cidr !== value ? "saved as " + resp.cidr : "Static address added")
+                : "FQDN added", true);
+            loadState();
+        }, "Add failed");
     });
 
-    $("#fqdnTable").on("click", ".removeBtn", function () {
-        const fqdn = $(this).attr("data-fqdn");
-        apiPost("./api/fqdn/remove", { rule_id: currentRule, fqdn: fqdn },
-            () => { notify("FQDN removed", true); loadState(); }, "Remove failed");
+    $("#sourceInput, #sourceNoteInput").on("keydown", function (ev) {
+        if (ev.key === "Enter") { ev.preventDefault(); $("#addSourceBtn").trigger("click"); }
     });
 
-    $("#saveIntervalBtn").on("click", function () {
-        apiPost("./api/interval", { seconds: $("#intervalInput").val() },
-            () => notify("Interval saved", true), "Save failed");
+    $("#howtoBtn").on("click", function () {
+        openDialog("How the sync works", renderHowto(), null, null);
     });
 
-    $("#saveDnsServersBtn").on("click", function () {
-        apiPost("./api/dns-servers", { servers: $("#dnsServersInput").val() },
-            () => { notify("DNS servers saved", true); loadState(); }, "Save failed");
+    // A template row's disclosure: its sources, indented under it.
+    $("#fqdnTable").on("click", ".tplToggle", function () {
+        const key = currentRule + "\u0000" + $(this).attr("data-id");
+        if (expandedTemplates.has(key)) expandedTemplates.delete(key); else expandedTemplates.add(key);
+        renderTable();
     });
 
-    $("#saveGraceBtn").on("click", function () {
-        apiPost("./api/grace", { seconds: $("#graceInput").val() },
-            () => { notify("Grace window saved", true); loadState(); }, "Save failed");
-    });
-
-    $("#saveUnroutableBtn").on("click", function () {
-        const cidrs = $("#unroutableInput").val();
+    // --- the settings page (settings.js) ---
+    // One Save: the changed fields, through their own routes, in page order.
+    // Clearing a non-empty never-authorise list is the only change here that
+    // can turn an access-control protection off: it authorises every resolved
+    // address, sentinels included. It is confirmed in the dialog first (not
+    // with confirm(): the sandboxed frame has no allow-modals, so confirm()
+    // answered false and the list could never be cleared at all).
+    $("#saveSettingsBtn").on("click", function () {
+        if (settingsSaving || !settingsInitial) return;
+        const edited = settingsEdited();
+        const plan = savePlan(settingsInitial, edited);
+        if (plan.length === 0) return;
         const stored = (stateCache && stateCache.unroutable_cidrs) || [];
-        // Mirrors ParseCIDRList (config.go): split on commas, trim, drop
-        // blanks. A trim()==="" check alone misses separator-only input like
-        // "," — that also parses down to an empty list server-side, so it
-        // would clear the blocklist with no confirmation.
-        const willBeEmpty = cidrs.split(",").every(part => part.trim() === "");
-        // Blanking this field is the only one-click control on this panel that
-        // can turn off an access-control protection: it authorises every
-        // resolved address, sentinels included. Only confirm the case that
-        // actually changes something — clearing a list that was non-empty.
-        // In the page, not with confirm(): the sandboxed frame has no
-        // allow-modals, so confirm() answered false and the list could never
-        // be cleared at all.
-        const save = () => apiPost("./api/unroutable", { cidrs: cidrs },
-            () => { closeDialog(); notify("Never-authorise list saved", true); loadState(); }, "Save failed", closeDialog);
-        if (willBeEmpty && stored.length > 0) {
+        if (plan.some(step => step.field === "unroutable") && clearingUnroutableNeedsConfirmation(stored, edited.unroutable)) {
             openDialog("Clear the never-authorise list?",
                 "<p>This clears the never-authorise list. Every address a name resolves to and every range a provider publishes, " +
-                "sentinel addresses like 192.0.2.1 included, will be authorised.</p>", "Clear the list", save);
+                "sentinel addresses like 192.0.2.1 included, will be authorised.</p>", "Clear the list",
+                function () { closeDialog(); runSettingsSave(plan, edited); });
             return;
         }
-        save();
+        runSettingsSave(plan, edited);
+    });
+
+    $("#discardSettingsBtn").on("click", discardSettings);
+
+    // An edit clears what the last Save said about that field.
+    $("#pageSettings").on("input", "input, textarea", function () {
+        const f = SETTINGS_FIELDS.find(x => x.input === this.id);
+        if (f) delete settingsResults[f.key];
+        renderSettings();
+    });
+
+    // The long help of a field, in the dialog.
+    $("#pageSettings").on("click", ".settingMore", function (ev) {
+        ev.preventDefault();
+        const key = $(this).attr("data-help");
+        const help = SETTINGS_HELP[key];
+        if (help) openDialog(help.title, settingHelpHTML(key), null, null);
     });
 
     // Fill the field with the built-in list, keeping any custom range the
@@ -698,98 +890,44 @@ $(function () {
             notify("Built-in list not available yet — wait for the next refresh", false);
             return;
         }
-        const current = $("#unroutableInput").val().split(",")
-            .map(s => s.trim()).filter(s => s !== "");
-        const merged = current.concat(defaults.filter(d => !current.includes(d)));
-        $("#unroutableInput").val(merged.join(", "));
-        notify(merged.length === current.length
+        const merged = withBuiltInRanges($("#unroutableInput").val(), defaults);
+        $("#unroutableInput").val(merged.value).trigger("input");
+        notify(merged.added === 0
             ? "The built-in ranges were already in the list"
             : "Built-in ranges filled in — review, then Save", true);
     });
 
-    $("#attachBtn").on("click", function () {
-        // A native <select> reads with .val(); this control is the same
-        // selection-dropdown markup as #ruleSelector, so its value comes
-        // from Semantic's own API instead.
-        const value = $("#attachSelect").dropdown("get value");
-        if (!currentRule || !value) { notify("Choose a template or a provider", false); return; }
-        const sep = value.indexOf(":");
-        const kind = value.slice(0, sep), id = value.slice(sep + 1);
-        const clear = () => $("#attachSelect").dropdown("clear");
-        if (kind === "provider" && !currentTemplate) {
-            apiPost("./api/provider/add", { rule_id: currentRule, provider: id },
-                () => { clear(); notify("Provider added", true); loadState(); }, "Add failed");
-            return;
-        }
-        const target = editedTemplate() ? editedTemplate().name : (ruleInfo(currentRule) || { name: currentRule }).name;
-        if (kind === "provider") {
-            previewChange("source_add", { template_id: currentTemplate, kind: "provider", value: id }, "./api/source/add",
-                "Add " + id + " to " + target, clear);
-            return;
-        }
-        previewChange("attach", $.extend(editTarget(), { id: id }), "./api/template/attach",
-            "Attach " + templateName(id, stateTemplates()) + " to " + target, clear);
-    });
-
-    // Detaching a template from a rule is previewed. A provider is removed
-    // from its row in the sources table.
-    $("#appliedSets").on("click", ".detachSet", function () {
-        const id = $(this).attr("data-id");
-        previewChange("detach", { rule_id: currentRule, id: id }, "./api/template/detach",
-            "Detach " + templateName(id, stateTemplates()) + " from " + (ruleInfo(currentRule) || { name: currentRule }).name);
-    });
-
     // --- templates ---
-    $("#templateList").on("click", ".templateItem", function () {
-        currentTemplate = $(this).attr("data-id");
-        renderCurrent();
-    });
-
-    $("#closeTemplateBtn").on("click", function () {
-        currentTemplate = null;
-        renderCurrent();
-    });
-
+    // A template is opened from the sidebar, which links to its route.
     $("#newTemplateBtn").on("click", function () {
         const name = $("#newTemplateInput").val().trim();
         if (!name) { notify("Enter a template name", false); return; }
         // Creating an empty template changes no whitelist: no preview.
         apiPost("./api/template/create", { name: name }, resp => {
             $("#newTemplateInput").val("");
+            showNewTemplateForm(false);
             notify("Template created", true);
-            loadState().done(() => { if (resp && resp.id) { currentTemplate = resp.id; renderCurrent(); } });
+            // After the state that knows it, or the route would not resolve.
+            loadState().done(() => { if (resp && resp.id) navigateTo({ kind: "template", id: resp.id }); });
         }, "Create failed");
     });
 
-    $("#renameTemplateBtn").on("click", function () {
-        const name = $("#templateNameInput").val().trim();
-        if (!currentTemplate || !name) { notify("Enter a template name", false); return; }
-        // Rules reference a template by id: a rename moves no address.
-        apiPost("./api/template/rename", { id: currentTemplate, name: name },
-            () => { notify("Template renamed", true); loadState(); }, "Rename failed");
+    // The template's name, edited in its heading: the pencil (or Rename in
+    // its ⋯) opens the field, Save or Enter renames, Cancel or Escape puts
+    // the name back.
+    $("#pageHeading").on("click", ".tplRenameBtn", function () {
+        if (currentTemplate) startRename(currentTemplate);
+    });
+    $("#pageHeading").on("click", ".tplRenameSave", saveRename);
+    $("#pageHeading").on("click", ".tplRenameCancel", endRename);
+    $("#pageHeading").on("keydown", ".tplRenameInput", function (ev) {
+        if (ev.key === "Enter") { ev.preventDefault(); saveRename(); }
+        if (ev.key === "Escape") { ev.preventDefault(); endRename(); }
     });
 
-    // A template still in use is refused by the preview itself, naming who
-    // uses it; that refusal is what the operator reads.
-    $("#deleteTemplateBtn").on("click", function () {
-        const tpl = editedTemplate();
-        if (!tpl) return;
-        previewChange("template_delete", { id: tpl.id }, "./api/template/delete", "Delete template " + tpl.name,
-            () => { currentTemplate = null; });
-    });
-
-    $("#templateTable").on("click", ".tplRemoveBtn", function () {
-        const tpl = editedTemplate();
-        if (!tpl) return;
-        const kind = $(this).attr("data-kind"), value = $(this).attr("data-value");
-        if (kind === "template") {
-            previewChange("detach", { template_id: tpl.id, id: value }, "./api/template/detach",
-                "Detach " + templateName(value, stateTemplates()) + " from " + tpl.name);
-            return;
-        }
-        previewChange("source_remove", { template_id: tpl.id, kind: kind, value: value }, "./api/source/remove",
-            "Remove " + value + " from " + tpl.name);
-    });
+    // A link in the dialog (a refused delete names who uses the template)
+    // goes to that page, and the dialog is done.
+    $("#dialogBody").on("click", "a[href^='#']", closeDialog);
 
     $("#dialogConfirmBtn").on("click", function () {
         if (!dialogConfirm) return;
@@ -799,11 +937,17 @@ $(function () {
     });
     $("#dialogCancelBtn").on("click", closeDialog);
 
+    // The filter of the effective whitelist: client-side over the loaded view.
+    $("#entriesBody").on("click", "[data-filter]", function () {
+        entriesFilterChoice = $(this).attr("data-filter");
+        drawEntries();
+    });
+
     // Adopt and Release in the rule view: each queues a job on the sync loop.
     $("#entriesBody").on("click", ".adoptBtn, .releaseBtn", function () {
         const adopt = $(this).hasClass("adoptBtn");
         const cidr = $(this).attr("data-cidr");
-        const rule = currentRule;
+        const rule = entriesShownFor;
         const $btn = $(this).prop("disabled", true);
         // Re-enabled on a refusal, so the operator can try again; on success
         // the next repaint of the view replaces the button anyway.
@@ -822,52 +966,19 @@ $(function () {
         });
     });
 
-    $("#addStaticBtn").on("click", function () {
-        const cidr = $("#staticCidrInput").val().trim();
-        if (!currentRule || !cidr) { notify("Enter an address or a CIDR", false); return; }
-        if (currentTemplate) {
-            previewChange("source_add", { template_id: currentTemplate, kind: "static", value: cidr, note: $("#staticNoteInput").val().trim() },
-                "./api/source/add", "Add " + cidr + " to " + editedTemplate().name,
-                () => { $("#staticCidrInput").val(""); $("#staticNoteInput").val(""); });
-            return;
-        }
-        apiPost("./api/static/add", { rule_id: currentRule, cidr: cidr, note: $("#staticNoteInput").val().trim() },
-            resp => {
-                $("#staticCidrInput").val(""); $("#staticNoteInput").val("");
-                // The server stores the canonical form; say so when it is not
-                // what was typed, or the row would look like a different entry.
-                notify(resp && resp.cidr && resp.cidr !== cidr ? "saved as " + resp.cidr : "Static address added", true);
-                loadState();
-            }, "Add failed");
-    });
-
-    $("#fqdnTable").on("click", ".removeStaticBtn", function () {
-        const cidr = $(this).attr("data-cidr");
-        apiPost("./api/static/remove", { rule_id: currentRule, cidr: cidr },
-            () => { notify("Static address removed", true); loadState(); }, "Remove failed");
-    });
-
-    // Remember which address lists are open, so the next repaint restores them.
-    // Delegated because renderTable replaces every row on the five-second poll,
-    // which would otherwise close a list the operator is in the middle of
-    // reading. "toggle" does not bubble, hence the capture phase.
-    document.getElementById("fqdnTable").addEventListener("toggle", function (ev) {
+    // Remember which address lists are open, so a redraw restores them; the
+    // redraw that follows at once makes the drawn HTML say so too, or the next
+    // changed poll would find it stale. "toggle" does not bubble, hence the
+    // capture phase.
+    const rememberAddrs = function (ev) {
         const el = ev.target;
         if (!el.classList || !el.classList.contains("addrs")) return;
         const key = el.getAttribute("data-key");
         if (el.open) { expandedSources.add(key); } else { expandedSources.delete(key); }
-    }, true);
-
-    $("#fqdnTable").on("click", ".removeProviderBtn", function () {
-        const provider = $(this).attr("data-provider");
-        apiPost("./api/provider/remove", { rule_id: currentRule, provider: provider },
-            () => { notify("Provider removed", true); loadState(); }, "Remove failed");
-    });
-
-    $("#saveProviderIntervalBtn").on("click", function () {
-        apiPost("./api/provider-interval", { seconds: $("#providerIntervalInput").val() },
-            () => { notify("Provider refresh interval saved", true); loadState(); }, "Save failed");
-    });
+        renderTable();
+    };
+    document.getElementById("fqdnTable").addEventListener("toggle", rememberAddrs, true);
+    document.getElementById("templateTable").addEventListener("toggle", rememberAddrs, true);
 
     $("#refreshBtn").on("click", function () {
         // /api/refresh has no application error path of its own — it always
@@ -877,13 +988,19 @@ $(function () {
             () => { notify("Refresh triggered", true); loadRules(); setTimeout(loadState, 600); }, "Refresh failed");
     });
 
-    $("#entriesView").on("toggle", loadEntries);
-
+    startRouter();
     loadRules().always(loadState);
-    setInterval(loadState, 5000);
-    setInterval(loadEntries, 5000);
+    setInterval(pollTick, 5000);
     startFrameHeightSync();
+    startTableScrollMarks();
 });
+
+// The poll: the state, and the entries of the rule on screen (none on a
+// template or the settings page), one fetch of each per cycle.
+function pollTick() {
+    loadState();
+    loadEntries();
+}
 
 // --- iframe height ------------------------------------------------------
 //
@@ -997,6 +1114,33 @@ function releaseFrameHeight(e) {
     if (e && e.persisted) return;
     const frame = pluginFrame();
     if (frame && frame.style) frame.style.minHeight = "";
+}
+
+// A table scrolls sideways inside its own box (.tableScroll), and only while
+// it is wider than the box: a box that scrolls also clips, and a row's ⋯ menu
+// opens below its row, so a box that fits stays unclipped.
+function markScrollingTables() {
+    document.querySelectorAll(".tableScroll").forEach(function (box) {
+        const table = box.querySelector("table");
+        box.classList.toggle("overflowing", !!table && table.scrollWidth > box.clientWidth + 1);
+    });
+}
+
+// Re-measured when a page or a tab is drawn or shown (the router shows them
+// through their style attribute) and when the frame is resized.
+function startTableScrollMarks() {
+    let queued = false;
+    const queue = function () {
+        if (queued) return;
+        queued = true;
+        requestAnimationFrame(function () { queued = false; markScrollingTables(); });
+    };
+    const main = document.getElementById("pageMain");
+    if (main && window.MutationObserver) {
+        new MutationObserver(queue).observe(main, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
+    }
+    window.addEventListener("resize", queue);
+    queue();
 }
 
 function startFrameHeightSync() {

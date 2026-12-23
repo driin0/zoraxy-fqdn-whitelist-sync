@@ -1,0 +1,205 @@
+// FQDN Whitelist Sync — the rule page: its header, the single add field and
+// the two tabs.
+//
+// Pure functions, like nav.js: they take the configured rule and its last
+// ReconcileResult and return plain data or HTML strings, so node can run them
+// from the Go tests. The rule name is Zoraxy's and the id is anything: both go
+// through esc(), and the id reaches a href URI-encoded through routeHref.
+//
+// In the browser html.js, nav.js and sources.js are globals loaded before this
+// file; under node they are required.
+
+const rpDeps = (typeof module !== "undefined" && module.exports)
+    ? Object.assign({}, require("./html.js"), require("./nav.js"), require("./sources.js"))
+    : null;
+const rpEsc = s => (rpDeps ? rpDeps.esc : esc)(s);
+const rpRank = s => (rpDeps ? rpDeps.severityRank : severityRank)(s);
+const rpLevel = s => (rpDeps ? rpDeps.stateLevel : stateLevel)(s);
+const rpDot = l => (rpDeps ? rpDeps.dotHTML : dotHTML)(l);
+const rpHref = r => (rpDeps ? rpDeps.routeHref : routeHref)(r);
+const rpEffective = (c, t) => (rpDeps ? rpDeps.effectiveSources : effectiveSources)(c, t);
+const rpSourceStatus = (s, r) => (rpDeps ? rpDeps.sourceStatus : sourceStatus)(s, r, [], undefined);
+const rpUnowned = r => (rpDeps ? rpDeps.unownedErrors : unownedErrors)(r);
+
+// --- the add field ------------------------------------------------------------
+
+// What the one add field holds: "static" for an IPv4 address or CIDR (a
+// dotted quad, optionally with /n) or anything with a colon (IPv6, with or
+// without a prefix length); "fqdn" otherwise. This only picks the route: the
+// server stays the validator, so "999.1.1.1" goes to statics and "exa mple" to
+// FQDNs, and each is refused there with the server's own message.
+const IPV4_OR_CIDR = /^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/;
+
+function classifySource(raw) {
+    const v = String(raw == null ? "" : raw).trim();
+    if (IPV4_OR_CIDR.test(v) || v.indexOf(":") >= 0) return "static";
+    return "fqdn";
+}
+
+// The note belongs to a static address: it is offered only while the input
+// reads as one.
+function noteEnabled(raw) {
+    return classifySource(raw) === "static";
+}
+
+// What Add sends for the input, the note and the page's target ({rule_id} or
+// {template_id}), or null when there is nothing to send. On a rule the change
+// goes straight to its route; on a template it is previewed first (preview:
+// true) and confirmed against api/source/add. The note goes only with a static
+// address: one typed while the input read as an address is dropped once the
+// input has become a hostname.
+function addRequest(value, note, target) {
+    const v = String(value == null ? "" : value).trim();
+    const t = target || {};
+    if (!v || (!t.rule_id && !t.template_id)) return null;
+    const isStatic = classifySource(v) === "static";
+    const n = String(note == null ? "" : note).trim();
+    if (t.template_id) {
+        const params = { template_id: t.template_id, kind: isStatic ? "static" : "fqdn", value: v };
+        if (isStatic) params.note = n;
+        return { preview: true, op: "source_add", endpoint: "./api/source/add", params: params };
+    }
+    return isStatic
+        ? { preview: false, endpoint: "./api/static/add", params: { rule_id: t.rule_id, cidr: v, note: n } }
+        : { preview: false, endpoint: "./api/fqdn/add", params: { rule_id: t.rule_id, fqdn: v } };
+}
+
+// The add box's secondary button, which the rule page and the template page
+// share: a template or a provider is attached to a rule and included into a
+// template.
+function attachLabel(pageKind) {
+    return pageKind === "template" ? "Include template or provider" : "Attach template or provider";
+}
+
+// --- the header -----------------------------------------------------------------
+
+function rpPlural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+
+// The summary line under the rule's name.
+//   sources    the rule's effective sources: its own FQDNs, providers and
+//              statics and those its templates reach, each once (templates
+//              is /api/state's list; without it only the rule's own count)
+//   addresses  the size of the last Desired, or null when there is no result
+//              or the whitelist could not be read (Desired is then empty, not
+//              "nothing wanted")
+//   items      one per non-ok state present, worst first by nav.js's order
+//   toReview   the entries view's count once it has loaded; null omits it
+//
+// Counts are the table's own: each effective source's state comes from
+// sources.js, the function its row is drawn with. An Errors entry no source
+// accounts for and that is a fault (nav.js unownedErrors) is a sync error, as
+// the sidebar dot says; ruleSyncMessages lists their text.
+function ruleHeaderSummary(cfg, result, toReview, templates) {
+    const srcs = rpEffective(cfg, templates);
+    const summary = { sources: srcs.length, addresses: null, items: [], toReview: toReview == null ? null : toReview };
+    if (!result) return summary;
+    if (result.ListFailed) {
+        summary.items.push({ state: "error", text: "whitelist unreadable" });
+        return summary;
+    }
+    summary.addresses = Object.keys(result.Desired || {}).length;
+
+    // A static that cannot be read is counted with the failed: both are red,
+    // and neither authorises anything.
+    const bucket = { error: "failed" };
+    const n = { offline: 0, grace: 0, stale: 0, blocked: 0, failed: 0 };
+    srcs.forEach(s => {
+        const st = rpSourceStatus(s, result).state;
+        const b = bucket[st] || st;
+        if (Object.prototype.hasOwnProperty.call(n, b)) n[b]++;
+    });
+    const stray = rpUnowned(result).filter(e => e.fault).length;
+
+    const items = [];
+    ["offline", "grace", "stale", "blocked", "failed"].forEach(state => {
+        if (n[state] > 0) items.push({ state: state, text: n[state] + " " + state });
+    });
+    if (stray > 0) items.push({ state: "error", text: rpPlural(stray, "sync error", "sync errors") });
+    if (result.IncompleteReason) items.push({ state: "suspended", text: "removals suspended" });
+    // Array.prototype.sort is stable, so states of one level keep the order above.
+    summary.items = items.sort((a, b) => rpRank(a.state) - rpRank(b.state));
+    return summary;
+}
+
+// The Errors entries of the rule's last result that no source owns, each
+// {text, fault}: an add or a remove Zoraxy refused, a missing template, a
+// cycle, the depth note. A source's own error is on its row instead. The
+// header draws them under its summary, so "N sync errors" and a red dot can
+// be read.
+function ruleSyncMessages(result) {
+    return rpUnowned(result);
+}
+
+// "Access rule" or "Template" above the name, then the summary line (HTML,
+// already escaped by its builder).
+function renderPageHeading(kicker, name, summaryHTML, afterHTML) {
+    return '<div class="pageKicker muted">' + rpEsc(kicker) + "</div>" +
+        '<h2 class="ui header pageTitle">' + rpEsc(name) + "</h2>" +
+        (summaryHTML ? '<div class="pageSummary">' + summaryHTML + "</div>" : "") + (afterHTML || "");
+}
+
+// The messages under the summary: a fault with the red dot of the "sync
+// errors" it explains, a note with an info icon and no colour of its own.
+function renderSyncMessages(messages) {
+    if (!messages || messages.length === 0) return "";
+    return '<div class="ui list pageMessages">' + messages.map(m =>
+        '<div class="item">' + (m.fault ? rpDot("red") : '<i class="info circle icon"></i>') +
+        '<span class="mono">' + rpEsc(m.text) + "</span></div>").join("") + "</div>";
+}
+
+// messages is ruleSyncMessages of the same result; omitted, none are drawn.
+function renderRuleHeading(name, ruleId, summary, messages) {
+    const s = summary || { sources: 0, addresses: null, items: [], toReview: null };
+    const parts = ["<span>" + rpPlural(s.sources, "source", "sources") + "</span>"];
+    if (s.addresses !== null && s.addresses !== undefined) {
+        parts.push("<span>" + rpPlural(s.addresses, "address", "addresses") + " authorised</span>");
+    }
+    (s.items || []).forEach(it => {
+        parts.push('<span class="summaryState">' + rpDot(rpLevel(it.state)) + rpEsc(it.text) + "</span>");
+    });
+    if (s.toReview) {
+        parts.push('<a class="summaryState" href="' + rpEsc(rpHref({ kind: "rule", id: ruleId, tab: "whitelist" })) + '" data-focus="review">' +
+            rpDot("amber") + rpPlural(s.toReview, "entry", "entries") + " to review</a>");
+    }
+    return renderPageHeading("Access rule", name, parts.join(""), renderSyncMessages(messages));
+}
+
+// --- the tabs -------------------------------------------------------------------
+
+// Sources and Effective whitelist; the tab is part of the route. The
+// whitelist's badge is the number of entries to review, amber, drawn only
+// once the entries view has said and only when there is something to review.
+function renderRuleTabs(ruleId, tab, sources, toReview) {
+    const tabLink = (t, label, count, color) => {
+        const active = (tab || null) === t;
+        return '<a class="item' + (active ? " active" : "") + '" role="tab" aria-selected="' + active + '" href="' +
+            rpEsc(rpHref({ kind: "rule", id: ruleId, tab: t })) + '" data-focus="tab:' + (t || "sources") + '">' + label +
+            (count == null ? "" : ' <span class="ui mini ' + (color ? color + " " : "") + 'label">' + rpEsc(count) + "</span>") + "</a>";
+    };
+    return '<div class="ui secondary pointing menu ruleTabs" role="tablist">' +
+        tabLink(null, "Sources", sources, null) +
+        tabLink("whitelist", "Effective whitelist", toReview > 0 ? toReview : null, "orange") +
+        "</div>";
+}
+
+// --- how the sync works -----------------------------------------------------------
+
+// The text the old "How the sync works" <details> held, unchanged; the help
+// button in the header opens it in the dialog. Literals only.
+function renderHowto() {
+    return '<div class="ui bulleted list">' +
+        '<div class="item">Each FQDN\'s A/AAAA records are resolved every interval and added to the whitelist, tagged <code>fqdn-sync:&lt;fqdn&gt;</code>.</div>' +
+        '<div class="item">Fail-closed for FQDNs: if a name stops resolving, its IPs are removed once the grace window expires.</div>' +
+        '<div class="item">An FQDN resolving into a never-authorise range (e.g. <code>192.0.2.1</code>) is treated as offline: nothing is whitelisted and its previous IP is removed at once. A provider prefix or a static address that overlaps one is refused and revoked, and the row is marked blocked.</div>' +
+        '<div class="item">Manually-added whitelist entries are never touched.</div>' +
+        '<div class="item">A provider\'s published ranges are refetched on their own slower timer and added the same way, tagged <code>fqdn-sync:&lt;provider&gt;</code>.</div>' +
+        '<div class="item">A static address is authorised directly, with no lookup behind it, tagged <code>fqdn-sync:static</code>, and checked against the never-authorise list every cycle, so a range added to that list later blocks and revokes it too.</div>' +
+        '<div class="item">If a provider list cannot be fetched, the ranges it already holds stay authorised and the row is marked stale — a fetch failure never revokes access. If none are held yet, the row is marked failed and nothing is authorised for it.</div>' +
+        "</div>";
+}
+
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+        classifySource, noteEnabled, addRequest, attachLabel, ruleHeaderSummary, ruleSyncMessages, renderPageHeading, renderRuleHeading, renderRuleTabs, renderHowto,
+    };
+}

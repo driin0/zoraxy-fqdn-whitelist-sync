@@ -1,4 +1,5 @@
-// FQDN Whitelist Sync — the "All entries on this rule" view.
+// FQDN Whitelist Sync — the Effective whitelist tab: every entry Zoraxy holds
+// on the rule, with a filter and the entries to review.
 //
 // Pure functions: they take the RuleView the API answers and return an HTML
 // string, touching neither the DOM nor jQuery, so node can run them from the
@@ -92,23 +93,39 @@ function findingText(f, view) {
 }
 
 // Who wants the entry now, apart from who the marker says owns it: after a
-// source moves between templates the two differ until the next cycle. Drawn
-// only when it adds something — the owner differs, or the source arrives
-// through a template — since "wanted by X via rule" under owner X is noise. A
-// manual entry's duplicate finding already names who wants it.
+// source moves between templates the two differ until the next cycle, and
+// the note says so. When they agree, the template paths sit beside the owner
+// in Comes from instead (viaText). A manual entry's duplicate finding already
+// names who wants it.
 function wantedBy(e) {
-    if (!e.wanted_by) return "";
-    const throughTemplate = (e.via || []).some(v => v !== "rule");
-    const ownerDiffers = e.managed && e.owner !== e.wanted_by;
-    if (!throughTemplate && !ownerDiffers) return "";
+    if (!e.wanted_by || !e.managed || e.owner === e.wanted_by) return "";
     const who = e.wanted_by === "static" ? "static address" : e.wanted_by;
     const via = (e.via || []).length > 0 ? " via " + e.via.join(", ") : "";
-    let html = '<div class="graceNote">wanted by ' + escapeHTML(who + via) + "</div>";
-    if (e.managed && e.owner !== e.wanted_by) {
-        html += '<div class="graceNote">marked as ' + (e.owner ? escapeHTML(e.owner) : "(no owner)") +
-            ", not the one that now wants it</div>";
-    }
-    return html;
+    return '<div class="graceNote">wanted by ' + escapeHTML(who + via) + "</div>" +
+        '<div class="graceNote">marked as ' + (e.owner ? escapeHTML(e.owner) : "(no owner)") +
+        ", not the one that now wants it</div>";
+}
+
+// The templates a managed entry's source arrives through, when its owner is
+// the one that wants it: "via A, B", "directly and via A" when the rule has
+// the source itself too, "" when only the rule has it. Plain text.
+function viaText(e) {
+    if (!e || !e.managed || !e.wanted_by || e.owner !== e.wanted_by) return "";
+    const via = e.via || [];
+    const paths = via.filter(v => v !== "rule");
+    if (paths.length === 0) return "";
+    return (via.indexOf("rule") >= 0 ? "directly and via " : "via ") + paths.join(", ");
+}
+
+// The text a managed entry's comment adds to its marker ("fqdn-sync:<owner>
+// <note>"): the note, or "" when the comment is the bare marker. A comment
+// without the marker is shown whole.
+const MARKER_PREFIX = "fqdn-sync:";
+function commentNote(e) {
+    const c = String((e && e.comment) == null ? "" : e.comment);
+    if (!e || !e.managed || c.indexOf(MARKER_PREFIX) !== 0) return c;
+    const m = /\s/.exec(c);
+    return m ? c.slice(m.index).trim() : "";
 }
 
 // What the rule view offers on an entry. Adopt: a manual entry the server
@@ -128,30 +145,109 @@ function entryActions(e) {
 
 function entryActionButtons(e) {
     const a = entryActions(e);
+    const cidr = escapeHTML(e.canonical);
     if (a.adopt) {
-        return '<div><button class="ui basic mini button adoptBtn" data-cidr="' + escapeHTML(e.canonical) +
-            '" title="Mark it as the plugin\'s: removing the static then revokes it"><i class="hand paper outline icon"></i> Adopt</button></div>';
+        return '<div class="entryActions"><button class="ui basic mini button adoptBtn" data-cidr="' + cidr +
+            '" data-focus="adopt:' + cidr + '" title="Mark it as the plugin\'s: removing the static then revokes it"><i class="hand paper outline icon"></i> Adopt</button></div>';
     }
     if (a.release) {
-        return '<div><button class="ui basic mini button releaseBtn" data-cidr="' + escapeHTML(e.canonical) +
-            '" title="Hand it back as a manual entry: it stays authorised and is no longer synced"><i class="share square outline icon"></i> Release</button></div>';
+        return '<div class="entryActions"><button class="ui basic mini button releaseBtn" data-cidr="' + cidr +
+            '" data-focus="release:' + cidr + '" title="Hand it back as a manual entry: it stays authorised and is no longer synced"><i class="share square outline icon"></i> Release</button></div>';
     }
     return "";
 }
 
-function entryRow(e, view) {
-    const findings = (e.findings || []).map(f => "<div>" + findingText(f, view) + "</div>").join("") + entryActionButtons(e);
-    // Branch on managed, not on the owner string: a plugin-owned entry whose
-    // marker carries no owner is still the plugin's, not a manual one.
-    const owner = !e.managed ? '<span class="muted">added by hand</span>'
-        : e.owner_kind === "static" ? "static address"
-        : e.owner ? escapeHTML(e.owner) : '<span class="muted">(no owner)</span>';
-    return "<tr><td>" + escapeHTML(e.ip) + "</td><td>" + owner + wantedBy(e) + "</td><td>" +
-        escapeHTML(e.comment) + "</td><td>" + findings + "</td></tr>";
+// --- to review and the filter ---------------------------------------------------
+
+// An entry to review carries a finding that asks the operator something: a
+// manual duplicate (adopt it, or it outlives its source), a pending removal,
+// a bare IPv6 Zoraxy does not match, or an entry that cannot be read.
+// Restored and contained are facts and ask nothing.
+const REVIEW_CODES = ["manual_duplicate", "pending_removal", "bare_ipv6", "not_analysed"];
+
+function entryToReview(e) {
+    return ((e && e.findings) || []).some(f => f && REVIEW_CODES.indexOf(f.code) >= 0);
 }
 
-function renderEntries(view) {
+// The count the header and the tab badge show: null until a view has loaded,
+// so "unknown" never reads as "nothing to review".
+function entriesToReviewCount(view) {
+    if (!view) return null;
+    return (view.entries || []).filter(entryToReview).length;
+}
+
+const FILTERS = [
+    { key: "all", label: "All", test: () => true },
+    { key: "review", label: "To review", test: entryToReview },
+    { key: "managed", label: "Managed", test: e => !!e.managed },
+    { key: "manual", label: "Manual", test: e => !e.managed },
+];
+
+function filterOf(key) {
+    return FILTERS.find(f => f.key === key) || FILTERS[0];
+}
+
+function entriesFilterCounts(view) {
+    const entries = (view && view.entries) || [];
+    const counts = {};
+    FILTERS.forEach(f => { counts[f.key] = entries.filter(f.test).length; });
+    return counts;
+}
+
+// The entries a filter shows, in the server's order; an unknown filter shows
+// every entry rather than none.
+function filterEntries(view, key) {
+    return ((view && view.entries) || []).filter(filterOf(key).test);
+}
+
+function renderEntriesFilter(counts, active) {
+    const current = filterOf(active).key;
+    return '<div class="ui small buttons entriesFilter" role="group" aria-label="Filter the entries">' +
+        FILTERS.map(f => {
+            const on = f.key === current;
+            return '<button type="button" class="ui ' + (on ? "blue" : "basic") + ' button" data-filter="' + f.key +
+                '" data-focus="filter:' + f.key + '" aria-pressed="' + on + '">' + f.label +
+                ' <span class="filterCount">' + escapeHTML(counts[f.key]) + "</span></button>";
+        }).join("") + "</div>";
+}
+
+// --- the table ------------------------------------------------------------------
+
+// Comes from: who the marker says owns the entry, with the template paths
+// beside it; a manual entry is tagged manual with its comment. Branch on
+// managed, not on the owner string: a plugin-owned entry whose marker
+// carries no owner is still the plugin's, not a manual one.
+function comesFrom(e) {
+    if (!e.managed) {
+        const c = commentNote(e);
+        return '<span class="ui basic mini label">manual</span>' +
+            (c ? ' <span class="muted">“' + escapeHTML(c) + "”</span>" : "");
+    }
+    let html = e.owner_kind === "static" ? "static address"
+        : e.owner ? escapeHTML(e.owner) : '<span class="muted">(no owner)</span>';
+    const via = viaText(e);
+    if (via) html += ' <span class="muted">' + escapeHTML(via) + "</span>";
+    const note = commentNote(e);
+    if (note) html += '<div class="graceNote">“' + escapeHTML(note) + "”</div>";
+    return html + wantedBy(e);
+}
+
+function entryRow(e, view) {
+    let findings = (e.findings || []).map(f => "<div>" + findingText(f, view) + "</div>").join("");
+    if (!e.managed && findings === "") {
+        findings = '<div class="muted">Not managed by the plugin, left untouched.</div>';
+    }
+    const notes = '<div class="entryNotes"><div>' + findings + "</div>" + entryActionButtons(e) + "</div>";
+    return "<tr" + (entryToReview(e) ? ' class="toReview"' : "") + '><td class="mono">' + escapeHTML(e.ip) +
+        "</td><td>" + comesFrom(e) + "</td><td>" + notes + "</td></tr>";
+}
+
+// The tab's content. opts.filter is the filter chosen (default all); the
+// state notes and the incomplete header stay above the filter and the table,
+// since they qualify every row of it.
+function renderEntries(view, opts) {
     if (!view) return renderEntriesLoading();
+    const filter = filterOf(opts && opts.filter).key;
     const entries = view.entries || [];
     const countries = view.countries || [];
     // A server without "state" predates it: analysed was then the only signal.
@@ -167,9 +263,15 @@ function renderEntries(view) {
     if (entries.length === 0) {
         html += '<div class="muted">No IP entries on this rule.</div>';
     } else {
-        html += '<table class="ui unstackable basic celled compact table"><thead><tr>' +
-            "<th>Entry</th><th>Owner</th><th>Comment</th><th>Notes</th></tr></thead><tbody>" +
-            entries.map(e => entryRow(e, view)).join("") + "</tbody></table>";
+        html += '<div class="entriesBar"><span class="muted">Every entry Zoraxy holds on this rule.</span>' +
+            renderEntriesFilter(entriesFilterCounts(view), filter) + "</div>";
+        const shown = filterEntries(view, filter);
+        html += shown.length === 0
+            ? '<div class="muted">No entries match this filter.</div>'
+            // In its own box: a narrow frame scrolls the table, not the page.
+            : '<div class="tableScroll"><table class="ui unstackable basic celled compact table entriesTable"><thead><tr>' +
+                "<th>Entry</th><th>Comes from</th><th>Notes</th></tr></thead><tbody>" +
+                shown.map(e => entryRow(e, view)).join("") + "</tbody></table></div>";
     }
     if (countries.length > 0) {
         html += '<div class="muted">Countries: ' +
@@ -177,6 +279,29 @@ function renderEntries(view) {
             "</div>";
     }
     return html;
+}
+
+// The rule whose entries the page shows: the rule in the route, and none on a
+// template or the settings page, where nothing is fetched.
+function entriesRuleFor(route) {
+    return route && route.kind === "rule" && route.id ? route.id : null;
+}
+
+// The entries are fetched once per poll cycle, by the poll. A render fetches
+// them only when the page's rule is not the one they were last drawn for
+// (shownFor): a switch shows the new rule's entries at once instead of five
+// seconds later, and a render of the same rule adds no fetch of its own.
+function entriesFetchOnRender(route, shownFor) {
+    const rule = entriesRuleFor(route);
+    return rule !== null && rule !== shownFor;
+}
+
+// Whether an answer may be drawn: it is for the rule on screen (current), and
+// its request (seq, numbered as sent) is newer than the one already drawn
+// (drawnSeq). Two fetches in flight can answer in either order; the older
+// one, arriving last, would otherwise put stale entries back on screen.
+function entriesAnswerApplies(rule, seq, current, drawnSeq) {
+    return rule === current && seq > drawnSeq;
 }
 
 // Drawn while a rule's entries are being fetched, so the previous rule's table
@@ -193,5 +318,8 @@ function renderEntriesError(message) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-    module.exports = { renderEntries, renderEntriesError, renderEntriesLoading, entryActions };
+    module.exports = {
+        renderEntries, renderEntriesError, renderEntriesLoading, entryActions,
+        entryToReview, entriesToReviewCount, entriesFilterCounts, filterEntries, entriesRuleFor, entriesFetchOnRender, entriesAnswerApplies,
+    };
 }

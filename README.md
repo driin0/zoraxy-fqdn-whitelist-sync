@@ -9,7 +9,7 @@ Built for the case where the people who must reach a service sit behind
 dynamic residential addresses — a DDNS name per site, and the whitelist keeps
 up on its own.
 
-![The plugin's panel in Zoraxy. Cloudflare's twenty-two published ranges and three of four FQDNs are synced into the Default rule's whitelist — one name resolving to two addresses, another to both an IPv4 and an IPv6 — while the fourth, a roaming laptop whose DDNS has fallen back to a sentinel address, is reported offline and left unauthorised. Under the table, an expanded "How the sync works" panel lists what the plugin guarantees.](docs/panel.png)
+![The plugin's panel in Zoraxy, on the Default rule's page. The sidebar lists the rules, the templates and the settings; the page shows the rule's six sources and the 28 addresses they authorise. Four FQDNs are synced — one name resolving to two addresses, another to both an IPv4 and an IPv6 — while a fifth, a roaming laptop whose DDNS has fallen back to a sentinel address, is reported offline and left unauthorised. Cloudflare's twenty-two published ranges are collapsed to a count.](docs/panel.png)
 
 ## What it guarantees
 
@@ -111,6 +111,43 @@ Zoraxy access-rule ID with the FQDNs, provider ranges, static addresses and
 whitelist is maintained but does not restrict anything — the plugin's UI warns
 when it detects this.
 
+### The panel
+
+A sidebar on the left is the navigation: the **Rules**, each with a dot for
+the state of its sources and the number of addresses it authorises (rules with
+nothing to sync are folded under *Rules without sources*), the **Templates**,
+each with where it is used, and **Settings**. Under it, when the last cycle ran
+and when the next one is due, with a button to run one now. The page shown is
+kept in the address, so a reload stays where it was.
+
+- **A rule's page** has a header with its counts (sources, addresses
+  authorised, and anything offline, failed or to review) and, under them, the
+  text of any sync error no source accounts for — Zoraxy refusing an add or a
+  remove, a template cycle — so a red dot can always be read. One **Add a source**
+  box — a hostname is added as an FQDN, an IP or CIDR as a static address —
+  and **Attach template or provider** beside it. Two tabs follow: **Sources**,
+  one row per source with its addresses and status (a template's row unfolds
+  into the sources it brings), and **Effective whitelist**, every entry Zoraxy
+  holds on the rule (see [The rule view](#the-rule-view)). Each row's **⋯**
+  holds its actions: open or detach a template, remove a source.
+- **A template's page** has the same layout: its sources, the rules it
+  reaches, and the same add box. Every change made there is previewed against
+  those rules before it is saved.
+- **Settings** is one page with one **Save**: name resolution, providers, the
+  never-authorise list, and *Prepare rollback*. It counts the changes not yet
+  saved, and leaving the page with some asks whether to discard them.
+- **One dialog** shows every preview and confirmation, always in the part of
+  the frame you are looking at, however far the page is scrolled.
+
+The dot is the state of the rule's sources and nothing else: green when they
+are all synced, amber while one is degraded (grace, stale, blocked, removals
+suspended), red when one failed, a hollow grey ring when the only thing wrong
+is a device its DDNS reports offline — an expected state, not a fault — and
+a filled grey dot, pending, until the rule's sources have been checked for the
+first time. Entries to tidy up (a manual duplicate, a removal pending) are not
+faults: they are counted on the rule's own page, never in the dot. Below 760 px of width the
+sidebar becomes a Rules / Templates / Settings switcher above the page.
+
 The plugin writes `config.json` next to its binary on first start:
 
 | Key | Meaning | Default |
@@ -151,8 +188,8 @@ Access Rules panel if you no longer want them.
 
 A static is an IP address or CIDR you authorise on a rule directly, with no
 FQDN or provider behind it: an office with a fixed address, a monitoring
-service. Add it from the rule's **Add static address** line in the panel, with
-an optional note, or put it in `rules[].static`.
+service. Type it in the rule's **Add a source** box in the panel, with an
+optional note, or put it in `rules[].static`.
 
 - **It is saved in canonical form, and the panel shows that form back.** A
   bare address becomes its `/32` or `/128` (`10.20.0.7` is saved as
@@ -209,9 +246,9 @@ A template is a named set of sources — FQDNs, provider ranges, static
 addresses, and other templates — that you apply to any number of rules. Every
 rule it is applied to wants its sources as if they were the rule's own: an
 office's addresses kept in one place and applied to each service the office
-uses. Create one from the **Templates** list in the panel, open it to edit its
-sources, and apply it to a rule from the rule's **Attach a template or
-provider** line.
+uses. Create one with **New template** under *Templates* in the panel's
+sidebar, edit its sources on its own page, and apply it to a rule from the
+rule page's **Attach template or provider** menu.
 
 - **Templates nest.** A template can include other templates. The depth is
   limited to four: rule → T1 → T2 → T3 → T4 is the deepest accepted. A cycle
@@ -219,11 +256,12 @@ provider** line.
   deleting a template that a rule or another template still uses.
 - **Names** are unique regardless of case, at most 60 characters, without
   control characters. Renaming one changes no address.
-- **Applied sets.** A rule shows the templates applied to it under **Applied
-  sets**, each with its detach; its providers are rows of the sources table,
-  with their status and their remove button. The rule view says,
-  for an entry a template wants, which way it arrives (`Office → Lavoro`), so an
-  address is always traceable to the template that put it there.
+- **Templates are rows of the rule's sources.** A template applied to a rule
+  is a row of its **Sources** tab, which unfolds into the sources it brings;
+  its **⋯** opens the template's page or detaches it. The **Effective
+  whitelist** tab says, for an entry a template wants, which way it arrives
+  (`Office → Lavoro`), so an address is always traceable to the template that
+  put it there.
 - **Entries look the same.** A template's static is written as
   `fqdn-sync:static`, its FQDN as `fqdn-sync:<fqdn>`, its provider's ranges as
   `fqdn-sync:<provider>` — the same entries the rule's own sources would write.
@@ -293,7 +331,8 @@ answer right now, whatever owner the marker names. That covers every static,
 every entry a template brings (its FQDNs' addresses included), and every
 adopted entry — an administrator's own entry, lost.
 
-So before installing v1.2.x, press **Prepare rollback to v1.2.x** in the panel.
+So before installing v1.2.x, press **Prepare rollback to v1.2.x** on the panel's
+Settings page.
 It shows what it costs, then releases, as **Release** does, every marked entry
 this version wants that v1.2.x would remove, judged by address on the last
 cycle's answers. Adopted entries get their original comment back. A marker
@@ -331,9 +370,12 @@ and the static under the FQDN's marker.
 
 ## The rule view
 
-Each rule in the panel has an **All entries on this rule** view: a read-only
+Each rule's page in the panel has an **Effective whitelist** tab: a read-only
 list of every IP entry on the Zoraxy access rule, the plugin's and the
-administrator's, with who owns each and what the plugin makes of it. Countries
+administrator's, with who owns each and what the plugin makes of it. Filters
+show all of them, only those **to review** (tinted amber: the notes below that
+ask for a look), only the plugin's (**Managed**) or only the administrator's
+(**Manual**); the tab's badge counts the entries to review. Countries
 are listed underneath, upper case; the plugin does not manage them. The entries
 are always listed; the notes that compare them with what the plugin wants come
 from the last cycle, and when there is none to compare with a line above the
