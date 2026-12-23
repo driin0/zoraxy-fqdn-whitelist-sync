@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1128,15 +1129,16 @@ console.log(P.renderPreview({revision:"x", no_whitelist_change:false, rules:[{ru
 	}
 }
 
-// No whitelist changes, but removals already due on an affected rule: they
-// are shown beside that sentence, so it does not read as "nothing will go".
+// The whitelist stays as it is, but removals already due on an affected rule:
+// they are shown beside that sentence, so it does not read as "nothing will
+// go". The sentence is the positive one.
 func TestPreviewSaysNoWhitelistChanges(t *testing.T) {
 	out := runPreviewScript(t, `
 console.log(P.renderPreview({revision:"x", no_whitelist_change:true, rules:[
   {rule_id:"r1", added:[], removed:[], entries_after:3, pending_removals:["203.0.113.9/32"], held_by_grace:[], unpredictable:[], unresolved_fqdns:[], adoptable:[]}]},
   {ruleName}));`)
 	low := strings.ToLower(out)
-	no := strings.Index(low, "no whitelist changes")
+	no := strings.Index(low, "✓ already authorised.")
 	pend := strings.Index(out, "203.0.113.9/32")
 	if no < 0 || pend < 0 {
 		t.Fatalf("sentence or pending removal missing:\n%s", out)
@@ -1148,7 +1150,7 @@ console.log(P.renderPreview({revision:"x", no_whitelist_change:true, rules:[
 		t.Errorf("pending removal must follow the sentence, once:\n%s", out)
 	}
 	out = runPreviewScript(t, `console.log(P.renderPreview({revision:"x", no_whitelist_change:true, rules:[]}, {ruleName}));`)
-	if !strings.Contains(strings.ToLower(out), "no whitelist changes") {
+	if !strings.Contains(out, "✓ Whitelist unchanged.") {
 		t.Errorf("empty preview:\n%s", out)
 	}
 }
@@ -2070,7 +2072,7 @@ func TestRulePageHasOneAddField(t *testing.T) {
 	}
 	for _, want := range []string{
 		`id="sourceInput"`, `id="sourceNoteInput"`, `class="ui green button" id="addSourceBtn"`,
-		`class="ui basic floating dropdown button" id="attachSelect"`, "Attach template or provider",
+		`class="ui basic floating dropdown button fqdnPicker" id="attachSelect"`, "Attach template or provider",
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("index.html lacks %q", want)
@@ -2238,20 +2240,15 @@ const acts = (k, missing) => S.rowActions(k, missing).map(a => a.value).join(","
 console.log("missing=" + acts("template", true));
 console.log("menu " + S.rowMenuHTML({kind:"static", value:'a"b onmouseover=x', name:'a"b onmouseover=x'}));
 console.log("tmenu " + S.rowMenuHTML({kind:"template", value:"t1", name:"<b>Prova</b>"}));
-console.log("confirm " + S.rowConfirmItemsHTML("remove", "nb.example.net"));
-console.log("dconfirm " + S.rowConfirmItemsHTML("detach", "<b>Prova</b>"));
-const picks = [["remove", null], ["confirm", "remove"], ["cancel", "remove"], ["detach", null], ["confirm", "detach"], ["open", null], ["confirm", null], ["bogus", null]];
-picks.forEach(p => console.log("pick " + p.join("/") + " " + JSON.stringify(S.rowMenuPick(p[0], p[1]))));
-console.log("req " + JSON.stringify([S.rowRemoveRequest("fqdn", "a.example", "r1"), S.rowRemoveRequest("provider", "cloudflare", "r1"),
-  S.rowRemoveRequest("static", "10.0.0.0/24", "r1"), S.rowRemoveRequest("template", "t1", "r1")]));`)
+const picks = ["remove", "detach", "open", "confirm", "bogus"];
+picks.forEach(p => console.log("pick " + p + " " + JSON.stringify(S.rowMenuPick(p))));`)
+	// Remove and Detach ask in the dialog (TestRowMenuConfirmationsAreDialogs);
+	// a single Remove goes through the multi-row removal, previewed.
 	for _, want := range []string{
-		"fqdn=remove", "provider=remove", "static=edit_note,remove", "template=open,detach,unpack", "missing=detach",
-		`pick remove/ {"confirm":"remove"}`, `pick confirm/remove {"run":"remove"}`, `pick cancel/remove {"close":true}`,
-		`pick detach/ {"confirm":"detach"}`, `pick confirm/detach {"run":"detach"}`, `pick open/ {"run":"open"}`,
-		`pick confirm/ {"close":true}`, `pick bogus/ {"close":true}`,
-		`req [{"endpoint":"./api/fqdn/remove","params":{"rule_id":"r1","fqdn":"a.example"},"done":"FQDN removed"},` +
-			`{"endpoint":"./api/provider/remove","params":{"rule_id":"r1","provider":"cloudflare"},"done":"Provider removed"},` +
-			`{"endpoint":"./api/static/remove","params":{"rule_id":"r1","cidr":"10.0.0.0/24"},"done":"Static address removed"},null]`,
+		"fqdn=add_to_template,move_to_template,remove", "provider=add_to_template,move_to_template,remove",
+		"static=add_to_template,move_to_template,edit_note,remove", "template=open,detach,unpack", "missing=detach",
+		`pick remove {"dialog":"remove"}`, `pick detach {"dialog":"detach"}`, `pick open {"run":"open"}`,
+		`pick confirm {"close":true}`, `pick bogus {"close":true}`,
 	} {
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("lacks %q:\n%s", want, out)
@@ -2260,7 +2257,6 @@ console.log("req " + JSON.stringify([S.rowRemoveRequest("fqdn", "a.example", "r1
 	for _, want := range []string{
 		`data-value="a&quot;b onmouseover=x"`, `aria-label="Actions for a&quot;b onmouseover=x"`, `tabindex="0"`, "ellipsis horizontal icon",
 		`aria-label="Actions for template &lt;b&gt;Prova&lt;/b&gt;"`,
-		`Remove nb.example.net?`, `data-value="confirm"`, `data-value="cancel"`, "Detach &lt;b&gt;Prova&lt;/b&gt;?",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("menus lack %q:\n%s", want, out)
@@ -2497,8 +2493,8 @@ func TestSourcesTableWiring(t *testing.T) {
 			t.Errorf("wiring: renderTable lacks %s:\n%s", want, body)
 		}
 	}
-	if !strings.Contains(app, "rowMenuPick(") || !strings.Contains(app, "rowRemoveRequest(") {
-		t.Error("wiring: the row menu does not act through rowMenuPick and rowRemoveRequest")
+	if !strings.Contains(app, "rowMenuPick(") || !strings.Contains(app, "openRemove(table, [sourceSelKey(kind, id)])") {
+		t.Error("wiring: the row menu does not act through rowMenuPick and the previewed removal")
 	}
 	if !strings.Contains(funcBody(t, app, "renderRulePage"), "stateTemplates()") {
 		t.Error("wiring: the header is not given the templates")
@@ -2631,9 +2627,9 @@ func TestEntriesKeepAdoptAndRelease(t *testing.T) {
 	out := runEntriesModule(t, `console.log(E.renderEntries(fixture));`)
 	for _, want := range []string{
 		"<th>Entry</th><th>Comes from</th><th>Notes</th>",
-		`<tr class="toReview"><td class="mono">198.51.100.1/32</td><td><span class="ui basic mini label">manual</span> <span class="muted">“LAN”</span></td>`,
+		`<tr class="toReview"><td class="selCell"></td><td class="mono">198.51.100.1/32</td><td><span class="ui basic mini label">manual</span> <span class="muted">“LAN”</span></td>`,
 		`<div class="entryActions"><button class="ui basic mini button adoptBtn" data-cidr="198.51.100.1/32" data-ip="198.51.100.1/32" data-focus="adopt:198.51.100.1/32"`,
-		`<tr><td class="mono">203.0.113.0/24</td><td>static address <span class="muted">via Prova</span></td>`,
+		`<tr><td class="selCell"></td><td class="mono">203.0.113.0/24</td><td>static address <span class="muted">via Prova</span></td>`,
 		`<div class="entryActions"><button class="ui basic mini button releaseBtn" data-cidr="203.0.113.0/24" data-focus="release:203.0.113.0/24"`,
 		"Not managed by the plugin, left untouched.",
 	} {
@@ -2659,13 +2655,13 @@ func TestEveryFocusableInTheEntriesViewHasAFocusKey(t *testing.T) {
 	out := runEntriesModule(t, `
 fixture.entries.push(mk("192.0.2.7", {static_candidate:true, comment:"NAS"}), mk("192.0.2.8", {static_candidate:true}));
 console.log(E.renderEntries(fixture, {filter:"all", selected:["192.0.2.7"]}));`)
-	for _, want := range []string{`class="adoptPick"`, "adoptNewBtn", "adoptSelectedBtn"} {
+	for _, want := range []string{`class="selHit"`, "selAll", `class="selBar"`, "adoptNewBtn"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("the fixture no longer draws %s, so its focus key goes unchecked:\n%s", want, out)
 		}
 	}
 	tags := regexp.MustCompile(`<(a|button|summary|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`).FindAllString(out, -1)
-	if len(tags) < 11 {
+	if len(tags) < 13 {
 		t.Fatalf("found only %d focusable elements; the fixture no longer draws what it should:\n%s", len(tags), out)
 	}
 	for _, tag := range tags {
@@ -2702,14 +2698,14 @@ console.log(E.renderEntries({rule_id:"r", state:"analysed", analysed:true, entri
 	if !regexp.MustCompile(`adoptNewBtn"[^>]*>.*Adopt</button>`).MatchString(view) {
 		t.Errorf("the candidate's button is not labelled Adopt:\n%s", view)
 	}
-	if strings.Count(view, `class="adoptPick"`) != 1 ||
-		!regexp.MustCompile(`<input type="checkbox" class="adoptPick" data-ip="192\.0\.2\.7" data-focus="pick:192\.0\.2\.7"[^>]*>`).MatchString(view) {
+	if strings.Count(view, `class="selHit"`) != 1 ||
+		!regexp.MustCompile(`<label class="selHit" data-sel="entries" data-key="192\.0\.2\.7"><span class="ui fitted checkbox"><input type="checkbox" data-focus="sel:entries:192\.0\.2\.7"[^>]*>`).MatchString(view) {
 		t.Errorf("the candidate's box is wrong:\n%s", view)
 	}
 	if strings.Count(view, "adoptBtn") != 1 || !strings.Contains(view, `adoptBtn" data-cidr="198.51.100.1/32"`) {
 		t.Errorf("today's Adopt changed:\n%s", view)
 	}
-	if strings.Contains(view, "adoptSelectedBtn") || strings.Contains(view, " checked") {
+	if strings.Contains(view, `class="selBar"`) || strings.Contains(view, " checked") {
 		t.Errorf("nothing is selected, yet Adopt selected or a ticked box is drawn:\n%s", view)
 	}
 }
@@ -2725,7 +2721,7 @@ console.log(E.renderEntries({rule_id:"r", state:"analysed", analysed:true, entri
 		t.Errorf("reason missing or unescaped:\n%s", out)
 	}
 	if strings.Contains(out, "<b>x") || strings.Contains(out, "Not managed by the plugin, left untouched.") ||
-		strings.Contains(out, "adoptNewBtn") || strings.Contains(out, "adoptPick") {
+		strings.Contains(out, "adoptNewBtn") || strings.Contains(out, `class="selHit"`) {
 		t.Errorf("a non-candidate row is drawn as a candidate or with the generic line:\n%s", out)
 	}
 }
@@ -2749,34 +2745,34 @@ console.log("stale " + E.renderEntries(v2, {selected:["192.0.2.7", "192.0.2.8"]}
 console.log("none " + JSON.stringify(E.adoptSelection(null, ["192.0.2.7"])));`)
 	lines := strings.Split(out, "\n")
 	ticked := func(l, ip string) bool {
-		return regexp.MustCompile(`class="adoptPick" data-ip="` + regexp.QuoteMeta(ip) + `"[^>]*\bchecked\b`).MatchString(l)
+		return regexp.MustCompile(`data-sel="entries" data-key="` + regexp.QuoteMeta(ip) + `"><span class="ui fitted checkbox"><input[^>]*\bchecked\b`).MatchString(l)
 	}
 	if !ticked(lines[0], "192.0.2.7") || !ticked(lines[0], "192.0.2.9") || ticked(lines[0], "192.0.2.8") ||
-		!strings.Contains(lines[0], "Adopt selected (2)") {
+		!strings.Contains(lines[0], ">2 selected<") {
 		t.Errorf("first view:\n%s", lines[0])
 	}
 	if strings.TrimSpace(lines[1]) != `kept ["192.0.2.9"]` {
 		t.Errorf("selection after the poll = %s", lines[1])
 	}
-	if !ticked(lines[2], "192.0.2.9") || ticked(lines[2], "192.0.2.10") || !strings.Contains(lines[2], "Adopt selected (1)") {
+	if !ticked(lines[2], "192.0.2.9") || ticked(lines[2], "192.0.2.10") || !strings.Contains(lines[2], ">1 selected<") {
 		t.Errorf("second view:\n%s", lines[2])
 	}
-	if strings.Contains(lines[3], "adoptSelectedBtn") {
-		t.Errorf("Adopt selected counts entries that are no longer candidates:\n%s", lines[3])
+	if strings.Contains(lines[3], `class="selBar"`) {
+		t.Errorf("the bar counts entries that are no longer candidates:\n%s", lines[3])
 	}
 	if strings.TrimSpace(lines[4]) != "none []" {
 		t.Errorf("no view keeps nothing: %s", lines[4])
 	}
 	app := appJS(t)
 	load := funcBody(t, app, "loadEntries")
-	if !strings.Contains(load, "adoptSelection(view, entriesSelection)") {
+	if !strings.Contains(load, `selPrune(selOf("entries", rule), entriesSelKeys(view))`) {
 		t.Errorf("loadEntries does not prune the selection with the new view:\n%s", load)
 	}
 	switchAt := strings.Index(load, "if (entriesShownFor !== rule)")
-	if switchAt < 0 || !strings.Contains(load[switchAt:switchAt+400], "entriesSelection = new Set()") {
+	if switchAt < 0 || !strings.Contains(load[switchAt:switchAt+400], `selOf("entries", rule)`) {
 		t.Errorf("a rule switch does not clear the selection:\n%s", load)
 	}
-	if !strings.Contains(funcBody(t, app, "drawEntries"), "selected: entriesSelection") {
+	if !strings.Contains(funcBody(t, app, "drawEntries"), `selected: selOf("entries", entriesShownFor).keys`) {
 		t.Error("drawEntries does not draw the selection")
 	}
 }
@@ -2805,15 +2801,15 @@ console.log("job " + P.renderJobOutcomes({state:"done", outcomes:[
 	}
 	body := lines[2]
 	for _, want := range []string{"Statics to add (2)", "192.0.2.7/32", "&lt;img src=x onerror=y&gt;",
-		"No whitelist changes:</b> the addresses are already authorised; from now on they belong to the plugin."} {
+		"✓ Already authorised.</b> The addresses stay on the whitelist; from now on they belong to the plugin."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %q:\n%s", want, body)
 		}
 	}
-	if strings.Index(body, "Statics to add") > strings.Index(body, "No whitelist changes") {
+	if strings.Index(body, "Statics to add") > strings.Index(body, "✓ Already authorised.") {
 		t.Errorf("the statics must come before the sentence:\n%s", body)
 	}
-	if !strings.Contains(lines[3], "Rule &lt;one&gt;") || strings.Contains(lines[3], "No whitelist changes:") {
+	if !strings.Contains(lines[3], "Rule &lt;one&gt;") || strings.Contains(lines[3], "✓ Already authorised.") {
 		t.Errorf("a preview that changes the whitelist must say what changes:\n%s", lines[3])
 	}
 	if !strings.Contains(lines[4], "removed duplicate spelling &lt;img") || !strings.Contains(lines[4], "is still listed") {
@@ -2844,10 +2840,11 @@ func TestAdoptManualWiring(t *testing.T) {
 			t.Errorf("adoptManual lacks %s:\n%s", want, f)
 		}
 	}
-	for _, sel := range []string{`"change", ".adoptPick"`, `"click", ".adoptNewBtn"`, `"click", ".adoptSelectedBtn"`} {
-		if !strings.Contains(app, `$("#entriesBody").on(`+sel) {
-			t.Errorf("no handler for %s", sel)
-		}
+	if !strings.Contains(app, `$("#entriesBody").on("click", ".adoptNewBtn"`) {
+		t.Error("no handler for .adoptNewBtn")
+	}
+	if !strings.Contains(funcBody(t, app, "selAction"), "adoptManual(") {
+		t.Error("the bar's Adopt does not run the adoption")
 	}
 	h := app[strings.Index(app, `"click", ".adoptNewBtn"`):]
 	h = h[:strings.Index(h, "\n    });")]
@@ -2868,7 +2865,7 @@ console.log("idle " + E.renderEntries(v, {selected:["192.0.2.7"]}));`)
 	lines := strings.Split(out, "\n")
 	busyBtn := regexp.MustCompile(`<button[^>]*\bdisabled\b[^>]*>`)
 	if n := len(busyBtn.FindAllString(lines[0], -1)); n != 3 {
-		t.Errorf("busy: %d disabled buttons, want 3 (two Adopt, Adopt selected):\n%s", n, lines[0])
+		t.Errorf("busy: %d disabled buttons, want 3 (two Adopt, the bar's Adopt):\n%s", n, lines[0])
 	}
 	if busyBtn.MatchString(lines[1]) {
 		t.Errorf("idle: a button is disabled:\n%s", lines[1])
@@ -2897,7 +2894,7 @@ console.log(E.renderEntries({rule_id:"r", state:"analysed", analysed:true, entri
 	if strings.TrimSpace(lines[0]) != `{"adopt":true,"adoptNew":false,"release":false}` {
 		t.Errorf("actions = %s", lines[0])
 	}
-	if strings.Contains(lines[1], "adoptNewBtn") || strings.Contains(lines[1], "adoptPick") || !strings.Contains(lines[1], "adoptBtn") {
+	if strings.Contains(lines[1], "adoptNewBtn") || strings.Contains(lines[1], `class="selHit"`) || !strings.Contains(lines[1], "adoptBtn") {
 		t.Errorf("the row shows both adoptions or neither:\n%s", lines[1])
 	}
 }
@@ -2954,7 +2951,7 @@ console.log(JSON.stringify(E.adoptDuplicateSpellings(null, ["10.40.0.7"])));`)
 }
 
 // The dialog names the duplicate spellings the job removes, escaped, and then
-// does not claim "No whitelist changes"; with all the chosen entries already
+// does not claim "Already authorised" alone; with all the chosen entries already
 // statics it says so, not that none can become one.
 func TestAdoptDialogNamesDuplicatesAndAlreadyStatics(t *testing.T) {
 	out := runPreviewScript(t, `
@@ -2966,12 +2963,12 @@ console.log("present " + P.renderAdoptManual({revision:"v", no_whitelist_change:
 console.log("none " + P.renderAdoptManual({revision:"v", no_whitelist_change:true, rules:[], copy:{added:{}}}, {ruleName}));`)
 	lines := strings.Split(out, "\n")
 	for _, want := range []string{"Duplicate spellings removed once the adopted entry is listed as the plugin's (1):",
-		"<li>10.40.0.7/32 <span class=\"muted\">“&lt;img src=x onerror=y&gt;”</span></li>", "No address loses its authorisation:"} {
+		"<li>10.40.0.7/32 <span class=\"muted\">“&lt;img src=x onerror=y&gt;”</span></li>", "✓ Every address keeps its authorisation."} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("dup lacks %q:\n%s", want, lines[0])
 		}
 	}
-	if strings.Contains(lines[0], "<img") || strings.Contains(lines[0], "No whitelist changes") {
+	if strings.Contains(lines[0], "<img") || strings.Contains(lines[0], "✓ Already authorised.") {
 		t.Errorf("dup unescaped or claims no change:\n%s", lines[0])
 	}
 	if !strings.Contains(lines[1], "already statics of this rule: adopt them with Adopt") || strings.Contains(lines[1], "None of the chosen entries can become a static") {
@@ -3023,7 +3020,7 @@ func TestEffectiveWhitelistTabWiring(t *testing.T) {
 			t.Errorf("index.html still has %s", gone)
 		}
 	}
-	if !regexp.MustCompile(`<div id="tabWhitelist"[^>]*>\s*<div id="entriesBody"></div>`).MatchString(page) {
+	if !regexp.MustCompile(`<div id="tabWhitelist"[^>]*>\s*<div id="entriesBody"[^>]*></div>`).MatchString(page) {
 		t.Error("#entriesBody is not the whitelist tab's content")
 	}
 	app := appJS(t)
@@ -3199,7 +3196,7 @@ console.log("empty " + P.renderTemplateSourcesTable(P.templatePageModel({id:"E",
 		`href="#template/LA"`, "Template · 1 source", "1 address", "unknown template gone",
 		`data-kind="template" data-value="gone" data-name="unknown template gone" data-missing="true"`,
 		">FQDN<", ">Provider<", ">Static<", "Cloudflare", "linea backup", "198.51.100.9", "203.0.113.0/24",
-		"empty <tr><td colspan=\"4\">", "This template is empty",
+		"empty <tr><td colspan=\"5\">", "This template is empty",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("table lacks %q:\n%s", want, out)
@@ -3262,7 +3259,7 @@ console.log(P.renderDeleteRefusal('Zoraxy answered <script>', P.templateReferrer
 }
 
 // The template's ⋯ holds Rename and Delete; a row's Remove and Detach on the
-// template page go straight to their preview, which is their confirmation, and
+// template page ask in the dialog, over their preview, like a rule's, and
 // name what the preview asks the server for.
 func TestTemplatePageMenus(t *testing.T) {
 	out := runTemplatePageScript(t, templatePageFixture+`
@@ -3272,17 +3269,16 @@ const picks = [["rename", null, false], ["delete", null, false], ["remove", null
 picks.forEach(p => console.log("pick " + p.join("/") + " " + JSON.stringify(S.rowMenuPick(p[0], p[1], p[2]))));
 const tpl = templates[0];
 console.log("req " + JSON.stringify([P.templateRowRequest("template", "LA", tpl, templates, available),
-  P.templateRowRequest("provider", "cloudflare", tpl, templates, available),
-  P.templateRowRequest("static", "192.0.2.7/32", tpl, templates, available)]));
+  P.templateRowRequest("provider", "cloudflare", tpl, templates, available)]));
 console.log("refs " + JSON.stringify(P.templateReferrerItems("L", cfgRules, templates, rules)));`)
 	for _, want := range []string{
 		"page=rename,export,unpack_all,delete",
 		`pick rename//false {"run":"rename"}`, `pick delete//false {"run":"delete"}`,
-		`pick remove//true {"run":"remove"}`, `pick detach//true {"run":"detach"}`,
-		`pick remove//false {"confirm":"remove"}`, `pick open//true {"run":"open"}`,
-		`req [{"op":"detach","params":{"template_id":"L","id":"LA"},"endpoint":"./api/template/detach","title":"Detach Lavoro Amm from Lavoro"},` +
-			`{"op":"source_remove","params":{"template_id":"L","kind":"provider","value":"cloudflare"},"endpoint":"./api/source/remove","title":"Remove Cloudflare from Lavoro"},` +
-			`{"op":"source_remove","params":{"template_id":"L","kind":"static","value":"192.0.2.7/32"},"endpoint":"./api/source/remove","title":"Remove 192.0.2.7/32 from Lavoro"}]`,
+		`pick remove//true {"dialog":"remove"}`, `pick detach//true {"dialog":"detach"}`,
+		`pick remove//false {"dialog":"remove"}`, `pick open//true {"run":"open"}`,
+		// A source's removal goes through openRemove (sources_remove): the
+		// request names a detach only.
+		`req [{"op":"detach","params":{"template_id":"L","id":"LA"},"endpoint":"./api/template/detach","title":"Detach Lavoro Amm from Lavoro"},null]`,
 		`refs [{"kind":"rule","id":"r1","name":"Ufficio"},{"kind":"rule","id":"r6","name":"r6"},{"kind":"template","id":"P","name":"Partner"},{"kind":"template","id":"C3","name":"Cyc3"}]`,
 	} {
 		if !strings.Contains(out, want+"\n") {
@@ -3846,6 +3842,11 @@ const PAIRS = [
   ["count badge, text", TEXT, "--fqdn-badge-ink", [P => P["--fqdn-badge"]]],
   // a neutral outline: reach chips, the manual tag, the dark dialog's border
   ["outline (chip, tag)", SHAPE, "--fqdn-edge", ["panel"]],
+  // every picker's box (the selection dropdowns, the attach button) on the
+  // panel or the dialog, whose fill is the panel's own ground; and the ring
+  // that marks the focused one
+  ["picker border", SHAPE, "--fqdn-edge", ["panel"]],
+  ["picker focus ring", SHAPE, "--fqdn-press", ["panel"]],
   // the settings page's changed-field ring
   ["changed-field ring", SHAPE, "--fqdn-dirty", ["panel"]],
   // the links in a refused delete's dialog: text on the dialog's fill, which
@@ -3935,6 +3936,25 @@ for (const m of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
     const rival = /\.segment\b/.test(sel) ? [0, 5, 1] : /\.label\b/.test(sel) ? [0, 4, 1] : [0, 3, 3];
     if (!gt(spec(sel), rival)) console.log("FAIL " + sel + " does not outrank (" + rival.join(",") + "): " + spec(sel).join(","));
   }
+}
+
+// The pickers' border is the measured edge, on both themes and every
+// picker: one rule with no theme selector draws it for the selection
+// dropdowns (.fqdnSelect) and the attach button (.fqdnPicker), and its focus
+// ring is the measured press colour. Zoraxy's --button_border_color, which
+// the attach button used to wear, measures 2.51 on the dark panel and 1.35
+// on white: no picker may paint with it.
+const ruleList = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)];
+const pickerRule = (want, prop) => ruleList.some(m => {
+  const sels = m[1].split(",").map(x => x.trim());
+  return !/darkTheme/.test(m[1]) && sels.some(x => x.includes(want)) && prop.test(m[2]);
+});
+for (const cls of [".fqdnSelect", ".fqdnPicker"]) {
+  if (!pickerRule(cls, /border[^;]*var\(\s*--fqdn-edge/)) console.log("FAIL no rule draws the border of " + cls + " with --fqdn-edge on both themes");
+  if (!pickerRule(cls + "[tabindex]:focus", /box-shadow[^;]*var\(\s*--fqdn-press/)) console.log("FAIL no focus ring on " + cls + " in --fqdn-press");
+}
+for (const m of ruleList) {
+  if (/attachSelect|fqdnPicker|fqdnSelect/.test(m[1]) && /--button_border_color/.test(m[2])) console.log("FAIL " + m[1].replace(/\s+/g, " ").trim() + " paints a picker with --button_border_color (2.51 dark, 1.35 light)");
 }
 
 for (const [name, P] of [["light", LIGHT], ["dark", DARK]]) {
@@ -4032,7 +4052,7 @@ func TestNarrowFrameLayout(t *testing.T) {
 		`id="navSwitchRules" aria-expanded="false" aria-controls="navRules"`,
 		`id="navSwitchTemplates" aria-expanded="false" aria-controls="navTemplates"`,
 		`href="#settings" id="navSwitchSettings"`,
-		`<div id="tabSources" class="tableScroll">`, `<div class="tableScroll templateOnly"`,
+		`<div id="tabSources" data-sel-table="rule">`, `<div class="templateOnly" data-sel-table="template"`,
 		`.tableScroll.overflowing { overflow-x: auto; }`,
 	} {
 		if !strings.Contains(page, want) {
@@ -4077,8 +4097,10 @@ func TestNarrowFrameFindingsStayFixed(t *testing.T) {
 	if !strings.Contains(menus, `$dd.closest(".tableScroll")`) || !strings.Contains(menus, `context: $box.length ? $box : window`) {
 		t.Errorf("row menus are not measured against their table's box:\n%s", menus)
 	}
-	if !strings.Contains(funcBody(t, app, "rowMenuChoice"), `$dd.dropdown("set direction")`) {
-		t.Error("a row menu turned into its confirmation does not choose its direction again")
+	// No menu turns into its confirmation any more: Remove and Detach ask in
+	// the dialog (TestRowMenuConfirmationsAreDialogs).
+	if strings.Contains(funcBody(t, app, "rowMenuChoice"), `$dd.find(".menu").html(`) {
+		t.Error("a row menu still redraws itself into a confirmation")
 	}
 	r, _ := content.ReadFile("www/router.js")
 	start := funcBody(t, string(r), "startRouter")
@@ -4137,7 +4159,7 @@ console.log(P.renderPreview({revision:"r", no_whitelist_change:true, rules:[], c
 		t.Errorf("a report that adds something says nothing to add:\n%s", rep)
 	}
 	// Appended to the preview, under its headline.
-	no, will := strings.Index(prev, "No whitelist changes"), strings.Index(prev, "Will be added")
+	no, will := strings.Index(prev, "✓ Whitelist unchanged."), strings.Index(prev, "Will be added")
 	if no < 0 || will < 0 || no > will {
 		t.Errorf("the no-whitelist-change headline must come first, then the report:\n%s", prev)
 	}
@@ -4326,15 +4348,23 @@ const choices = C.copyPickerChoices([{id:"r1", name:"Ufficio"}, {id:'r"2', name:
 	if strings.Contains(out, "<b>Casa") || strings.Contains(out, `"r"2"`) {
 		t.Errorf("unescaped value:\n%s", out)
 	}
+	// The pick is a selectHTML dropdown: its box takes the focus, its
+	// hidden input never does.
+	if !strings.Contains(out, `class="ui selection dropdown fqdnSelect"`) {
+		t.Errorf("the copy dialog's picker is not a styled dropdown:\n%s", out)
+	}
 	tags := regexp.MustCompile(`<(a|button|summary|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`).FindAllString(out, -1)
 	kinds := map[string]bool{}
 	for _, tag := range tags {
+		if strings.Contains(tag, `type="hidden"`) {
+			continue
+		}
 		kinds[strings.Fields(strings.TrimPrefix(tag, "<"))[0]] = true
 		if !strings.Contains(tag, "data-focus=") {
 			t.Errorf("focusable element without data-focus: %s", tag)
 		}
 	}
-	for _, k := range []string{"div", "select", "input", "button"} {
+	for _, k := range []string{"div", "input", "button"} {
 		if !kinds[k] {
 			t.Errorf("the fixture draws no <%s>; this guard no longer covers it", k)
 		}
@@ -4368,20 +4398,36 @@ func TestCopyAndUnpackWiring(t *testing.T) {
 			t.Errorf("wiring: openCopyDialog lacks %s:\n%s", want, open)
 		}
 	}
-	prev := funcBody(t, app, "copyRunPreview")
-	for _, want := range []string{`apiPost("./api/preview"`, "copyParams(", "renderPreview(", "copyConfirmable(", "seq !== copyFlow"} {
+	prev := funcBody(t, app, "copyPreviewWhole")
+	for _, want := range []string{`apiPost("./api/preview"`, "copyParams(", "renderPreview(", "seq !== copyFlow", "pickItems(", "pickDefault(items, keep"} {
 		if !strings.Contains(prev, want) {
-			t.Errorf("wiring: copyRunPreview lacks %s:\n%s", want, prev)
+			t.Errorf("wiring: copyPreviewWhole lacks %s:\n%s", want, prev)
 		}
 	}
+	if !strings.Contains(funcBody(t, app, "updateCopyConfirm"), "copyConfirmable(flow.preview)") {
+		t.Error("wiring: Confirm does not wait for a preview that adds something")
+	}
+	// A 409 offers Review again, which previews the whole copy anew keeping
+	// the ticks (the copy dialogs no longer close on it).
 	conf := funcBody(t, app, "copyConfirm")
-	for _, want := range []string{"confirmChange(", "copyConfirmParams(", "preview.revision", `navigateTo({ kind: "template", id: resp.id })`} {
+	for _, want := range []string{"confirmOrReview(", "copyConfirmParams(", "preview.revision", `navigateTo({ kind: "template", id: resp.id })`, "copyPreviewWhole(flow.pick)"} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("wiring: copyConfirm lacks %s:\n%s", want, conf)
 		}
 	}
-	if !strings.Contains(funcBody(t, app, "copyPickerChanged"), `$("#dialogConfirmBtn").prop("disabled", true)`) {
-		t.Error("wiring: changing the picker leaves the old preview confirmable")
+	changed := funcBody(t, app, "copyPickerChanged")
+	if !strings.Contains(changed, "copyFlow.preview = null") || !strings.Contains(changed, "copyFlow.pick = null") || !strings.Contains(changed, "updateCopyConfirm()") {
+		t.Error("wiring: changing the picker leaves the old preview, or its list, confirmable")
+	}
+	// A changed tick: debounced, the stale answer dropped, Confirm waiting.
+	tick := funcBody(t, app, "copyPickChanged")
+	for _, want := range []string{"PICK_DEBOUNCE_MS", "seq !== flow.seq", "flow.preview = null", "pickParams(flow.op", "flow.params = params"} {
+		if !strings.Contains(tick, want) {
+			t.Errorf("wiring: copyPickChanged lacks %s:\n%s", want, tick)
+		}
+	}
+	if !strings.Contains(app, "const PICK_DEBOUNCE_MS = 300;") {
+		t.Error("wiring: the pick is not previewed after 300 ms")
 	}
 	if !strings.Contains(funcBody(t, app, "confirmChange"), "done(resp)") {
 		t.Error("wiring: confirmChange does not hand the answer to done (Save as template needs the new id)")
@@ -4682,7 +4728,7 @@ console.log(IO.renderImportSteps(st));
 const st3 = Object.assign({}, st, {step: 3, preview: preview});
 console.log(IO.renderImportBody(st3, {targets: [{id: x, name: x}], ruleName: () => x}));
 console.log(IO.renderImportBody({step: 1, error: x}, {}));
-console.log(IO.ruleOptionsHTML([{id: x, name: x}], x, x));`)
+console.log(IO.exportRuleSelectHTML([{id: x, name: x}], x));`)
 	if strings.Contains(out, "<img") || strings.Contains(out, `"q"1"`) {
 		t.Errorf("unescaped value:\n%s", out)
 	}
@@ -4929,7 +4975,7 @@ console.log(IO.renderImportBody({step: 1, error: "e"}, {}));
 console.log(IO.renderImportBody(Object.assign({step: 2}, base), {targets: [{id: "x", name: "X"}]}));
 console.log(IO.renderImportBody(Object.assign({step: 3, preview: preview}, base), opts));
 console.log(IO.renderImportSteps(Object.assign({step: 3}, base)));
-console.log('<select data-focus="t">' + IO.ruleOptionsHTML([{id: "x", name: "X"}], "x", "Choose") + "</select>");`)
+console.log(IO.exportRuleSelectHTML([{id: "x", name: "X"}], "x"));`)
 	b, _ := content.ReadFile("www/index.html")
 	page := string(b)
 	start, end := strings.Index(page, `id="pageIO"`), strings.Index(page, "<!-- /pageIO -->")
@@ -4940,12 +4986,15 @@ console.log('<select data-focus="t">' + IO.ruleOptionsHTML([{id: "x", name: "X"}
 	tags := regexp.MustCompile(`<(a|button|summary|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`).FindAllString(all, -1)
 	kinds := map[string]bool{}
 	for _, tag := range tags {
+		if strings.Contains(tag, `type="hidden"`) {
+			continue // a dropdown's value: its box takes the focus
+		}
 		kinds[strings.Fields(strings.TrimPrefix(tag, "<"))[0]] = true
 		if !strings.Contains(tag, "data-focus=") {
 			t.Errorf("focusable element without data-focus: %s", tag)
 		}
 	}
-	for _, k := range []string{"select", "input", "button"} {
+	for _, k := range []string{"div", "input", "button"} {
 		if !kinds[k] {
 			t.Errorf("the fixture draws no <%s>; this guard no longer covers it", k)
 		}
@@ -5268,14 +5317,15 @@ func TestRowActionsOfferEditNoteOnStatics(t *testing.T) {
 	out := runSourcesScript(t, sourcesFixtureTemplates+`
 const acts = k => S.rowActions(k, false).map(a => a.value).join(",");
 ["fqdn", "provider", "static", "template", "templatePage"].forEach(k => console.log(k + "=" + acts(k)));
-console.log("label " + S.rowActions("static", false)[0].label);
+console.log("label " + S.rowActions("static", false).find(a => a.value === "edit_note").label);
 console.log("pick " + JSON.stringify(S.rowMenuPick("edit_note", null)) + JSON.stringify(S.rowMenuPick("edit_note", null, true)));
 const cfg = {rule_id:"r", templates:["B"], static:[{cidr:"192.0.2.0/24", note:"own"}]};
 const html = S.renderSourcesTable(S.sourcesTableModel(cfg, null, templates, [], 0), {expandedTemplates:new Set(["B"])});
 const rows = html.split("<tr ").filter(r => r.indexOf("srcChild") >= 0);
 console.log("childRows " + rows.length + " childMenus " + rows.filter(r => r.indexOf("rowMenu") >= 0).length);
 console.log("ownEdit " + (html.match(/data-value="edit_note"/g) || []).length);`)
-	for _, want := range []string{"fqdn=remove", "provider=remove", "static=edit_note,remove", "template=open,detach,unpack",
+	for _, want := range []string{"fqdn=add_to_template,move_to_template,remove", "provider=add_to_template,move_to_template,remove",
+		"static=add_to_template,move_to_template,edit_note,remove", "template=open,detach,unpack",
 		"templatePage=rename,export,unpack_all,delete", "label Edit note",
 		`pick {"run":"edit_note"}{"run":"edit_note"}`, "childMenus 0", "ownEdit 1"} {
 		if !strings.Contains(out, want+"\n") && !strings.Contains(out, want) {
@@ -5319,7 +5369,7 @@ console.log("keys " + ["Enter", "Escape", "a", "Tab"].map(k => S.noteEditorKey(k
 		if i := strings.Index(seg, "TPL "); i >= 0 {
 			seg = seg[:i]
 		}
-		if strings.Count(seg, `<input`) != 1 || !strings.Contains(seg, "keep") {
+		if strings.Count(seg, `class="noteInput"`) != 1 || !strings.Contains(seg, "keep") {
 			t.Errorf("%s: want exactly one editor and the other note intact:\n%s", label, seg)
 		}
 	}
@@ -5494,5 +5544,1739 @@ console.log("C:" + renderEntries({...base, entries:[mk({owner:"gone.example.com"
 	}
 	if strings.Contains(c, "via Lavoro") {
 		t.Errorf("a relabelled entry shows its old owner's paths:\n%s", c)
+	}
+}
+
+// The selection model is pure (selection.js): state, toggle, range, header
+// state, prune. Tested through node like the other pure modules.
+func runSelectionScript(t *testing.T, body string) string {
+	t.Helper()
+	if _, err := exec.LookPath("node"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("node not found in CI: %v", err)
+		}
+		t.Skipf("node not installed: %v", err)
+	}
+	script := `const { selNew, selToggle, selAllVisible, selHeaderState, selPrune, selHidden, selClear, selCellHTML, selHeaderHTML, selBarHTML } = require("./www/selection.js");
+const rows = (...ks) => ks.map(k => ({key: k, selectable: !k.startsWith("x")}));
+const keys = s => [...s.keys].sort().join(",");
+` + body
+	cmd := exec.Command("node", "-e", script)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("running node: %v\n%s", err, stderr.String())
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestSelectionModel(t *testing.T) {
+	cases := []struct{ name, body, want string }{
+		{"toggle flips and sets the anchor", `
+const s = selNew(), r = rows("a","b","c");
+selToggle(s, "b", r, false); const on = keys(s) + "|" + s.anchor;
+selToggle(s, "b", r, false);
+console.log(on + "|" + keys(s));`, "b|b|"},
+		{"shift range downwards", `
+const s = selNew(), r = rows("a","b","c","d");
+selToggle(s, "a", r, false); selToggle(s, "c", r, true);
+console.log(keys(s));`, "a,b,c"},
+		{"shift range upwards", `
+const s = selNew(), r = rows("a","b","c","d");
+selToggle(s, "d", r, false); selToggle(s, "b", r, true);
+console.log(keys(s));`, "b,c,d"},
+		{"shift range clears with the clicked row's new state", `
+const s = selNew(), r = rows("a","b","c");
+selAllVisible(s, r, true); selToggle(s, "a", r, false); selToggle(s, "c", r, true);
+console.log(keys(s) + "|" + s.anchor);`, "|c"},
+		{"shift with the anchor filtered away is a plain toggle", `
+const s = selNew();
+selToggle(s, "a", rows("a","b","c"), false);
+selToggle(s, "c", rows("b","c","d"), true);
+console.log(keys(s));`, "a,c"},
+		{"shift without an anchor is a plain toggle", `
+const s = selNew();
+selToggle(s, "c", rows("a","b","c"), true);
+console.log(keys(s));`, "c"},
+		{"range skips unselectable rows", `
+const s = selNew(), r = rows("a","x1","b","x2","c");
+selToggle(s, "a", r, false); selToggle(s, "c", r, true);
+console.log(keys(s));`, "a,b,c"},
+		{"header state", `
+const s = selNew(), r = rows("a","x1","b");
+const n = selHeaderState(s, r);
+selToggle(s, "a", r, false); const m = selHeaderState(s, r);
+selToggle(s, "b", r, false); const a = selHeaderState(s, r);
+console.log([n, m, a].join(","));`, "none,some,all"},
+		{"header state with no selectable row", `
+console.log(selHeaderState(selNew(), rows("x1")) + "," + selHeaderState(selNew(), []));`, "none,none"},
+		{"all-visible leaves hidden keys and unselectable rows alone", `
+const s = selNew();
+selToggle(s, "z", rows("z"), false);
+const r = rows("a","x1","b");
+selAllVisible(s, r, true); const on = keys(s);
+selAllVisible(s, r, false);
+console.log(on + "|" + keys(s));`, "a,b,z|z"},
+		{"prune drops what no longer exists and counts it", `
+const s = selNew(), r = rows("a","b","c");
+selAllVisible(s, r, true);
+const n = selPrune(s, ["a","c","q"]);
+console.log(n + "|" + keys(s));`, "1|a,c"},
+		{"prune forgets a vanished anchor", `
+const s = selNew();
+selToggle(s, "a", rows("a"), false); selPrune(s, ["b"]);
+console.log(String(s.anchor));`, "null"},
+		{"hidden counts selected keys that are not visible", `
+const s = selNew();
+selAllVisible(s, rows("a","b","c"), true);
+console.log(selHidden(s, rows("a","x1")));`, "2"},
+		{"toggle ignores an unselectable or absent key", `
+const s = selNew(), r = rows("a","x1","b");
+selToggle(s, "a", r, false);
+selToggle(s, "x1", r, false); selToggle(s, "x1", r, true);
+selToggle(s, "zz", r, false); selToggle(s, "zz", r, true);
+console.log(keys(s) + "|" + s.anchor);`, "a|a"},
+		{"shift range takes the clicked row's new state, not the anchor's", `
+const s = selNew(), r = rows("a","b","c","d");
+selToggle(s, "a", r, false); selToggle(s, "a", r, false);
+selToggle(s, "c", r, true);
+console.log(keys(s) + "|" + s.anchor);`, "a,b,c|c"},
+		{"clear empties keys and anchor", `
+const s = selNew();
+selToggle(s, "a", rows("a"), false); selClear(s);
+console.log(keys(s) + "|" + s.anchor);`, "|null"},
+	}
+	for _, c := range cases {
+		if got := runSelectionScript(t, c.body); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// --- one selection column, header box and bar -----------
+
+// focusTags is every focusable tag an HTML string holds.
+func focusTags(html string) []string {
+	return regexp.MustCompile(`<(a|button|summary|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`).FindAllString(html, -1)
+}
+
+// The cell, the header box and the bar are one renderer for every table: a
+// selectable row's cell is a label filling it around a Fomantic fitted
+// checkbox, an unselectable row's the same cell empty, so the second column
+// starts at the same edge on every row. Keys are escaped wherever they land.
+func TestSelectionRenderers(t *testing.T) {
+	out := runSelectionScript(t, `
+console.log("on " + selCellHTML("rule", 'fqdn:a<b"', true, true));
+console.log("named " + selCellHTML("rule", "provider:cf", true, false, "Cloudflare <x> (provider)"));
+console.log("off " + selCellHTML("rule", "fqdn:a.example", true, false));
+console.log("no " + selCellHTML("rule", "template:A", false, false));
+console.log("hnone " + selHeaderHTML("entries", "none"));
+console.log("hsome " + selHeaderHTML("entries", "some"));
+console.log("hall " + selHeaderHTML("entries", "all"));
+console.log("hempty " + selHeaderHTML("entries", "none", true));
+console.log("b0 " + JSON.stringify(selBarHTML("rule", 0, 0, [])));
+console.log("bnone " + JSON.stringify(selBarHTML("rule", 0, 0, [], true)));
+console.log("b2 " + selBarHTML("rule", 2, 0, [{id:"remove", label:"Remove", enabled:false, reason:"coming next"}]));
+console.log("b3 " + selBarHTML("entries", 3, 1, [{id:"adopt", label:"Adopt <x>", enabled:true, reason:"r"}, {id:"z", label:"Z", enabled:false, reason:"<b>why</b>"}]));`)
+	lines := strings.Split(out, "\n")
+	get := func(prefix string) string {
+		for _, l := range lines {
+			if strings.HasPrefix(l, prefix+" ") {
+				return strings.TrimPrefix(l, prefix+" ")
+			}
+		}
+		t.Fatalf("no %q line:\n%s", prefix, out)
+		return ""
+	}
+	on := get("on")
+	for _, want := range []string{
+		`<td class="selCell"><label class="selHit" data-sel="rule" data-key="fqdn:a&lt;b&quot;">`,
+		`<span class="ui fitted checkbox"><input type="checkbox"`,
+		`data-focus="sel:rule:fqdn:a&lt;b&quot;"`, `aria-label="Select fqdn:a&lt;b&quot;"`, " checked", `<span class="box"></span>`,
+	} {
+		if !strings.Contains(on, want) {
+			t.Errorf("selected cell lacks %q:\n%s", want, on)
+		}
+	}
+	if strings.Contains(on, "<b") || !strings.HasSuffix(on, "</label></td>") {
+		t.Errorf("selected cell unescaped or not closed:\n%s", on)
+	}
+	if named := get("named"); !strings.Contains(named, `aria-label="Select Cloudflare &lt;x&gt; (provider)"`) || !strings.Contains(named, `data-key="provider:cf"`) {
+		t.Errorf("a named cell does not say the name, or lost its key:\n%s", named)
+	}
+	if off := get("off"); strings.Contains(off, "checked") || !strings.Contains(off, `data-key="fqdn:a.example"`) {
+		t.Errorf("unselected cell:\n%s", off)
+	}
+	if no := get("no"); no != `<td class="selCell"></td>` {
+		t.Errorf("unselectable cell = %q, want the empty cell", no)
+	}
+	hnone, hsome, hall, hempty := get("hnone"), get("hsome"), get("hall"), get("hempty")
+	for _, h := range []string{hnone, hsome, hall, hempty} {
+		if !strings.Contains(h, `<label class="selHit selAll" data-sel="entries" data-all="true">`) ||
+			!strings.Contains(h, `data-focus="sel:entries:*"`) || !strings.Contains(h, `ui fitted checkbox`) || strings.Contains(h, "<td") || strings.Contains(h, "<th") {
+			t.Errorf("header box:\n%s", h)
+		}
+	}
+	if strings.Contains(hnone, "checked") || strings.Contains(hnone, "indeterminate") || strings.Contains(hnone, "disabled") {
+		t.Errorf("none:\n%s", hnone)
+	}
+	if strings.Contains(hsome, "checked") || !strings.Contains(hsome, `data-indeterminate="true"`) {
+		t.Errorf("some:\n%s", hsome)
+	}
+	if !strings.Contains(hall, " checked") || strings.Contains(hall, "indeterminate") {
+		t.Errorf("all:\n%s", hall)
+	}
+	if !strings.Contains(hempty, " disabled") {
+		t.Errorf("a header over no selectable row is not disabled:\n%s", hempty)
+	}
+	// The bar is always there, so the first selection never moves the table.
+	if b0 := get("b0"); b0 != `"<div class=\"selBar selBarEmpty\" data-sel=\"rule\"><span class=\"selHint muted\">Select rows to act on them</span></div>"` {
+		t.Errorf("an empty selection's bar = %s", b0)
+	}
+	// No row to select: the place is kept, blank, since the hint would invite nothing.
+	if bn := get("bnone"); bn != `"<div class=\"selBar selBarEmpty\" data-sel=\"rule\"></div>"` {
+		t.Errorf("the bar over no selectable row = %s", bn)
+	}
+	b2 := get("b2")
+	for _, want := range []string{`class="selBar"`, `data-sel="rule"`, "2 selected<", `title="coming next"`, `<span class="selReason">coming next</span>`,
+		`data-act="remove"`, `data-focus="selact:rule:remove"`, `data-focus="selclear:rule"`, `<span class="selLong">Clear</span>`} {
+		if !strings.Contains(b2, want) {
+			t.Errorf("bar lacks %q:\n%s", want, b2)
+		}
+	}
+	if strings.Contains(b2, "hidden by the filter") || !regexp.MustCompile(`<button[^>]*data-act="remove"[^>]*\bdisabled\b`).MatchString(b2) {
+		t.Errorf("bar with nothing hidden, disabled Remove:\n%s", b2)
+	}
+	b3 := get("b3")
+	if !strings.Contains(b3, "3 selected, 1 hidden by the filter") || !strings.Contains(b3, "Adopt &lt;x&gt;") ||
+		!strings.Contains(b3, "&lt;b&gt;why&lt;/b&gt;") || strings.Contains(b3, "<b>") || strings.Contains(b3, "<x>") {
+		t.Errorf("bar with hidden rows, escaping:\n%s", b3)
+	}
+	if regexp.MustCompile(`<button[^>]*data-act="adopt"[^>]*\bdisabled\b`).MatchString(b3) || strings.Contains(b3, `title="r"`) {
+		t.Errorf("an enabled action is drawn disabled or with a reason:\n%s", b3)
+	}
+	tags := focusTags(out)
+	if len(tags) < 12 {
+		t.Fatalf("found only %d focusable elements:\n%s", len(tags), out)
+	}
+	for _, tag := range tags {
+		if !strings.Contains(tag, "data-focus=") {
+			t.Errorf("focusable element without data-focus: %s", tag)
+		}
+	}
+}
+
+// Every row of both sources tables carries the first cell: a box on the
+// owner's own sources, empty on a template row, on the sources a template row
+// expands into and on a missing template. The rows the selection walks are
+// the owner's in the table's order, templates first and unselectable.
+func TestSourcesTablesCarryTheSelectionColumn(t *testing.T) {
+	out := runSourcesScript(t, sourcesFixtureTemplates+`
+const P = require("./www/templatepage.js");
+const res = {RuleID:"r", Resolved:{"many.example":["192.0.2.1"]}, Providers:[], Statics:[], Desired:{}};
+const cfg = {rule_id:"r", templates:["A", "gone"], fqdns:["many.example"], providers:["cloudflare"], static:[{cidr:"192.0.2.0/24"}]};
+console.log("rule " + S.renderSourcesTable(S.sourcesTableModel(cfg, res, templates, [], 0),
+  {expandedTemplates:new Set(["A"]), selected:new Set(["fqdn:many.example", "fqdn:gone.example"])}));
+console.log("rows " + JSON.stringify(S.sourceSelRows(cfg)));
+console.log("ruleEmpty " + S.renderSourcesTable({rows:[]}, {}));
+const tpl = Object.assign({}, templates[1], {providers:["cloudflare"]});
+console.log("tpl " + P.renderTemplateSourcesTable(P.templatePageModel(tpl, templates, [{id:"cloudflare", name:"Cloudflare"}], []), {selected:new Set(["static:10.0.0.0/24"])}));
+console.log("tplEmpty " + P.renderTemplateSourcesTable(P.templatePageModel({id:"E", name:"E"}, templates, [], []), {}));`)
+	lines := strings.Split(out, "\n")
+	get := func(prefix string) string {
+		for _, l := range lines {
+			if strings.HasPrefix(l, prefix+" ") {
+				return strings.TrimPrefix(l, prefix+" ")
+			}
+		}
+		t.Fatalf("no %q line:\n%s", prefix, out)
+		return ""
+	}
+	everyRow := func(name, html string, want int) {
+		trs := regexp.MustCompile(`<tr[^>]*>`).FindAllStringIndex(html, -1)
+		if len(trs) != want {
+			t.Errorf("%s: %d rows, want %d:\n%s", name, len(trs), want, html)
+		}
+		for _, tr := range trs {
+			if !strings.HasPrefix(html[tr[1]:], `<td class="selCell">`) {
+				t.Errorf("%s: a row does not start with the selection cell: %.120s", name, html[tr[0]:])
+			}
+		}
+	}
+	rule := get("rule")
+	// A, the four sources it reaches, gone, then the three own.
+	everyRow("rule", rule, 9)
+	if strings.Count(rule, `class="selHit"`) != 3 || strings.Contains(rule, `data-key="template:`) || strings.Contains(rule, `data-key="fqdn:a.example"`) {
+		t.Errorf("rule: only the rule's own sources are selectable:\n%s", rule)
+	}
+	for _, key := range []string{"fqdn:many.example", "provider:cloudflare", "static:192.0.2.0/24"} {
+		if !strings.Contains(rule, `data-sel="rule" data-key="`+key+`"`) {
+			t.Errorf("rule: no box for %s:\n%s", key, rule)
+		}
+	}
+	if strings.Count(rule, " checked") != 1 || !regexp.MustCompile(`data-key="fqdn:many\.example"><span class="ui fitted checkbox"><input[^>]*\bchecked\b`).MatchString(rule) {
+		t.Errorf("rule: the selection is not drawn:\n%s", rule)
+	}
+	if got := get("rows"); got != `[{"key":"template:A","selectable":false},{"key":"template:gone","selectable":false},{"key":"fqdn:many.example","selectable":true},{"key":"provider:cloudflare","selectable":true},{"key":"static:192.0.2.0/24","selectable":true}]` {
+		t.Errorf("selection rows = %s", got)
+	}
+	for _, want := range []string{`aria-label="Select many.example"`, `aria-label="Select cloudflare (provider)"`, `aria-label="Select 192.0.2.0/24"`} {
+		if !strings.Contains(rule, want) {
+			t.Errorf("rule: lacks %s:\n%s", want, rule)
+		}
+	}
+	if strings.Contains(rule, `aria-label="Select fqdn:`) {
+		t.Errorf("rule: a box is named by its key:\n%s", rule)
+	}
+	if !strings.Contains(get("ruleEmpty"), `colspan="5"`) {
+		t.Errorf("the empty rule table does not span the selection column:\n%s", get("ruleEmpty"))
+	}
+	tpl := get("tpl")
+	everyRow("tpl", tpl, 5)
+	if strings.Count(tpl, `class="selHit"`) != 4 || strings.Contains(tpl, `data-key="template:`) ||
+		!regexp.MustCompile(`data-sel="template" data-key="static:10\.0\.0\.0/24"><span class="ui fitted checkbox"><input[^>]*\bchecked\b`).MatchString(tpl) {
+		t.Errorf("template table:\n%s", tpl)
+	}
+	if !strings.Contains(tpl, `aria-label="Select 10.0.0.0/24"`) || !strings.Contains(tpl, `aria-label="Select Cloudflare (provider)"`) {
+		t.Errorf("template table: boxes not named by what they show:\n%s", tpl)
+	}
+	if !strings.Contains(get("tplEmpty"), `colspan="5"`) {
+		t.Errorf("the empty template table does not span the selection column:\n%s", get("tplEmpty"))
+	}
+	for _, tag := range focusTags(rule + tpl) {
+		if !strings.Contains(tag, "data-focus=") {
+			t.Errorf("focusable element without data-focus: %s", tag)
+		}
+	}
+}
+
+// The effective whitelist draws the shared column in place of the inline pick
+// box: every row carries the cell, a box only on today's adopt candidates;
+// the header carries the all-visible box; the bar counts the selection,
+// names what the filter hides, and offers Adopt.
+func TestEntriesCarryTheSelectionColumn(t *testing.T) {
+	out := runEntriesModule(t, `
+fixture.entries.push(mk("192.0.2.7", {static_candidate:true}), mk("192.0.2.8", {static_candidate:true}));
+console.log("all " + E.renderEntries(fixture, {filter:"all", selected:["192.0.2.7", "198.51.100.2/32"]}));
+console.log("managed " + E.renderEntries(fixture, {filter:"managed", selected:["192.0.2.7"]}));
+console.log("busy " + E.renderEntries(fixture, {filter:"all", selected:["192.0.2.7"], busy:true}));
+console.log("none " + E.renderEntries(fixture, {filter:"all"}));
+console.log("nocand " + E.renderEntries(Object.assign({}, fixture, {entries: fixture.entries.filter(e => !e.static_candidate)}), {filter:"all"}));
+console.log("rows " + JSON.stringify(E.entriesSelRows(fixture, "manual")));
+console.log("keys " + JSON.stringify(E.entriesSelKeys(fixture)));`)
+	lines := strings.Split(out, "\n")
+	get := func(prefix string) string {
+		for _, l := range lines {
+			if strings.HasPrefix(l, prefix+" ") {
+				return strings.TrimPrefix(l, prefix+" ")
+			}
+		}
+		t.Fatalf("no %q line:\n%s", prefix, out)
+		return ""
+	}
+	all := get("all")
+	for _, gone := range []string{"adoptPick", "adoptSelectedBtn", "Adopt selected"} {
+		if strings.Contains(all, gone) {
+			t.Errorf("the old pick box is still drawn (%s):\n%s", gone, all)
+		}
+	}
+	body := all[strings.Index(all, "<tbody>"):]
+	trs := regexp.MustCompile(`<tr[^>]*>`).FindAllStringIndex(body, -1)
+	if len(trs) != 9 {
+		t.Errorf("%d rows, want 9:\n%s", len(trs), body)
+	}
+	for _, tr := range trs {
+		if !strings.HasPrefix(body[tr[1]:], `<td class="selCell">`) {
+			t.Errorf("a row does not start with the selection cell: %.120s", body[tr[0]:])
+		}
+	}
+	if strings.Count(all, `class="selHit"`) != 2 || !regexp.MustCompile(`data-sel="entries" data-key="192\.0\.2\.7"><span class="ui fitted checkbox"><input[^>]*\bchecked\b`).MatchString(all) ||
+		regexp.MustCompile(`data-key="192\.0\.2\.8"><span class="ui fitted checkbox"><input[^>]*\bchecked\b`).MatchString(all) {
+		t.Errorf("the candidates' boxes:\n%s", all)
+	}
+	if !strings.Contains(all, `<thead><tr><th class="selCell"><label class="selHit selAll" data-sel="entries" data-all="true">`) || !strings.Contains(all, `data-indeterminate="true"`) {
+		t.Errorf("the header box:\n%s", all)
+	}
+	// The bar sits above the table, outside its sideways-scrolling box, so a
+	// narrow frame scrolling the table keeps it in view.
+	bar, scroll := strings.Index(all, `class="selBar"`), strings.Index(all, `class="tableScroll"`)
+	if bar < 0 || scroll < 0 || bar > scroll || !strings.Contains(all, ">1 selected<") || !strings.Contains(all, `data-act="adopt"`) {
+		t.Errorf("the bar (a non-candidate in the selection is not counted):\n%s", all)
+	}
+	if managed := get("managed"); !strings.Contains(managed, "1 selected, 1 hidden by the filter") || strings.Contains(managed, `class="selHit"`) && !strings.Contains(managed, "selAll") {
+		t.Errorf("a filter hiding the selection:\n%s", managed)
+	}
+	if none := get("none"); !strings.Contains(none, `<div class="selBar selBarEmpty" data-sel="entries"><span class="selHint muted">`) || strings.Contains(none, "selAct") {
+		t.Errorf("with nothing selected the bar's place is not kept by the hint:\n%s", none)
+	}
+	if nc := get("nocand"); !strings.Contains(nc, `<div class="selBar selBarEmpty" data-sel="entries"></div>`) {
+		t.Errorf("a view without candidates shows the hint:\n%s", nc)
+	}
+	if busy := get("busy"); !regexp.MustCompile(`<button[^>]*data-act="adopt"[^>]*\bdisabled\b`).MatchString(busy) {
+		t.Errorf("the bar's Adopt is usable while a preview is in flight:\n%s", busy)
+	}
+	if got := get("rows"); got != `[{"key":"198.51.100.1/32","selectable":false},{"key":"203.0.113.*","selectable":false},{"key":"192.0.2.5/32","selectable":false},{"key":"192.0.2.7","selectable":true},{"key":"192.0.2.8","selectable":true}]` {
+		t.Errorf("rows = %s", got)
+	}
+	if !strings.Contains(all, `aria-label="Select 192.0.2.7"`) {
+		t.Errorf("an entry's box is not named by its address:\n%s", all)
+	}
+	if got := get("keys"); got != `["192.0.2.7","192.0.2.8"]` {
+		t.Errorf("keys = %s", got)
+	}
+}
+
+// The hit target is the whole first cell, at least 40x40 CSS px, in the sheet.
+func TestSelectionHitTargetIsLarge(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(b)
+	m := regexp.MustCompile(`(?s)\.selHit\s*\{([^}]*)\}`).FindStringSubmatch(css)
+	if m == nil {
+		t.Fatal("index.html has no .selHit rule")
+	}
+	for _, prop := range []string{"min-width", "min-height"} {
+		v := regexp.MustCompile(prop + `:\s*(\d+)px`).FindStringSubmatch(m[1])
+		if v == nil {
+			t.Errorf(".selHit has no %s in px: %s", prop, m[1])
+			continue
+		}
+		if n, _ := strconv.Atoi(v[1]); n < 40 {
+			t.Errorf(".selHit %s is %spx, want >= 40", prop, v[1])
+		}
+	}
+	for _, want := range []string{`id="fqdnSelBar"`, `id="fqdnSelHead"`, `id="templateSelBar"`, `id="templateSelHead"`,
+		`data-sel-table="rule"`, `data-sel-table="template"`, `data-sel-table="entries"`} {
+		if !strings.Contains(css, want) {
+			t.Errorf("index.html lacks %s", want)
+		}
+	}
+	bar := regexp.MustCompile(`(?s)\.selBar\s*\{([^}]*)\}`).FindStringSubmatch(css)
+	if bar == nil {
+		t.Fatal("index.html has no .selBar rule")
+	}
+	// The bar sits outside the sideways-scrolling box instead: sticky in it
+	// had a containing block the bar's own size, and did nothing.
+	if strings.Contains(bar[1], "sticky") {
+		t.Errorf(".selBar claims sticky: %s", bar[1])
+	}
+	for _, id := range []string{"fqdnSelBar", "templateSelBar"} {
+		if regexp.MustCompile(`class="tableScroll"[^>]*>\s*<div id="` + id + `"`).MatchString(css) {
+			t.Errorf("#%s is inside the scroll box", id)
+		}
+	}
+	// The label fills the whole first cell, however tall the row.
+	if !regexp.MustCompile(`td\.selCell[^{]*\{[^}]*position:\s*relative`).MatchString(css) ||
+		!regexp.MustCompile(`position:\s*absolute`).MatchString(m[1]) || !regexp.MustCompile(`inset:\s*0`).MatchString(m[1]) {
+		t.Errorf("the hit label does not fill the cell: .selHit {%s}", m[1])
+	}
+	if v := regexp.MustCompile(`min-height:\s*(\d+)px`).FindStringSubmatch(bar[1]); v == nil {
+		t.Errorf(".selBar has no fixed min-height, so the first selection moves the table: %s", bar[1])
+	}
+}
+
+// The wiring: one delegated click handler on .selHit reads Shift; Esc clears
+// the selection of the table with the focus unless a menu or the dialog is
+// open; each table's selection belongs to its owner and is pruned on every
+// load; the bar and the header are drawn before the busy check, so a
+// selection never holds the rows back.
+func TestSelectionWiring(t *testing.T) {
+	app := appJS(t)
+	if n := strings.Count(app, `"click", ".selHit"`); n != 1 {
+		t.Errorf("%d click handlers on .selHit, want 1", n)
+	}
+	h := app[strings.Index(app, `"click", ".selHit"`):]
+	h = h[:strings.Index(h, "\n    });")]
+	for _, want := range []string{"ev.shiftKey", "ev.preventDefault()", "selToggle(", "selAllVisible("} {
+		if !strings.Contains(h, want) {
+			t.Errorf(".selHit handler lacks %s:\n%s", want, h)
+		}
+	}
+	esc := funcBody(t, app, "escClearsSelection")
+	for _, want := range []string{`"Escape"`, "dialogState.isOpen()", ".rowMenu.active", "data-sel-table", "clearSelection("} {
+		if !strings.Contains(esc, want) {
+			t.Errorf("escClearsSelection lacks %s:\n%s", want, esc)
+		}
+	}
+	clr := funcBody(t, app, "clearSelection")
+	if !strings.Contains(clr, `"sel:" + table + ":*"`) || !strings.Contains(clr, `.trigger("focus")`) {
+		t.Errorf("clearSelection does not put the focus on the header box:\n%s", clr)
+	}
+	if h := app[strings.Index(app, `"click", ".selClear"`):]; !strings.Contains(h[:strings.Index(h, "});")], "clearSelection($(this).attr(\"data-sel\"), true)") {
+		t.Errorf("Clear does not ask for the focus on the header box:\n%s", h[:200])
+	}
+	if sel := funcBody(t, app, "selOf"); !strings.Contains(sel, "selClear(") || !strings.Contains(sel, ".owner !== owner") {
+		t.Errorf("selOf does not clear on an owner switch:\n%s", sel)
+	}
+	for name, owner := range map[string]string{"renderTable": `selOf("rule", currentRule)`, "renderTemplateTable": `selOf("template", currentTemplate)`} {
+		f := funcBody(t, app, name)
+		chrome, busy := strings.Index(f, "drawSelChrome("), strings.Index(f, "tableBusy(")
+		if !strings.Contains(f, owner) || !strings.Contains(f, "selPrune(") || chrome < 0 || busy < 0 || chrome > busy {
+			t.Errorf("%s: selection not taken from its owner, not pruned, or the bar waits for the busy check:\n%s", name, f)
+		}
+		if !strings.Contains(f, "selected: sel.keys") {
+			t.Errorf("%s does not draw the selection in the rows:\n%s", name, f)
+		}
+	}
+	load := funcBody(t, app, "loadEntries")
+	if !strings.Contains(load, "selPrune(") || !strings.Contains(load, "entriesSelKeys(view)") {
+		t.Errorf("loadEntries does not prune the selection with the new view:\n%s", load)
+	}
+	if !strings.Contains(funcBody(t, app, "drawEntries"), `selected: selOf("entries", entriesShownFor).keys`) {
+		t.Error("drawEntries does not draw the selection")
+	}
+	act := funcBody(t, app, "selAction")
+	if !strings.Contains(act, `"adopt"`) || !strings.Contains(act, "adoptManual(entriesShownFor, adoptSelection(entriesViewCache, ") {
+		t.Errorf("the bar's Adopt does not run the adoption with the selection:\n%s", act)
+	}
+	for _, gone := range []string{"entriesSelection", ".adoptPick", ".adoptSelectedBtn"} {
+		if strings.Contains(app, gone) {
+			t.Errorf("app.js still uses %s", gone)
+		}
+	}
+}
+
+// --- styled selects --------------------------------
+
+func runSelectsScript(t *testing.T, body string) string {
+	t.Helper()
+	return runNodeScript(t, `const SE = require("./www/selects.js");
+`+body)
+}
+
+// selectHTML draws a Semantic selection dropdown, never a native <select>:
+// a hidden input carrying the id and class the readers use, the focusable
+// box with its data-focus key and accessible name, the chosen value's text
+// (or the placeholder), and every value and text escaped.
+func TestSelectHTMLDrawsAnEscapedSelectionDropdown(t *testing.T) {
+	out := runSelectsScript(t, `
+const x = "<img src=x onerror=y>";
+const opts = [{value: 'a"1', text: x}, {value: "b", text: "Casa"}];
+console.log("picked " + SE.selectHTML({id: "pickA", cls: "pickA", focus: "t:a", label: "Rule " + x, options: opts, value: "b", placeholder: "Choose…"}));
+console.log("empty " + SE.selectHTML({id: "pickB", cls: "pickB", focus: "t:b", label: "L", options: opts, value: "", placeholder: "Choose " + x}));
+console.log("off " + SE.selectHTML({id: "pickC", cls: "pickC", focus: "t:c", label: "L", options: opts, value: 'a"1', disabled: true}));`)
+	get := func(prefix string) string {
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, prefix+" ") {
+				return strings.TrimPrefix(l, prefix+" ")
+			}
+		}
+		t.Fatalf("no %q line:\n%s", prefix, out)
+		return ""
+	}
+	if strings.Contains(out, "<select") || strings.Contains(out, "<img") || strings.Contains(out, `"a"1"`) {
+		t.Errorf("a native select or an unescaped value:\n%s", out)
+	}
+	picked := get("picked")
+	for _, want := range []string{
+		`class="ui selection dropdown fqdnSelect"`, `tabindex="0"`, `data-focus="t:a"`, `aria-label="Rule &lt;img src=x onerror=y&gt;"`,
+		`<input type="hidden" id="pickA" class="pickA" value="b">`,
+		`<div class="text">Casa</div>`, `data-value="a&quot;1"`, "&lt;img src=x onerror=y&gt;",
+		`<div class="item active selected" id="pickAOpt1" data-value="b"`,
+	} {
+		if !strings.Contains(picked, want) {
+			t.Errorf("picked lacks %s:\n%s", want, picked)
+		}
+	}
+	if strings.Contains(picked, "default text") {
+		t.Errorf("a chosen value still shows the placeholder:\n%s", picked)
+	}
+	empty := get("empty")
+	if !strings.Contains(empty, `<div class="default text">Choose &lt;img src=x onerror=y&gt;</div>`) || !strings.Contains(empty, `value=""`) ||
+		strings.Contains(empty, "active selected") {
+		t.Errorf("no value: the placeholder is not shown, or an item is marked:\n%s", empty)
+	}
+	off := get("off")
+	for _, want := range []string{`class="ui selection dropdown fqdnSelect disabled"`, `tabindex="-1"`, `aria-disabled="true"`, `class="pickC" value="a&quot;1" disabled>`} {
+		if !strings.Contains(off, want) {
+			t.Errorf("disabled lacks %s:\n%s", want, off)
+		}
+	}
+	// Every focusable element carries its focus key; the hidden input is not focusable.
+	for _, tag := range focusTags(out) {
+		if !strings.Contains(tag, `type="hidden"`) && !strings.Contains(tag, "data-focus=") {
+			t.Errorf("focusable element without data-focus: %s", tag)
+		}
+	}
+}
+
+// Where an open menu goes, in the frame's viewport: below the box when it
+// fits in the part of the frame the operator can see, above when only that
+// side has room, otherwise on the roomier side with its height cut to fit.
+// The visible band, not the frame: Zoraxy's frame is taller than the window.
+func TestSelectMenuPlacementStaysInTheVisibleBand(t *testing.T) {
+	out := runSelectsScript(t, `
+const band = {top: 0, bottom: 600};
+const P = (top, h, b) => JSON.stringify(SE.selectMenuPlacement({top: top, bottom: top + 38}, h, b || band));
+console.log("below " + P(100, 200));
+console.log("above " + P(500, 200));
+console.log("roomier-below " + P(250, 500));
+console.log("roomier-above " + P(400, 500));
+console.log("band " + P(800, 200, {top: 700, bottom: 1100}));
+console.log("folded " + P(1000, 200, {top: 700, bottom: 1100}));`)
+	for _, want := range []string{
+		`below {"up":false,"top":138,"maxHeight":200}`,
+		`above {"up":true,"top":300,"maxHeight":200}`,
+		`roomier-below {"up":false,"top":288,"maxHeight":304}`,
+		`roomier-above {"up":true,"top":8,"maxHeight":392}`,
+		`band {"up":false,"top":838,"maxHeight":200}`,
+		`folded {"up":true,"top":800,"maxHeight":200}`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %s:\n%s", want, out)
+		}
+	}
+}
+
+// No native <select> is left in the panel: every pick is a selectHTML
+// dropdown, themed by Zoraxy's own sheet like the rest of its panel.
+func TestPanelHasNoNativeSelect(t *testing.T) {
+	entries, err := content.ReadDir("www")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		b, err := content.ReadFile("www/" + e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.ToLower(string(b)), "<select") {
+			t.Errorf("www/%s still draws a native <select>", e.Name())
+		}
+	}
+}
+
+// Wiring: selects.js loads before its users; every dropdown it draws is
+// initialised where it is drawn; an open menu is never redrawn by the poll;
+// Esc on an open menu closes the menu alone, and a key never picks a value
+// before Enter (a pick redraws the import step).
+func TestStyledSelectsWiring(t *testing.T) {
+	b, _ := content.ReadFile("www/index.html")
+	page := string(b)
+	pos := func(name string) int { return strings.Index(page, `src="./`+name+`"`) }
+	if pos("selects.js") < 0 || pos("selects.js") < pos("html.js") || pos("selects.js") > pos("copy.js") || pos("selects.js") > pos("io.js") {
+		t.Error("./selects.js must load after ./html.js and before ./copy.js and ./io.js")
+	}
+	if !strings.Contains(page, `id="exportRuleSlot"`) {
+		t.Error("index.html has no slot for the export's rule picker")
+	}
+	sel, err := content.ReadFile("www/selects.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(sel)
+	init := funcBody(t, src, "initSelect")
+	for _, want := range []string{"selectOnKeydown: false", "showOnFocus: false", `ev.key === "Escape"`, "stopPropagation()", "openSelectMenu(", "closeSelectMenu("} {
+		if !strings.Contains(init, want) {
+			t.Errorf("initSelect lacks %s", want)
+		}
+	}
+	open := funcBody(t, src, "openSelectMenu") + funcBody(t, src, "placeSelectMenu")
+	for _, want := range []string{"showPopover()", "placeSelectMenu(", "selectMenuPlacement(", "frameGeometry(window)", "visibleBand("} {
+		if !strings.Contains(open, want) {
+			t.Errorf("openSelectMenu/placeSelectMenu lack %s", want)
+		}
+	}
+	app := appJS(t)
+	if !strings.Contains(funcBody(t, app, "openCopyDialog"), `initSelects($("#dialogBody"))`) {
+		t.Error("the copy dialog's picker is not initialised")
+	}
+	if !strings.Contains(funcBody(t, app, "drawImport"), `initSelects($("#importBody"))`) {
+		t.Error("the import step's pickers are not initialised after a draw")
+	}
+	io := funcBody(t, app, "renderIOPage")
+	for _, want := range []string{"selectBusy(", "exportRuleSelectHTML(", `initSelects($("#exportRuleSlot"))`} {
+		if !strings.Contains(io, want) {
+			t.Errorf("renderIOPage lacks %s:\n%s", want, io)
+		}
+	}
+	if strings.Index(io, "selectBusy(") > strings.Index(io, "drawIfChanged(") {
+		t.Errorf("renderIOPage draws before checking the open picker:\n%s", io)
+	}
+}
+
+// The pickers' follow-up (found in review): a value with a quote is read back
+// raw, a picker names its visible label and its menu, and the listed
+// pickers carry their labels.
+func TestSelectRawValuesAndLabels(t *testing.T) {
+	out := runSelectsScript(t, `
+console.log("raw " + JSON.stringify([
+  SE.selectRawValue("a&quot;1", ['a"1', "b"]),
+  SE.selectRawValue("b", ['a"1', "b"]),
+  SE.selectRawValue("x&quot;", ["x&quot;", 'x"']),
+  SE.selectRawValue("gone", ["b"]),
+  SE.selectRawValue('a&quot;&amp;', ['a"&amp;', 'a"&']),
+]));
+console.log("lab " + SE.selectHTML({id: "pickD", cls: "pickD", focus: "t:d", label: "Rule <x>", withLabel: true,
+  options: [{value: "a", text: "A"}, {value: "b", text: "B"}], value: "b"}));
+const C = require("./www/copy.js");
+console.log("copy " + C.copyDialogHTML("copy_sources", [{id: "r2", name: "Casa"}]));
+const IO = require("./www/io.js");
+console.log("io " + IO.renderImportBody({step: 2, fileName: "f", info: {scope: "all", rules: [{id: "a", name: "A"}]}, scope: "rule", fromRule: "", target: ""}, {targets: [{id: "r1", name: "U"}]}));`)
+	if !strings.Contains(out, `raw ["a\"1","b","x&quot;","gone","a\"&amp;"]`+"\n") {
+		t.Errorf("raw values:\n%s", out)
+	}
+	lab := ""
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "lab ") {
+			lab = l
+		}
+	}
+	for _, want := range []string{
+		`<label id="pickDLabel" class="fqdnSelectLabel" data-picker="t:d">Rule &lt;x&gt;</label>`,
+		`aria-labelledby="pickDLabel"`, `aria-controls="pickDMenu"`, `<div class="menu" role="listbox" id="pickDMenu">`,
+		`id="pickDOpt0"`, `id="pickDOpt1"`,
+	} {
+		if !strings.Contains(lab, want) {
+			t.Errorf("labelled picker lacks %s:\n%s", want, lab)
+		}
+	}
+	if strings.Contains(lab, "aria-label=") {
+		t.Errorf("a labelled picker also carries aria-label:\n%s", lab)
+	}
+	for _, want := range []string{`aria-labelledby="copyFromLabel"`, `aria-labelledby="importFromRuleLabel"`, `aria-labelledby="importTargetLabel"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %s:\n%s", want, out)
+		}
+	}
+}
+
+// Wiring: a route change and a closing dialog close every open picker; a
+// resize repositions an open menu rather than closing it; Space on an open
+// menu picks the highlighted item; the input is given its raw value before
+// any reader's change handler; the highlighted item is the active descendant;
+// a click on a picker's label focuses the picker.
+func TestPickerFollowUpWiring(t *testing.T) {
+	sel, _ := content.ReadFile("www/selects.js")
+	src := string(sel)
+	router, _ := content.ReadFile("www/router.js")
+	if !strings.Contains(funcBody(t, string(router), "syncRoute"), "closeOpenSelects()") {
+		t.Error("syncRoute does not close the open pickers")
+	}
+	dialog, _ := content.ReadFile("www/dialog.js")
+	if !strings.Contains(funcBody(t, string(dialog), "hideDialog"), "closeOpenSelects()") {
+		t.Error("hideDialog does not close the open pickers")
+	}
+	init := funcBody(t, src, "initSelect")
+	for _, want := range []string{"selectRawValue(", `ev.key === " " && isOpen()`, `.trigger("click")`, "aria-activedescendant", "MutationObserver"} {
+		if !strings.Contains(init, want) {
+			t.Errorf("initSelect lacks %s", want)
+		}
+	}
+	if strings.Count(init, "rawBack()") < 1 || strings.Index(init, "rawBack()") < strings.Index(init, "$dd.dropdown({") {
+		t.Error("initSelect does not put the raw value back after Semantic's initialisation")
+	}
+	if !strings.Contains(src, `addEventListener("resize", placeOpenSelects)`) || strings.Contains(src, `addEventListener("resize", closeOpenSelects)`) {
+		t.Error("a resize closes the open menu instead of placing it again")
+	}
+	if !strings.Contains(src, `"click", "label[data-picker]"`) {
+		t.Error("a click on a picker's label does not focus the picker")
+	}
+}
+
+// --- sources to a template, in the panel -----------
+
+// An owner's own source offers Add to template and Move to template before
+// Edit note and Remove; Move is disabled, saying why, when the owner reaches
+// no template. A template row offers to remove the owner's duplicates of its
+// sources only when it brings one. A source a template brings has no ⋯.
+func TestSourceRowMenusOfferTemplateActions(t *testing.T) {
+	out := runSourcesScript(t, `
+const acts = (k, o) => S.rowActions(k, false, o).map(a => a.value + (a.disabled ? "[" + a.reason + "]" : "")).join(",");
+["fqdn", "provider", "static"].forEach(k => console.log(k + "=" + acts(k, {canMove: true})));
+console.log("nomove=" + acts("fqdn", {canMove: false}));
+console.log("tpl=" + acts("template", {absorbable: false}));
+console.log("tplabs=" + acts("template", {absorbable: true}));
+console.log("missing=" + S.rowActions("template", true, {absorbable: true}).map(a => a.value).join(","));
+console.log("item " + S.rowMenuItemsHTML([{value: "move_to_template", label: "Move to template…", disabled: true, reason: "<b>why</b>"}]));
+const templates = [{id: "A", name: "Office", fqdns: ["dup.example.com"], static: [{cidr: "192.0.2.1/32", note: "x"}]},
+  {id: "B", name: "Other", fqdns: ["other.example.com"]}];
+const cfg = {rule_id: "r", templates: ["A", "B"], fqdns: ["dup.example.com", "own.example.com"]};
+console.log("dups " + S.ownDuplicateCount(cfg, "A", templates) + " " + S.ownDuplicateCount(cfg, "B", templates));
+const model = S.sourcesTableModel(cfg, null, templates, [], 0);
+console.log("flags " + JSON.stringify(model.rows.map(r => [r.value, !!r.absorbable, r.canMove])));
+console.log("table " + S.renderSourcesTable(model, {expandedTemplates: new Set(["A"])}));
+const lone = S.sourcesTableModel({rule_id: "q", fqdns: ["own.example.com"]}, null, templates, [], 0);
+console.log("lone " + S.renderSourcesTable(lone, {}));`)
+	for _, want := range []string{
+		"fqdn=add_to_template,move_to_template,remove", "provider=add_to_template,move_to_template,remove",
+		"static=add_to_template,move_to_template,edit_note,remove",
+		"nomove=add_to_template,move_to_template[no template to move into],remove",
+		"tpl=open,detach,unpack", "tplabs=open,detach,unpack,absorb", "missing=detach",
+		"dups 1 0",
+		`flags [["A",true,null],["B",false,null],["dup.example.com",false,true],["own.example.com",false,true]]`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	item := lineWith(out, "item ")
+	for _, want := range []string{`class="disabled item"`, `data-value="move_to_template"`, `title="&lt;b&gt;why&lt;/b&gt;"`} {
+		if !strings.Contains(item, want) {
+			t.Errorf("disabled item lacks %q:\n%s", want, item)
+		}
+	}
+	table := lineWith(out, "table ")
+	if !strings.Contains(table, "Remove duplicates of this template&#39;s sources") && !strings.Contains(table, "Remove duplicates of this template's sources") {
+		t.Errorf("Office's row does not offer to remove the duplicates:\n%s", table)
+	}
+	// Office is expanded: its two sources are drawn under it, without a ⋯.
+	if n := strings.Count(table, `class="ui icon basic mini floating dropdown button rowMenu"`); n != 4 {
+		t.Errorf("%d row menus, want 4 (two templates, two own sources; none on Office's own rows):\n%s", n, table)
+	}
+	if strings.Count(table, `data-value="add_to_template"`) != 2 {
+		t.Errorf("Add to template is not on each own source:\n%s", table)
+	}
+	if lone := lineWith(out, "lone "); !strings.Contains(lone, `class="disabled item" data-value="move_to_template" title="no template to move into"`) {
+		t.Errorf("a rule reaching no template offers Move:\n%s", lone)
+	}
+}
+
+// unkeyedFocusables lists the focusable tags of html without a data-focus key
+// (a hidden input is never focused).
+func unkeyedFocusables(html string) []string {
+	var out []string
+	for _, tag := range focusTags(html) {
+		if !strings.Contains(tag, "data-focus=") && !strings.Contains(tag, `type="hidden"`) {
+			out = append(out, tag)
+		}
+	}
+	return out
+}
+
+// lineWith returns the line of out that starts with prefix ("" when none).
+func lineWith(out, prefix string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, prefix) {
+			return l
+		}
+	}
+	return ""
+}
+
+// No confirmation inside a menu: Remove and Detach
+// close the menu and ask for the dialog, whose title is plain text (set with
+// .text()) and whose line is escaped.
+func TestRowMenuConfirmationsAreDialogs(t *testing.T) {
+	out := runSourcesScript(t, `
+for (const v of ["remove", "detach", "open", "add_to_template", "move_to_template", "absorb", "edit_note", "confirm", "cancel"]) {
+  console.log("pick " + v + " " + JSON.stringify(S.rowMenuPick(v)));
+}
+console.log("gone " + (typeof S.rowConfirmItemsHTML) + " " + (typeof S.rowRemoveRequest));
+const d = S.rowDialog("detach", "<b>Prova</b>");
+console.log("detach " + JSON.stringify(d));
+console.log("remove " + JSON.stringify(S.rowDialog("remove", "a&b.example.net")));`)
+	for _, want := range []string{
+		`pick remove {"dialog":"remove"}`, `pick detach {"dialog":"detach"}`, `pick open {"run":"open"}`,
+		`pick add_to_template {"run":"add_to_template"}`, `pick move_to_template {"run":"move_to_template"}`,
+		`pick absorb {"run":"absorb"}`, `pick edit_note {"run":"edit_note"}`,
+		`pick confirm {"close":true}`, `pick cancel {"close":true}`,
+		"gone undefined undefined",
+		`detach {"title":"Detach <b>Prova</b>?","body":"<p>Its sources stop applying here.</p>","verb":"Detach"}`,
+		`remove {"title":"Remove a&b.example.net?","body":"<p>Its addresses are revoked on the next cycle unless another source wants them.</p>","verb":"Remove"}`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	app := appJS(t)
+	for _, gone := range []string{"rowConfirmItemsHTML", `$dd.data("pending")`, `data("pending"`, "rowRemoveRequest"} {
+		if strings.Contains(app, gone) {
+			t.Errorf("app.js still has the in-menu confirmation: %s", gone)
+		}
+	}
+	choice := funcBody(t, app, "rowMenuChoice")
+	for _, want := range []string{"pick.dialog", "rowDialog(", "openRemove(", "openToTemplate(", "openAbsorb("} {
+		if !strings.Contains(choice, want) {
+			t.Errorf("rowMenuChoice lacks %s:\n%s", want, choice)
+		}
+	}
+	// The dialog's confirm button is red for a removal, green otherwise.
+	open := funcBody(t, app, "openDialog")
+	if !strings.Contains(open, `toggleClass("red", !!danger)`) || !strings.Contains(open, `toggleClass("green", !danger)`) {
+		t.Errorf("openDialog does not paint the confirm red for a removal:\n%s", open)
+	}
+}
+
+// The picker of Add offers every template but the owner itself; Move only the
+// templates the owner reaches, at any depth, skipping a reference that no
+// longer exists. Both end with New template….
+func TestTemplatePickerChoices(t *testing.T) {
+	out := runCopyScript(t, `
+const T = require("./www/templates.js");
+const templates = [{id: "A", name: "Office <1>", templates: ["N", "gone"]}, {id: "N", name: "Nested", templates: ["A"]},
+  {id: "E", name: "Elsewhere"}];
+const rule = {rule_id: "r", templates: ["A"]};
+console.log("reached " + JSON.stringify(T.templatesReachedBy(rule, templates, null)));
+console.log("add " + JSON.stringify(C.templatePickerChoices("add", rule, null, templates)));
+console.log("move " + JSON.stringify(C.templatePickerChoices("move", rule, null, templates)));
+console.log("tadd " + JSON.stringify(C.templatePickerChoices("add", templates[0], "A", templates)));
+console.log("tmove " + JSON.stringify(C.templatePickerChoices("move", templates[0], "A", templates)));
+console.log("none " + JSON.stringify(C.templatePickerChoices("move", {rule_id: "q"}, null, templates)));`)
+	nw := `{"value":"+new","text":"New template…"}`
+	for _, want := range []string{
+		`reached [{"id":"A","name":"Office <1>"},{"id":"N","name":"Nested"}]`,
+		`add [{"value":"A","text":"Office <1>"},{"value":"N","text":"Nested"},{"value":"E","text":"Elsewhere"},` + nw + `]`,
+		`move [{"value":"A","text":"Office <1>"},{"value":"N","text":"Nested"},` + nw + `]`,
+		`tadd [{"value":"N","text":"Nested"},{"value":"E","text":"Elsewhere"},` + nw + `]`,
+		`tmove [{"value":"N","text":"Nested"},` + nw + `]`,
+		`none [` + nw + `]`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The dialog: the sources it acts on, the picker, the New template name field
+// (shared with the sidebar's New template dialog) and, for a move, why a new
+// template changes nothing here. What it sends: the owner, the refs as JSON
+// arrays, the mode, and the template or the new name.
+func TestToTemplateDialogAndParams(t *testing.T) {
+	out := runCopyScript(t, `
+const x = "<img src=x onerror=y>";
+const sources = [{kind: "fqdn", value: "a.example.com", name: "a.example.com", note: ""},
+  {kind: "provider", value: "cloudflare", name: "Cloud " + x, note: ""},
+  {kind: "static", value: "192.0.2.1/32", name: "192.0.2.1/32", note: "desk " + x}];
+const options = [{value: "A", text: "Office " + x}, {value: "+new", text: "New template…"}];
+console.log("title " + C.toTemplateTitle("move", sources.slice(0, 1)) + " | " + C.toTemplateTitle("add", sources));
+console.log("move " + C.toTemplateDialogHTML("move", {ownerName: "Rule " + x, sources, options}));
+console.log("add " + C.toTemplateDialogHTML("add", {ownerName: "Rule " + x, sources, options}));
+console.log("refs " + JSON.stringify(C.refsParams(C.sourceRefs(sources))));
+console.log("p1 " + JSON.stringify(C.toTemplateParams("move", {rule_id: "r"}, sources, {to: "A", name: ""})));
+console.log("p2 " + JSON.stringify(C.toTemplateParams("add", {template_id: "T"}, sources.slice(0, 1), {to: "+new", name: "  Fresh  "})));
+console.log("p3 " + JSON.stringify(C.toTemplateParams("add", {rule_id: "r"}, sources, {to: "+new", name: "   "})));
+console.log("p4 " + JSON.stringify(C.toTemplateParams("add", {rule_id: "r"}, sources, {to: "", name: ""})));`)
+	for _, want := range []string{
+		"title Move a.example.com to a template | Add 3 sources to a template",
+		`refs {"fqdns":"[\"a.example.com\"]","providers":"[\"cloudflare\"]","statics":"[\"192.0.2.1/32\"]"}`,
+		`p1 {"params":{"rule_id":"r","mode":"move","fqdns":"[\"a.example.com\"]","providers":"[\"cloudflare\"]","statics":"[\"192.0.2.1/32\"]","to":"A"}}`,
+		`p2 {"params":{"template_id":"T","mode":"add","fqdns":"[\"a.example.com\"]","providers":"[]","statics":"[]","new_name":"Fresh"}}`,
+		`p3 {"error":"template name is empty"}`,
+		"p4 null",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	move, add := lineWith(out, "move "), lineWith(out, "add ")
+	for _, want := range []string{
+		`data-focus="totpl:pick"`, `data-focus="newtemplate:name"`, `id="newTemplateName"`, `class="toTplNew" hidden`,
+		"A new template is attached to Rule &lt;img src=x onerror=y&gt;, so nothing changes here.",
+		"Cloud &lt;img", "desk &lt;img", `class="toTplResult"`,
+	} {
+		if !strings.Contains(move, want) {
+			t.Errorf("move dialog lacks %q:\n%s", want, move)
+		}
+	}
+	if strings.Contains(add, "so nothing changes here") {
+		t.Errorf("the add dialog says a new template is attached:\n%s", add)
+	}
+	if strings.Contains(out, "<img") {
+		t.Errorf("unescaped:\n%s", out)
+	}
+	if fs := unkeyedFocusables(move); len(fs) > 0 {
+		t.Errorf("focusables without data-focus: %v", fs)
+	}
+}
+
+// The report a Next shows: what happens to each source, then what every other
+// rule gains or loses, the note conflicts with both notes (a move can change
+// a static's effective note), and everything escaped.
+func TestToTemplateReportRendering(t *testing.T) {
+	out := runCopyScript(t, `
+const x = "<i>x</i>";
+const names = {ruleName: id => ({r: "Mine", q: "Other " + x})[id], providerName: id => id === "cloudflare" ? "Cloudflare" : id};
+const p = {revision: "v", no_whitelist_change: false, rules: [
+  {rule_id: "r", added: ["198.51.100.1/32"], removed: [], entries_after: 3},
+  {rule_id: "q", added: ["198.51.100.1/32", x], removed: ["203.0.113.4/32"], entries_after: 3, unresolved_fqdns: ["new.example.com"]}],
+  copy: {added: {fqdns: ["a.example.com", x], providers: ["cloudflare"], static: [{cidr: "192.0.2.1/32", note: "n"}]},
+         already_present: {fqdns: ["b.example.com"]},
+         note_conflicts: [{cidr: "192.0.2.9/32", kept: "theirs " + x, discarded: "mine " + x}],
+         skipped: [{entry: "10.0.0.1/32", reason: "never authorised " + x}]}};
+console.log("add " + C.renderToTemplateReport(p, Object.assign({mode: "add", ownerRule: "r"}, names)));
+console.log("move " + C.renderToTemplateReport(p, Object.assign({mode: "move", ownerRule: "r"}, names)));
+const quiet = {revision: "v", no_whitelist_change: true, rules: [{rule_id: "r", added: [], removed: [], entries_after: 1}],
+  copy: {added: {fqdns: ["a.example.com"]}}};
+console.log("quiet " + C.renderToTemplateReport(quiet, Object.assign({mode: "move", ownerRule: "r"}, names)));
+console.log("ok " + C.toTemplateConfirmable("add", p) + " " + C.toTemplateConfirmable("add", {copy: {already_present: {fqdns: ["b"]}}}) +
+  " " + C.toTemplateConfirmable("move", {copy: {already_present: {fqdns: ["b"]}}}) + " " + C.toTemplateConfirmable("move", {copy: {}}));`)
+	add, move, quiet := lineWith(out, "add "), lineWith(out, "move "), lineWith(out, "quiet ")
+	for _, want := range []string{"a.example.com", "— added", "Cloudflare", "b.example.com", "— already there",
+		"192.0.2.1/32", "Other &lt;i&gt;x&lt;/i&gt;", "gains 2", "loses 1", "203.0.113.4/32", "new.example.com",
+		"theirs &lt;i&gt;x&lt;/i&gt;", "mine &lt;i&gt;x&lt;/i&gt;", "never authorised &lt;i&gt;x&lt;/i&gt;"} {
+		if !strings.Contains(add, want) {
+			t.Errorf("add report lacks %q:\n%s", want, add)
+		}
+	}
+	if strings.Contains(add, ">Mine<") || strings.Contains(add, "Mine:") {
+		t.Errorf("the owner is listed among the other rules:\n%s", add)
+	}
+	for _, want := range []string{"— moved", "— removed here only"} {
+		if !strings.Contains(move, want) {
+			t.Errorf("move report lacks %q:\n%s", want, move)
+		}
+	}
+	if !strings.Contains(quiet, "No other rule changes.") {
+		t.Errorf("a report with no other rule changing does not say so:\n%s", quiet)
+	}
+	if strings.Contains(out, "<i>x") {
+		t.Errorf("unescaped:\n%s", out)
+	}
+	if !strings.Contains(out, "ok true false true false\n") {
+		t.Errorf("confirmable:\n%s", out)
+	}
+}
+
+// The bar's actions: all three enabled, Move disabled with its reason when
+// the owner reaches no template. A reason never adds a line to the bar: the
+// bar keeps one height at every width (it does not wrap, and the reason is
+// read from the title and by assistive technology only).
+func TestSourcesBarActionsAreEnabled(t *testing.T) {
+	out := runSourcesScript(t, `
+console.log("yes " + JSON.stringify(S.sourcesSelActions(true)));
+console.log("no " + JSON.stringify(S.sourcesSelActions(false)));`)
+	for _, want := range []string{
+		`yes [{"id":"add_to_template","label":"Add to template","short":"Add…","icon":"plus","enabled":true},{"id":"move_to_template","label":"Move to template","short":"Move…","icon":"share","enabled":true},{"id":"remove","label":"Remove","short":"Remove","icon":"trash alternate outline","enabled":true}]`,
+		`no [{"id":"add_to_template","label":"Add to template","short":"Add…","icon":"plus","enabled":true},{"id":"move_to_template","label":"Move to template","short":"Move…","icon":"share","enabled":false,"reason":"no template to move into"},{"id":"remove","label":"Remove","short":"Remove","icon":"trash alternate outline","enabled":true}]`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "coming next") {
+		t.Error("an action still says coming next")
+	}
+	b, _ := content.ReadFile("www/index.html")
+	css := string(b)
+	bar := regexp.MustCompile(`(?s)\n\s*\.selBar\s*\{([^}]*)\}`).FindStringSubmatch(css)
+	if bar == nil || !regexp.MustCompile(`flex-wrap:\s*nowrap`).MatchString(bar[1]) || !regexp.MustCompile(`(^|[^-])height:\s*44px`).MatchString(bar[1]) {
+		t.Errorf(".selBar may wrap or grow: %v", bar)
+	}
+	acts := regexp.MustCompile(`(?s)\.selBar \.selActions\s*\{([^}]*)\}`).FindStringSubmatch(css)
+	if acts == nil || !regexp.MustCompile(`flex-wrap:\s*nowrap`).MatchString(acts[1]) {
+		t.Errorf(".selActions may wrap: %v", acts)
+	}
+	if strings.Contains(css, ".selBar .selReason { display: inline; }") {
+		t.Error("a narrow frame still writes the reason beside the button, adding a line")
+	}
+	app := appJS(t)
+	act := funcBody(t, app, "selAction")
+	for _, want := range []string{"openToTemplate(", "openRemove("} {
+		if !strings.Contains(act, want) {
+			t.Errorf("selAction lacks %s:\n%s", want, act)
+		}
+	}
+	if !strings.Contains(funcBody(t, app, "drawSelChrome"), "sourcesSelActions(canMoveFrom(table))") {
+		t.Error("the bar's Move does not know whether the owner reaches a template")
+	}
+}
+
+// One confirmation for one row and for many: its title names the source or
+// counts them, its line says what happens, and it lists every source, escaped.
+func TestRemoveDialogListsEverySource(t *testing.T) {
+	out := runCopyScript(t, `
+const x = "<b>x</b>";
+const one = [{kind: "fqdn", value: "a.example.com", name: "a.example.com " + x, note: ""}];
+const many = one.concat([{kind: "static", value: "192.0.2.1/32", name: "192.0.2.1/32", note: "desk " + x}, {kind: "provider", value: "cloudflare", name: "Cloudflare", note: ""}]);
+console.log("one " + JSON.stringify(C.removeDialog(one)));
+console.log("many " + JSON.stringify(C.removeDialog(many)));`)
+	one, many := lineWith(out, "one "), lineWith(out, "many ")
+	if !strings.Contains(one, `"title":"Remove a.example.com <b>x</b>?"`) || !strings.Contains(one, "Its addresses are revoked on the next cycle unless another source wants them.") {
+		t.Errorf("one:\n%s", one)
+	}
+	for _, want := range []string{`"title":"Remove 3 sources?"`, "Their addresses are revoked on the next cycle unless another source wants them.",
+		"a.example.com &lt;b&gt;x&lt;/b&gt;", "192.0.2.1/32", "desk &lt;b&gt;x&lt;/b&gt;", "Cloudflare", `"verb":"Remove"`} {
+		if !strings.Contains(many, want) {
+			t.Errorf("many lacks %q:\n%s", want, many)
+		}
+	}
+	if strings.Contains(strings.Split(many, `"body"`)[1], "<b>x") {
+		t.Errorf("unescaped body:\n%s", many)
+	}
+}
+
+// New template opens the dialog: one name field, focused, Create and Cancel;
+// a refusal stays in it with the server's words, escaped. The inline form
+// under the sidebar item is gone.
+func TestNewTemplateDialog(t *testing.T) {
+	out := runCopyScript(t, `
+console.log("field " + C.newTemplateFieldHTML("Mine \"1\"", ""));
+console.log("err " + C.newTemplateErrorHTML("a template named \"<b>X</b>\" already exists"));`)
+	field := lineWith(out, "field ")
+	for _, want := range []string{`id="newTemplateName"`, `class="newTemplateName"`, `data-focus="newtemplate:name"`, `value="Mine &quot;1&quot;"`,
+		`class="newTemplateError"`, `<label for="newTemplateName">Template name</label>`} {
+		if !strings.Contains(field, want) {
+			t.Errorf("field lacks %q:\n%s", want, field)
+		}
+	}
+	if e := lineWith(out, "err "); !strings.Contains(e, "&lt;b&gt;X&lt;/b&gt;") || strings.Contains(e, "<b>X") {
+		t.Errorf("refusal not escaped:\n%s", e)
+	}
+	b, _ := content.ReadFile("www/index.html")
+	for _, gone := range []string{"newTemplateForm", "newTemplateInput", `id="newTemplateBtn"`} {
+		if strings.Contains(string(b), gone) {
+			t.Errorf("index.html still has %s", gone)
+		}
+	}
+	r, _ := content.ReadFile("www/router.js")
+	if strings.Contains(string(r), "showNewTemplateForm") || strings.Contains(appJS(t), "showNewTemplateForm") {
+		t.Error("showNewTemplateForm is still there")
+	}
+	app := appJS(t)
+	open := funcBody(t, app, "openNewTemplateDialog")
+	for _, want := range []string{`openDialog("New template"`, "newTemplateFieldHTML(", `"Create"`, `$("#newTemplateName").trigger("focus")`} {
+		if !strings.Contains(open, want) {
+			t.Errorf("openNewTemplateDialog lacks %s:\n%s", want, open)
+		}
+	}
+	create := funcBody(t, app, "createTemplateFromDialog")
+	for _, want := range []string{"./api/template/create", "newTemplateErrorHTML(err)", `$("#dialogConfirmBtn").prop("disabled", false)`,
+		"navigateTo({ kind: \"template\", id: resp.id })"} {
+		if !strings.Contains(create, want) {
+			t.Errorf("createTemplateFromDialog lacks %s:\n%s", want, create)
+		}
+	}
+	if !strings.Contains(app, `$("#newTemplateToggle").on("click"`) {
+		t.Error("the sidebar's New template does not open the dialog")
+	}
+}
+
+// A change that leaves the whitelist as it is says so positively, with the
+// sources the owner already has, from the preview's duplicates, naming the
+// owner's kind; a rule a change does not touch reads "Unchanged.". The panel
+// computes no list of its own, and the old negative
+// wording is gone from every panel file.
+func TestPreviewSaysAlreadyAuthorised(t *testing.T) {
+	out := runPreviewScript(t, `
+const x = "<b>x</b>";
+const p = {revision: "v", no_whitelist_change: true,
+  rules: [{rule_id: "r1", added: [], removed: [], entries_after: 3}],
+  duplicates: [{kind: "fqdn", value: "a.example.com"}, {kind: "provider", value: "cloudflare"}, {kind: "static", value: "192.0.2.9/32"}],
+  note_differs: [{cidr: "192.0.2.9/32", own_note: "mine", template_note: "theirs"}]};
+console.log("attach " + P.renderPreview(p, {ruleName, op: "attach", providerName: id => "Cloud " + x, alreadyAuthorised: ["198.51.100.4", x]}));
+console.log("tplowner " + P.renderPreview(p, {ruleName, op: "attach", ownerKind: "template"}));
+console.log("other " + P.renderPreview({revision: "v", no_whitelist_change: true, rules: [{rule_id: "r2", added: [], removed: [], entries_after: 1}]}, {ruleName, op: "sources_to_template"}));
+console.log("several " + P.renderPreview({revision: "v", no_whitelist_change: true, rules: [{rule_id: "r1"}, {rule_id: "r2"}]}, {ruleName, op: "attach"}));
+console.log("removal " + P.renderPreview({revision: "v", no_whitelist_change: true, rules: [{rule_id: "r2", added: [], removed: [], entries_after: 1}]}, {ruleName, op: "sources_remove"}));
+console.log("unused " + P.renderPreview({revision: "v", no_whitelist_change: true, rules: []}, {ruleName, op: "sources_to_template"}));
+console.log("mixed " + P.renderPreview({revision: "v", no_whitelist_change: false, rules: [
+  {rule_id: "r1", added: ["198.51.100.1/32"], removed: [], entries_after: 2}, {rule_id: "r2", added: [], removed: [], entries_after: 1}]}, {ruleName}));`)
+	attach := lineWith(out, "attach ")
+	for _, want := range []string{"✓ Already authorised.",
+		"Every address this template brings is already on Rule &lt;one&gt;: nothing to add or remove.",
+		"Already a source of this rule:", "a.example.com", "Cloud &lt;b&gt;x&lt;/b&gt;"} {
+		if !strings.Contains(attach, want) {
+			t.Errorf("attach lacks %q:\n%s", want, attach)
+		}
+	}
+	// Even handed one, the preview draws no address list the panel computed.
+	if strings.Contains(attach, "another source:") || strings.Contains(attach, "198.51.100.4") {
+		t.Errorf("a panel-computed address list is drawn:\n%s", attach)
+	}
+	if to := lineWith(out, "tplowner "); !strings.Contains(to, "Already a source of this template:") {
+		t.Errorf("a template owner is called a rule:\n%s", to)
+	}
+	for _, f := range []string{"app.js", "preview.js"} {
+		b, _ := content.ReadFile("www/" + f)
+		if strings.Contains(string(b), "alreadyAuthorised") {
+			t.Errorf("www/%s still computes the already-authorised addresses", f)
+		}
+	}
+	// The static whose note differs is listed apart, with its own box.
+	if strings.Contains(attach, "192.0.2.9/32") {
+		t.Errorf("a static with another note is listed as a plain duplicate:\n%s", attach)
+	}
+	if !strings.Contains(lineWith(out, "other "), "Every address this change brings is already on Two: nothing to add or remove.") {
+		t.Errorf("other:\n%s", lineWith(out, "other "))
+	}
+	if !strings.Contains(lineWith(out, "several "), "is already on every rule it reaches") {
+		t.Errorf("several:\n%s", lineWith(out, "several "))
+	}
+	if r := lineWith(out, "removal "); !strings.Contains(r, "✓ Whitelist unchanged.") || strings.Contains(r, "brings") {
+		t.Errorf("removal:\n%s", r)
+	}
+	if u := lineWith(out, "unused "); !strings.Contains(u, "✓ Whitelist unchanged.") {
+		t.Errorf("unused:\n%s", u)
+	}
+	if m := lineWith(out, "mixed "); !strings.Contains(m, `<div class="muted">Unchanged.</div>`) {
+		t.Errorf("mixed:\n%s", m)
+	}
+	if strings.Contains(attach, "<b>x") {
+		t.Errorf("unescaped:\n%s", attach)
+	}
+	for _, f := range []string{"app.js", "preview.js", "copy.js", "sources.js", "templatepage.js", "entries.js", "io.js", "index.html"} {
+		b, _ := content.ReadFile("www/" + f)
+		if strings.Contains(string(b), "No whitelist changes") {
+			t.Errorf("www/%s still says No whitelist changes", f)
+		}
+	}
+}
+
+// Absorb: one box, ticked, for the sources the template already brings; each
+// static it brings under another note apart, unticked, with both notes. What
+// is sent is only what is ticked.
+func TestAbsorbChoices(t *testing.T) {
+	out := runCopyScript(t, `
+const x = "<b>x</b>";
+const dups = [{kind: "fqdn", value: "a.example.com"}, {kind: "provider", value: "cloudflare"},
+  {kind: "static", value: "192.0.2.1/32"}, {kind: "static", value: "192.0.2.9/32"}];
+const nd = [{cidr: "192.0.2.9/32", own_note: "mine " + x, template_note: "theirs " + x}];
+const ctx = {ownerName: "Rule " + x, templateName: "Office " + x, providerName: id => "Cloudflare"};
+console.log("html " + C.absorbHTML(dups, nd, ctx));
+console.log("listed " + C.absorbHTML(dups, nd, Object.assign({listed: true}, ctx)));
+console.log("none [" + C.absorbHTML([], [], ctx) + "]");
+console.log("all " + JSON.stringify(C.absorbRefs(dups, nd, true, [])));
+console.log("notes " + JSON.stringify(C.absorbRefs(dups, nd, false, ["192.0.2.9/32"])));
+console.log("both " + JSON.stringify(C.absorbRefs(dups, nd, true, ["192.0.2.9/32"])));
+console.log("nothing " + JSON.stringify(C.absorbRefs(dups, nd, false, [])) + " " + C.refsEmpty(C.absorbRefs(dups, nd, false, [])));`)
+	html := lineWith(out, "html ")
+	for _, want := range []string{
+		`class="absorbAll" data-focus="absorb:all" checked`,
+		"Also remove from Rule &lt;b&gt;x&lt;/b&gt; the 3 sources Office &lt;b&gt;x&lt;/b&gt; already brings",
+		"a.example.com", "Cloudflare", "192.0.2.1/32",
+		`class="absorbNote" data-cidr="192.0.2.9/32" data-focus="absorb:note:192.0.2.9/32">`,
+		"mine &lt;b&gt;x&lt;/b&gt;", "theirs &lt;b&gt;x&lt;/b&gt;", "The whitelist is unchanged either way.",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("absorb lacks %q:\n%s", want, html)
+		}
+	}
+	if strings.Contains(html, `data-cidr="192.0.2.9/32" data-focus="absorb:note:192.0.2.9/32" checked`) {
+		t.Errorf("a static with another note is ticked by default:\n%s", html)
+	}
+	if strings.Contains(html, "<b>x") {
+		t.Errorf("unescaped:\n%s", html)
+	}
+	if listed := lineWith(out, "listed "); strings.Contains(listed, "a.example.com") || !strings.Contains(listed, "absorbAll") {
+		t.Errorf("listed above already, the box repeats the list:\n%s", listed)
+	}
+	for _, want := range []string{
+		"none []",
+		`all {"fqdns":["a.example.com"],"providers":["cloudflare"],"statics":["192.0.2.1/32"]}`,
+		`notes {"fqdns":[],"providers":[],"statics":["192.0.2.9/32"]}`,
+		`both {"fqdns":["a.example.com"],"providers":["cloudflare"],"statics":["192.0.2.1/32","192.0.2.9/32"]}`,
+		`nothing {"fqdns":[],"providers":[],"statics":[]} true`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	if fs := unkeyedFocusables(html); len(fs) > 0 {
+		t.Errorf("focusables without data-focus: %v", fs)
+	}
+}
+
+// The selected keys become the owner's sources, in its order, named as the
+// table names them; and the refs the routes take.
+func TestSelectedSourcesAndRefs(t *testing.T) {
+	out := runSourcesScript(t, `
+const owner = {fqdns: ["a.example.com", "b.example.com"], providers: ["cloudflare"], static: [{cidr: "2001:db8::1/128", note: "v6"}]};
+const keys = new Set(["static:2001:db8::1/128", "fqdn:b.example.com", "provider:cloudflare", "fqdn:gone.example.com"]);
+console.log("sel " + JSON.stringify(S.selectedSources(keys, owner, [{id: "cloudflare", name: "Cloudflare"}])));`)
+	want := `sel [{"kind":"fqdn","value":"b.example.com","note":"","name":"b.example.com"},{"kind":"provider","value":"cloudflare","note":"","name":"Cloudflare"},{"kind":"static","value":"2001:db8::1/128","note":"v6","name":"2001:db8::1/128"}]`
+	if !strings.Contains(out, want+"\n") {
+		t.Errorf("got:\n%s\nwant %s", out, want)
+	}
+}
+
+// The wiring of the flows: every confirmation carries the preview's revision;
+// a 409 offers Review again in the dialog; a success clears the selection; the
+// attach dialog sends the ticked absorb (with or without an adoption); the
+// poll never draws into the dialog.
+func TestSourcesToTemplateWiring(t *testing.T) {
+	app := appJS(t)
+	for name, wants := range map[string][]string{
+		"openToTemplate":   {"templatePickerChoices(", "toTemplateDialogHTML(", `"Next"`, "initSelects($(\"#dialogBody\"))", `[data-focus="totpl:pick"]`},
+		"toTplNext":        {`op: "sources_to_template"`, "renderToTemplateReport(", "toTemplateConfirmable(", "newTemplateErrorHTML("},
+		"toTplConfirm":     {"./api/sources/to-template", "flow.preview.revision", "clearOwnerSelection(", "confirmOrReview("},
+		"confirmOrReview":  {"revision: revision", "status === 409", "offerReviewAgain(rerun)"},
+		"offerReviewAgain": {"staleReviewHTML()", `"Review again"`, "dialogConfirm = rerun"},
+		"openRemove":       {"removeDialog(", "refsParams(sourceRefs(", `"sources_remove"`, "./api/sources/remove", "clearOwnerSelection("},
+		"previewDanger":    {"./api/preview", "openDialog(", "true)", "confirmOrReview("},
+		"openAbsorb":       {"./api/template/duplicates", "absorbHTML(", "absorbStep"},
+		"absorbNext":       {`op: "absorb"`, "absorbRefs(", "noteConflictsHTML("},
+		"absorbConfirm":    {"./api/template/absorb", "flow.preview.revision", "confirmOrReview("},
+		"openPreview":      {"absorbHTML(", "absorbRefs(", "absorb: JSON.stringify(", `ownerKind: params.template_id ? "template" : "rule"`},
+	} {
+		body := funcBody(t, app, name)
+		for _, w := range wants {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s lacks %s:\n%s", name, w, body)
+			}
+		}
+	}
+	// The poll redraws tables and the sidebar, never the dialog's body.
+	for _, fn := range []string{"loadState", "renderCurrent", "renderPage", "renderTable"} {
+		if strings.Contains(funcBody(t, app, fn), "#dialogBody") {
+			t.Errorf("%s touches the dialog", fn)
+		}
+	}
+	if !strings.Contains(app, `$("#dialogBody").on("change", ".toTplPick", toTplChanged)`) || !strings.Contains(app, `$("#dialogBody").on("input", ".newTemplateName", toTplChanged)`) {
+		t.Error("a changed pick or name does not take the preview back")
+	}
+	if !strings.Contains(app, `$("#dialogBody").on("change", ".absorbAll, .absorbNote", absorbChanged)`) {
+		t.Error("a changed absorb box does not take the absorb preview back")
+	}
+}
+
+// The template page's rows carry the same flags: its own sources can be added
+// or moved (Move only when it includes another template), and a nested
+// template offers to remove the duplicates it brings.
+func TestTemplatePageRowsOfferTemplateActions(t *testing.T) {
+	out := runTemplatePageScript(t, templatePageFixture+`
+const own = {id: "M", name: "Mine", fqdns: ["amm.example.net", "solo.example.net"], templates: ["LA"]};
+const all = templates.concat([own]);
+const model = P.templatePageModel(own, all, available, []);
+console.log("flags " + JSON.stringify(model.rows.map(r => [r.value, !!r.absorbable, r.canMove])));
+console.log("table " + P.renderTemplateSourcesTable(model, {}));
+const flat = P.templatePageModel(templates[9], templates, available, []);
+console.log("flat " + JSON.stringify(flat.rows.map(r => [r.value, r.canMove])));`)
+	for _, want := range []string{
+		`flags [["LA",true,null],["amm.example.net",false,true],["solo.example.net",false,true]]`,
+		`flat [["z.example.net",false]]`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	table := lineWith(out, "table ")
+	if strings.Count(table, `data-value="move_to_template"`) != 2 || !strings.Contains(table, `data-value="absorb"`) {
+		t.Errorf("template page menus:\n%s", table)
+	}
+}
+
+// Statics are compared by canonical form, as the server's staticOriginKey
+// does: a spelling difference is not a different source.
+func TestStaticsCompareByCanonicalForm(t *testing.T) {
+	out := runSourcesScript(t, `
+const St = require("./www/statics.js");
+for (const v of ["192.0.2.1", "192.0.2.77/24", " 192.0.2.1/32 ", "2001:DB8:0:0::1", "2001:db8:0:0:1:0:0:1/128",
+  "::ffff:192.0.2.1", "::ffff:c000:0201/120", "::ffff:0:0/80", "fe80::1%eth0", "2001:db8::/32", "::", "not an address"]) {
+  console.log("c [" + v + "] " + St.canonicalStatic(v));
+}
+const templates = [{id: "A", name: "Office", static: [{cidr: "192.0.2.1/32"}, {cidr: "2001:db8::1/128"}]}];
+console.log("dups " + S.ownDuplicateCount({static: [{cidr: "192.0.2.1"}, {cidr: "2001:DB8:0::1"}]}, "A", templates));`)
+	for _, want := range []string{
+		"c [192.0.2.1] 192.0.2.1/32", "c [192.0.2.77/24] 192.0.2.0/24", "c [ 192.0.2.1/32 ] 192.0.2.1/32",
+		"c [2001:DB8:0:0::1] 2001:db8::1/128", "c [2001:db8:0:0:1:0:0:1/128] 2001:db8::1:0:0:1/128",
+		"c [::ffff:192.0.2.1] 192.0.2.1/32", "c [::ffff:c000:0201/120] 192.0.2.0/24", "c [::ffff:0:0/80] ::ffff:0:0/80",
+		"c [fe80::1%eth0] fe80::1%eth0", "c [2001:db8::/32] 2001:db8::/32", "c [::] ::/128", "c [not an address] not an address",
+		"dups 2",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The name field takes the preview back on input only (a change
+// event on leaving the field would take a fresh preview away); the
+// duplicates GET tolerates apiGet's null onFail on success, and its answer
+// opens nothing once another dialog has opened; Review again keeps the
+// operator's ticks where the refs still exist, and a refused re-preview says
+// why and leaves Review again usable.
+func TestToTemplateDialogWiring(t *testing.T) {
+	app := appJS(t)
+	if !strings.Contains(app, `$("#dialogBody").on("change", ".toTplPick", toTplChanged)`) ||
+		!strings.Contains(app, `$("#dialogBody").on("input", ".newTemplateName", toTplChanged)`) ||
+		strings.Contains(app, `"change input", ".toTplPick, .newTemplateName"`) {
+		t.Error("the name field is not bound to input alone")
+	}
+	abs := funcBody(t, app, "openAbsorb")
+	for _, want := range []string{"const seq = dialogSeq", "seq !== dialogSeq || dialogState.isOpen()", "if (err) notify(err, false)"} {
+		if !strings.Contains(abs, want) {
+			t.Errorf("openAbsorb lacks %s:\n%s", want, abs)
+		}
+	}
+	prev := funcBody(t, app, "openPreview")
+	for _, want := range []string{"dialogTicks()", "applyTicks(keep)", "reviewFailed("} {
+		if !strings.Contains(prev, want) {
+			t.Errorf("openPreview lacks %s:\n%s", want, prev)
+		}
+	}
+	if !strings.Contains(funcBody(t, app, "previewDanger"), "reviewFailed(") {
+		t.Error("previewDanger's re-preview does not report a refusal in the dialog")
+	}
+	rf := funcBody(t, app, "reviewFailed")
+	for _, want := range []string{"staleReviewHTML()", "esc(err)", `$("#dialogConfirmBtn").prop("disabled", false)`} {
+		if !strings.Contains(rf, want) {
+			t.Errorf("reviewFailed lacks %s:\n%s", want, rf)
+		}
+	}
+	ap := funcBody(t, app, "applyTicks")
+	for _, want := range []string{".absorbAll", ".absorbNote", ".adoptCidr", "data-cidr"} {
+		if !strings.Contains(ap, want) {
+			t.Errorf("applyTicks lacks %s:\n%s", want, ap)
+		}
+	}
+}
+
+// The bar never hides anything in a scroller. An action
+// with a short form carries its icon, its full label and its short label
+// (index.html shows the short one on a narrow frame); Clear is an icon
+// button there, named "Clear selection", outside the actions.
+func TestSelectionBarShortForms(t *testing.T) {
+	out := runSelectionScript(t, `
+console.log("bar " + selBarHTML("rule", 2, 0, [{id: "add_to_template", label: "Add to template", short: "Add…", icon: "plus", enabled: true},
+  {id: "z", label: "Z <x>", enabled: true}]));`)
+	bar := lineWith(out, "bar ")
+	for _, want := range []string{
+		`<i class="plus icon selIcon" aria-hidden="true"></i><span class="selLong">Add to template</span><span class="selShort" aria-hidden="true">Add…</span>`,
+		`>Z &lt;x&gt;</button>`,
+		`</span><a href="#" role="button" class="selClear" data-sel="rule" data-focus="selclear:rule" aria-label="Clear selection" title="Clear selection">` +
+			`<span class="selLong">Clear</span><i class="close icon selShort" aria-hidden="true"></i></a></div>`,
+	} {
+		if !strings.Contains(bar, want) {
+			t.Errorf("bar lacks %q:\n%s", want, bar)
+		}
+	}
+	src := runSourcesScript(t, `console.log(JSON.stringify(S.sourcesSelActions(true).map(a => [a.short, a.icon])));`)
+	if !strings.Contains(src, `[["Add…","plus"],["Move…","share"],["Remove","trash alternate outline"]]`) {
+		t.Errorf("sources actions short forms: %s", src)
+	}
+	b, _ := content.ReadFile("www/index.html")
+	css := string(b)
+	for _, gone := range []string{"scrollbar-width: none", "::-webkit-scrollbar", "overflow-x: auto; scrollbar"} {
+		if strings.Contains(css, gone) {
+			t.Errorf("index.html still hides a scroller: %s", gone)
+		}
+	}
+	acts := regexp.MustCompile(`(?s)\.selBar \.selActions\s*\{([^}]*)\}`).FindStringSubmatch(css)
+	if acts == nil || strings.Contains(acts[1], "overflow") {
+		t.Errorf(".selActions scrolls: %v", acts)
+	}
+	if !strings.Contains(css, ".selBar .selShort { display: none; }") || !regexp.MustCompile(`@media \(max-width: \d+px\) \{[^}]*\.selBar \.selLong \{ display: none; \}`).MatchString(css) {
+		t.Error("index.html does not switch the bar to its short forms on a narrow frame")
+	}
+}
+
+// --- picking what to copy or import ------------------------------------------
+
+// The pick list of a copy or an import, from the preview of the whole copy:
+// what the target lacks is listed with a box, ticked by default; what it
+// already has says "already here", with the first cell empty (no box) so
+// the column holds; every value is escaped.
+func TestPickListDefaultsAndAlreadyHere(t *testing.T) {
+	out := runCopyScript(t, `
+const report = {
+  added: {templates:["t_aaaaaaaaaa"], fqdns:["a.example.net"], providers:["cf"], static:[{cidr:"192.0.2.1/32", note:"<b>lab</b>"}]},
+  already_present: {templates:[], fqdns:["<i>b.example.net</i>"], providers:[], static:[]},
+  note_conflicts:[], skipped:[], shortened_notes:[]};
+const items = C.pickItems(report, {templateName: id => "Office", providerName: id => "Cloudflare"});
+console.log("KEYS " + JSON.stringify(items.map(i => [i.key, !!i.here])));
+const sel = C.pickDefault(items);
+console.log("SEL " + JSON.stringify(Array.from(sel.keys)));
+console.log("HTML " + C.pickListHTML("pick", items, sel));
+const none = C.pickDefault(items); none.keys.clear();
+console.log("NONE " + C.pickListHTML("pick", items, none));
+console.log("MANUAL " + JSON.stringify(C.pickItems(report, {kinds: ["static"]}).map(i => i.key)));`)
+	lines := map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(l, " "); ok {
+			lines[k] = v
+		}
+	}
+	if want := `[["template:t_aaaaaaaaaa",false],["fqdn:a.example.net",false],["fqdn:<i>b.example.net</i>",true],["provider:cf",false],["static:192.0.2.1/32",false]]`; lines["KEYS"] != want {
+		t.Errorf("keys = %s, want %s", lines["KEYS"], want)
+	}
+	if want := `["template:t_aaaaaaaaaa","fqdn:a.example.net","provider:cf","static:192.0.2.1/32"]`; lines["SEL"] != want {
+		t.Errorf("default selection = %s, want every pickable item", lines["SEL"])
+	}
+	html := lines["HTML"]
+	if n := strings.Count(html, `class="selCell"`); n != 6 {
+		t.Errorf("selCell cells = %d, want 6 (the header and every row, already here included)", n)
+	}
+	if n := strings.Count(html, `type="checkbox"`); n != 5 {
+		t.Errorf("boxes = %d, want 5 (the header and the four pickable rows)", n)
+	}
+	if n := strings.Count(html, " checked"); n != 5 {
+		t.Errorf("ticked boxes = %d, want 5: every item ticked by default, and the header", n)
+	}
+	if !strings.Contains(html, `<td class="selCell"></td>`) || !strings.Contains(html, "already here") {
+		t.Errorf("an item already here lacks its empty cell or its words:\n%s", html)
+	}
+	for _, bad := range []string{"<b>lab", "<i>b.example"} {
+		if strings.Contains(html, bad) {
+			t.Errorf("unescaped %q:\n%s", bad, html)
+		}
+	}
+	for _, want := range []string{"Office", "Cloudflare", "&lt;b&gt;lab&lt;/b&gt;", `data-sel="pick"`, `data-focus="sel:pick:*"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("lacks %q:\n%s", want, html)
+		}
+	}
+	if !strings.Contains(lines["NONE"], "Nothing selected") {
+		t.Errorf("nothing ticked: the list does not say so:\n%s", lines["NONE"])
+	}
+	if lines["MANUAL"] != `["static:192.0.2.1/32"]` {
+		t.Errorf("a statics-only pick = %s", lines["MANUAL"])
+	}
+}
+
+// Confirm names how many the operator picked, and with nothing picked it is
+// disabled with the reason; what it sends is the pick, per operation.
+func TestPickConfirmLabelAndParams(t *testing.T) {
+	out := runCopyScript(t, `
+const report = {
+  added: {templates:["t_aaaaaaaaaa"], fqdns:["a.example.net","c.example.net"], providers:["cf"], static:[{cidr:"192.0.2.1/32", note:""}]},
+  already_present: {templates:[], fqdns:["b.example.net"], providers:[], static:[{cidr:"198.51.100.0/24", note:""}]}};
+const items = C.pickItems(report, {});
+const sel = C.pickDefault(items);
+console.log("L " + [C.pickConfirm("copy_sources", items, sel).label, C.pickConfirm("copy_manual", items, sel).label,
+  C.pickConfirm("import", items, sel).label].join("|"));
+sel.keys.delete("fqdn:c.example.net"); sel.keys.delete("template:t_aaaaaaaaaa"); sel.keys.delete("provider:cf");
+console.log("ONE " + [C.pickConfirm("copy_sources", items, sel).label, C.pickConfirm("copy_manual", items, sel).label].join("|"));
+console.log("P " + JSON.stringify([C.pickParams("copy_sources", items, sel), C.pickParams("copy_manual", items, sel), C.pickParams("import", items, sel)]));
+sel.keys.clear();
+console.log("NONE " + JSON.stringify(C.pickConfirm("copy_sources", items, sel)));`)
+	for _, want := range []string{
+		"L Add 5 sources|Add 5 statics|Import 5 sources",
+		"ONE Add 2 sources|Add 2 statics",
+		`P [{"templates":"[]","fqdns":"[\"a.example.net\"]","providers":"[]","statics":"[\"192.0.2.1/32\"]"},` +
+			`{"cidrs":"192.0.2.1/32"},{"fqdns":"[\"a.example.net\"]","providers":"[]","statics":"[\"192.0.2.1/32\"]"}]`,
+		`NONE {"label":"Add 0 sources","enabled":false,"reason":"Nothing selected"}`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	out = runCopyScript(t, `
+const items = C.pickItems({added:{static:[{cidr:"192.0.2.1/32",note:""}]}, already_present:{}}, {kinds:["static"]});
+console.log(C.pickConfirm("copy_manual", items, C.pickDefault(items)).label);`)
+	if strings.TrimSpace(out) != "Add 1 static" {
+		t.Errorf("one static: %q", out)
+	}
+}
+
+// A pick kept across a review: the boxes the operator unticked stay
+// unticked; an item new to the list comes ticked.
+func TestPickKeepsTicksOnReview(t *testing.T) {
+	out := runCopyScript(t, `
+const mk = f => C.pickItems({added:{fqdns:f}, already_present:{}}, {});
+const first = mk(["a.example.net","b.example.net"]);
+const sel = C.pickDefault(first); sel.keys.delete("fqdn:b.example.net");
+const again = mk(["a.example.net","b.example.net","c.example.net"]);
+console.log(JSON.stringify(Array.from(C.pickDefault(again, first, sel).keys)));`)
+	if strings.TrimSpace(out) != `["fqdn:a.example.net","fqdn:c.example.net"]` {
+		t.Errorf("kept pick = %s", out)
+	}
+}
+
+// The import's review lists the file rule's FQDNs, providers and statics with
+// the selection column; Import counts the pick, is disabled with nothing
+// picked (saying why) and while the pick's own preview runs; a late answer
+// to an earlier pick is dropped.
+func TestImportReviewPick(t *testing.T) {
+	out := runIOScript(t, `
+const C = require("./www/copy.js");
+const rule = {added: {templates:["t_bbbbbbbbbb"], fqdns:["new.example.com"], providers:["cf"], static:[{cidr:"198.51.100.4/32", note:"<lab>"}]},
+  already_present: {templates:[], fqdns:["own.example.com"], providers:[], static:[]}, note_conflicts:[], skipped:[], shortened_notes:[]};
+const preview = {revision:"r", file_hash:"h", rules:[], import:{templates:[], rule: rule, kept:{}, settings:[], skipped:[], shortened_notes:[]}};
+const items = C.pickItems(rule, {kinds:["fqdn","provider","static"]});
+const params = {scope:"rule", from_rule:"src", rule_id:"r2"};
+let st = {step:2, seq:4, busy:true, fileName:"f.json", info:{scope:"rule", rules:[{id:"src", name:"Source"}]}, scope:"rule", fromRule:"src", target:"r2"};
+st = IO.importPreviewAnswer(st, 4, params, preview, [], {items: items, sel: C.pickDefault(items)});
+const btn = h => (h.match(/<button[^>]*importConfirmBtn[^>]*>[^<]*/) || [""])[0];
+let html = IO.renderImportBody(st, {});
+console.log("LIST " + (html.indexOf('data-sel="importpick"') >= 0) + " " + (html.indexOf("&lt;lab&gt;") >= 0) + " " + (html.indexOf("already here") >= 0) +
+  " " + (html.indexOf("template:") < 0));
+console.log("BTN " + btn(html));
+const ch = IO.importPickChanged(st);
+console.log("PENDING " + ch.seq + " " + /disabled/.test(btn(IO.renderImportBody(ch, {}))));
+const late = IO.importPickAnswer(ch, 4, Object.assign({fqdns:"[]"}, params), preview);
+console.log("LATE " + (late === ch));
+const fresh = IO.importPickAnswer(ch, ch.seq, Object.assign({fqdns:"[]"}, params), preview);
+console.log("FRESH " + fresh.pickPending + " " + fresh.params.fqdns + " " + /disabled/.test(btn(IO.renderImportBody(fresh, {}))));
+st.pick.sel.keys.clear();
+html = IO.renderImportBody(st, {});
+console.log("NONE " + btn(html) + " " + (html.indexOf("Nothing selected") >= 0));
+console.log("PARAMS " + JSON.stringify(IO.importConfirmParams(fresh.params, preview)));`)
+	for _, want := range []string{
+		"LIST true true true true",
+		"PENDING 5 true",
+		"LATE true",
+		`FRESH false [] false`,
+		`PARAMS {"fqdns":"[]","scope":"rule","from_rule":"src","rule_id":"r2","revision":"r","file_hash":"h"}`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	for _, l := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(l, "BTN "):
+			if strings.Contains(l, "disabled") || !strings.HasSuffix(l, ">Import 3 sources") {
+				t.Errorf("the pick's Import: %s", l)
+			}
+		case strings.HasPrefix(l, "NONE "):
+			if !strings.Contains(l, "disabled") || !strings.Contains(l, `title="Nothing selected"`) || !strings.HasSuffix(l, "true") {
+				t.Errorf("nothing picked: %s", l)
+			}
+		}
+	}
+}
+
+// copy_manual lists the entries by their stored form: two spellings of one
+// address are two rows, each picked apart, and the pick sends stored forms.
+func TestManualPickUsesStoredForms(t *testing.T) {
+	out := runCopyScript(t, `
+const preview = {manual: [{stored:"198.51.100.9", cidr:"198.51.100.9/32", note:"short"}, {stored:"198.51.100.9/32", cidr:"198.51.100.9/32", note:"<long>"},
+  {stored:"203.0.113.7", cidr:"203.0.113.7/32", note:""}],
+  copy: {added:{static:[{cidr:"198.51.100.9/32", note:"short"}]}, already_present:{static:[{cidr:"203.0.113.7/32", note:""}]}}};
+const items = C.manualPickItems(preview);
+console.log("K " + JSON.stringify(items.map(i => [i.key, i.here])));
+const sel = C.pickDefault(items);
+sel.keys.delete("static:198.51.100.9");
+console.log("P " + JSON.stringify(C.pickParams("copy_manual", items, sel)) + " " + C.pickConfirm("copy_manual", items, sel).label);
+const html = C.pickListHTML("pick", items, sel);
+console.log("H " + (html.indexOf("&lt;long&gt;") >= 0) + " " + (html.indexOf("→ 198.51.100.9/32") >= 0) + " " + (html.indexOf("<long>") < 0));`)
+	for _, want := range []string{
+		`K [["static:198.51.100.9",false],["static:198.51.100.9/32",false],["static:203.0.113.7",true]]`,
+		`P {"cidrs":"198.51.100.9/32"} Add 1 static`,
+		"H true true true",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// An import's rule brings its templates whatever is ticked: they are listed,
+// muted, as coming with the rule, with the empty first cell and no box, and
+// never counted.
+func TestPickListTemplatesThatComeWithTheRule(t *testing.T) {
+	out := runCopyScript(t, `
+const report = {added: {templates:["t_bbbbbbbbbb"], fqdns:["new.example.com"]}, already_present: {}};
+const items = C.pickItems(report, {fixed: ["template"], templateName: () => "<Branch>"});
+const sel = C.pickDefault(items);
+console.log("SEL " + JSON.stringify(Array.from(sel.keys)) + " " + C.pickConfirm("import", items, sel).label);
+console.log("H " + C.pickListHTML("importpick", items, sel));`)
+	if !strings.Contains(out, `SEL ["fqdn:new.example.com"] Import 1 source`) {
+		t.Errorf("a fixed template is pickable or counted:\n%s", out)
+	}
+	h := out[strings.Index(out, "H "):]
+	at := strings.Index(h, "&lt;Branch&gt;")
+	row := h[strings.LastIndex(h[:at], "<tr>"):]
+	row = row[:strings.Index(row, "</tr>")]
+	if !strings.Contains(row, `<td class="selCell"></td>`) || strings.Contains(row, "checkbox") || !strings.Contains(row, "comes with the rule") ||
+		!strings.Contains(row, "muted") {
+		t.Errorf("the template's row:\n%s", row)
+	}
+	if strings.Count(h, `class="selCell"`) != 3 || strings.Contains(h, "<Branch>") {
+		t.Errorf("cells or escaping:\n%s", h)
+	}
+}
+
+// An import confirmation answered 409: Review again, keeping the file and
+// the ticks, unless the file itself changed, which goes back to step 1.
+func TestImportConflictOffersReviewAgain(t *testing.T) {
+	out := runIOScript(t, `
+console.log("C " + IO.importConflict("the configuration changed since the preview — review it again") + " " +
+  IO.importConflict("the file changed since the preview — review it again"));
+const st = IO.importStale({step:3, seq:2, busy:true, fileName:"f", info:{scope:"rule", rules:[]}, params:{scope:"rule", from_rule:"s", rule_id:"r"},
+  preview:{import:{templates:[], rule:{added:{fqdns:["a.example.net"]}}, settings:[]}, rules:[]}}, "the configuration changed since the preview — review it again");
+console.log("S " + st.stale + " " + st.busy + " " + st.seq);
+const html = IO.renderImportBody(st, {});
+console.log("H " + /<button[^>]*importReviewAgainBtn[^>]*data-focus="io:review-again"[^>]*>Review again/.test(html) + " " +
+  /importConfirmBtn/.test(html) + " " + (html.indexOf("review it again") >= 0));`)
+	for _, want := range []string{"C review restart", "S true false 3", "H true false true"} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// Import's 409 reviews again with the same file and ticks; the manual copy
+// lists stored forms; the import's templates come with the rule.
+func TestImportReviewAgainWiring(t *testing.T) {
+	app := appJS(t)
+	conf := funcBody(t, app, "importConfirm")
+	for _, want := range []string{`importConflict(err) === "restart"`, "importRestart(err)", "importStale(ioImport, err)"} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("wiring: importConfirm lacks %s", want)
+		}
+	}
+	again := funcBody(t, app, "importReviewAgain")
+	for _, want := range []string{"importFormData(base, ioImport.text)", "importPickOf(base, preview, keep)", "seq !== ioImport.seq"} {
+		if !strings.Contains(again, want) {
+			t.Errorf("wiring: importReviewAgain lacks %s", want)
+		}
+	}
+	if !strings.Contains(funcBody(t, app, "importPickOf"), `fixed: ["template"]`) {
+		t.Error("wiring: the import's templates are not listed as coming with the rule")
+	}
+	if !strings.Contains(funcBody(t, app, "copyPreviewWhole"), "manualPickItems(preview)") {
+		t.Error("wiring: the manual copy does not list stored forms")
+	}
+	if !strings.Contains(app, `.on("click", ".importReviewAgainBtn", importReviewAgain)`) {
+		t.Error("wiring: Review again on the import page has no handler")
+	}
+}
+
+// An import whose rule offers nothing to pick (every row already here or
+// coming with it, a templates-only rule) is not blocked: Import keeps its
+// label and its gate is the change itself.
+func TestImportWithNothingToPick(t *testing.T) {
+	out := runIOScript(t, `
+const C = require("./www/copy.js");
+const btn = h => (h.match(/<button[^>]*importConfirmBtn[^>]*>[^<]*/) || [""])[0];
+const run = (rule, templates) => {
+  const preview = {revision:"r", file_hash:"h", rules:[], import:{templates: templates, rule: rule, kept:{}, settings:[], skipped:[], shortened_notes:[]}};
+  const items = C.pickItems(rule, {fixed:["template"]});
+  let st = {step:2, seq:1, busy:true, fileName:"f", info:{scope:"rule", rules:[]}, scope:"rule"};
+  st = IO.importPreviewAnswer(st, 1, {scope:"rule", from_rule:"s", rule_id:"r"}, preview, [], {items: items, sel: C.pickDefault(items)});
+  return btn(IO.renderImportBody(st, {}));
+};
+console.log("TPL " + run({added:{templates:["t_bbbbbbbbbb"]}, already_present:{}}, [{file_id:"t_bbbbbbbbbb", id:"t_bbbbbbbbbb", name:"B", outcome:"added"}]));
+console.log("MIX " + run({added:{templates:["t_bbbbbbbbbb"]}, already_present:{fqdns:["a.example.net"]}}, [{file_id:"t_bbbbbbbbbb", id:"t_bbbbbbbbbb", name:"B", outcome:"added"}]));`)
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.Contains(l, "disabled") || !strings.HasSuffix(l, ">Import") {
+			t.Errorf("nothing to pick blocks Import: %s", l)
+		}
+	}
+	if !strings.Contains(funcBody(t, appJS(t), "importConfirm"), "ioImport.pick.items.some(pickable)") {
+		t.Error("wiring: importConfirm refuses an import with nothing to pick")
+	}
+}
+
+// While a confirmation is in flight the pick boxes are drawn disabled, so
+// what is sent is what the boxes show; a failed pick preview offers Preview
+// again instead of a dead button.
+func TestPickBoxesFreezeAndPreviewAgain(t *testing.T) {
+	out := runIOScript(t, `
+const C = require("./www/copy.js");
+const rule = {added:{fqdns:["a.example.net","b.example.net"]}, already_present:{}};
+const items = C.pickItems(rule, {});
+const frozen = C.pickListHTML("pick", items, C.pickDefault(items), true);
+console.log("F " + (frozen.match(/<input[^>]*>/g) || []).every(t => / disabled/.test(t)));
+const preview = {revision:"r", file_hash:"h", rules:[], import:{templates:[], rule: rule, kept:{}, settings:[], skipped:[], shortened_notes:[]}};
+let st = IO.importPreviewAnswer({step:2, seq:1, busy:true, fileName:"f", info:{scope:"rule", rules:[]}}, 1, {scope:"rule"}, preview, [], {items: items, sel: C.pickDefault(items)});
+const busy = IO.renderImportBody(Object.assign({}, st, {busy: true}), {});
+console.log("B " + (busy.match(/<input[^>]*data-focus="sel:importpick[^>]*>/g) || []).every(t => / disabled/.test(t)));
+const failed = IO.importPickFailed(IO.importPickChanged(st), "boom");
+const html = IO.renderImportBody(failed, {});
+console.log("R " + failed.pickPending + " " + /<button[^>]*importPickRetryBtn[^>]*data-focus="io:pick-retry"[^>]*>(<i[^>]*><\/i>)?Preview again/.test(html) +
+  " " + /importPickRetryBtn[^>]*disabled/.test(html) + " " + /importConfirmBtn/.test(html) + " " + (html.indexOf("Boom") >= 0));`)
+	for _, want := range []string{"F true", "B true", "R false true false false true"} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	app := appJS(t)
+	for fn, wants := range map[string][]string{
+		"copyPickChanged": {`text("Preview again")`},
+		"copyConfirm":     {"flow.saving = true", "updateCopyConfirm()"},
+		"drawCopyPick":    {"flow.saving"},
+	} {
+		body := funcBody(t, app, fn)
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("wiring: %s lacks %s", fn, want)
+			}
+		}
 	}
 }

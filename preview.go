@@ -112,6 +112,7 @@ type Preview struct {
 	NoWhitelistChange bool          `json:"no_whitelist_change"`
 	Copy              *CopyReport   `json:"copy,omitempty"`
 	Entries           string        `json:"entries,omitempty"`
+	Manual            []ManualEntry `json:"manual,omitempty"`
 	Import            *ImportReport `json:"import,omitempty"`
 	FileHash          string        `json:"file_hash,omitempty"`
 }

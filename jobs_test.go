@@ -301,6 +301,30 @@ func TestAdoptWithAttachSavesTheConfigFirst(t *testing.T) {
 	}
 }
 
+// The attach the panel confirms with an adoption carries the absorb the
+// operator ticked: one save, the attach and the removal together.
+func TestAdoptWithAttachAbsorbs(t *testing.T) {
+	const cfgJSON = `{"rules":[{"rule_id":"r1","fqdns":["a.example.com","b.example.com"]}],
+	 "templates":[{"id":"t_aaaaaaaaaa","name":"Office","fqdns":["a.example.com"],"static":[{"cidr":"203.0.114.7/32"}]}]}`
+	api, store := newAPIServer(t, cfgJSON, &fakeLister{})
+	api.Jobs = NewJobQueue()
+
+	rec, _ := post(api.handleAdopt, url.Values{"rule_id": {"r1"}, "cidrs": {"203.0.114.7/32"}, "attach_template": {"t_aaaaaaaaaa"},
+		"absorb": {`{"fqdns":["b.example.com"]}`}, "revision": {store.Revision()}})
+	wantRefused(t, rec, http.StatusBadRequest, api)
+	if len(store.Snapshot().Rules[0].Templates) != 0 || api.Jobs.queued() != 0 {
+		t.Fatal("a refused absorb saved or queued something")
+	}
+
+	rec, body := post(api.handleAdopt, url.Values{"rule_id": {"r1"}, "cidrs": {"203.0.114.7/32"}, "attach_template": {"t_aaaaaaaaaa"},
+		"absorb": {`{"fqdns":["a.example.com"]}`}, "revision": {store.Revision()}})
+	wantOK(t, rec, body, api)
+	r := store.Snapshot().Rules[0]
+	if len(r.Templates) != 1 || strings.Join(r.FQDNs, ",") != "b.example.com" {
+		t.Errorf("rule = %+v, want Office attached and a.example.com absorbed", r)
+	}
+}
+
 func TestReleaseRouteQueuesAJob(t *testing.T) {
 	api, _ := newAPIServer(t, `{"rules":[{"rule_id":"r1"}]}`, &fakeLister{})
 	api.Jobs = NewJobQueue()

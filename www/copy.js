@@ -7,11 +7,27 @@
 // app.js draws the HTML, runs the previews and confirms them; the report a
 // preview carries is drawn by preview.js (renderCopyReport).
 //
-// In the browser html.js is a global loaded before this file; under node it
-// is required.
+// The second half: adding or moving an owner's sources to a template, the
+// removal of one source or many, absorbing the sources a template already
+// brings, and the New template dialog, all in the panel's dialog.
+//
+// In the browser html.js, selects.js, templates.js and preview.js are globals
+// loaded before this file; under node they are required.
 
-const cpDeps = (typeof module !== "undefined" && module.exports) ? require("./html.js") : null;
+const cpNode = typeof module !== "undefined" && module.exports;
+const cpDeps = cpNode ? require("./html.js") : null;
+const cpSel = cpNode ? require("./selects.js") : null;
+const cpTpl = cpNode ? require("./templates.js") : null;
+const cpPrev = cpNode ? require("./preview.js") : null;
 const cpEsc = s => (cpDeps ? cpDeps.esc : esc)(s);
+const cpSelectHTML = o => (cpSel ? cpSel.selectHTML : selectHTML)(o);
+const cpReachedBy = (o, t, self) => (cpTpl ? cpTpl.templatesReachedBy : templatesReachedBy)(o, t, self);
+const cpSetItems = (set, o) => (cpPrev ? cpPrev.copySetItems : copySetItems)(set, o);
+const cpNoteConflicts = c => (cpPrev ? cpPrev.noteConflictsHTML : noteConflictsHTML)(c);
+const cpSkipped = s => (cpPrev ? cpPrev.skippedHTML : skippedHTML)(s);
+const cpShortened = s => (cpPrev ? cpPrev.shortenedHTML : shortenedHTML)(s);
+const cpSelMod = cpNode ? require("./selection.js") : null;
+const cpS = name => (cpSelMod ? cpSelMod[name] : globalThis[name]);
 
 // The three operations the rule's ⋯ starts: what each previews as, where its
 // confirmation goes, its dialog's title and its Confirm button.
@@ -63,16 +79,16 @@ function copyDialogHTML(op, choices) {
     } else if (!choices || choices.length === 0) {
         return '<p class="muted">No other rule to copy from.</p>';
     } else {
-        picker = '<div class="field"><label for="copyFrom">From</label>' +
-            '<select id="copyFrom" class="copyFrom" data-focus="copy:from"><option value="">Choose a rule…</option>' +
-            choices.map(c => '<option value="' + cpEsc(c.id) + '">' + cpEsc(c.name) + "</option>").join("") + "</select>" +
+        picker = '<div class="field">' +
+            cpSelectHTML({ id: "copyFrom", cls: "copyFrom", focus: "copy:from", label: "From", withLabel: true, placeholder: "Choose a rule…",
+                options: choices.map(c => ({ value: c.id, text: c.name })), value: "" }) +
             '<div class="muted">' + (op === "copy_manual"
                 ? "They stay manual there. Only addresses and CIDRs are taken, never a wildcard."
                 : "Nothing is removed here, and that rule is not changed.") + "</div></div>";
     }
     return '<div class="ui form copyPicker">' + picker +
         '<button class="ui basic button copyPreviewBtn" type="button" data-focus="copy:preview"><i class="eye icon"></i> Preview</button></div>' +
-        '<div class="copyResult" aria-live="polite"></div>';
+        '<div class="copyPick"></div><div class="copyResult" aria-live="polite"></div>';
 }
 
 // What the preview and the confirmation of op send for the rule on screen and
@@ -148,9 +164,384 @@ function unpackIntro(op, targetName) {
         "The template stays for its other users.</p>";
 }
 
+// --- sources to a template ------------------------------------------------------
+
+// The picker's value for "make a new one": template ids are t_ and ten
+// letters, so it names none.
+const NEW_TEMPLATE_VALUE = "+new";
+
+const SRC_KIND = { fqdn: "FQDN", provider: "Provider", static: "Static" };
+
+function cpPlural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+
+// The templates the dialog's picker offers ([{value, text}]). Add: every
+// template but the owner itself (selfId, a template owner's id). Move: only
+// those the owner reaches, at any depth, so its effective sources stay the
+// same. Both end with New template….
+function templatePickerChoices(mode, owner, selfId, templates) {
+    const list = mode === "move"
+        ? cpReachedBy(owner, templates, selfId)
+        : (templates || []).filter(t => t.id !== selfId).map(t => ({ id: t.id, name: t.name }));
+    return list.map(t => ({ value: t.id, text: t.name })).concat([{ value: NEW_TEMPLATE_VALUE, text: "New template…" }]);
+}
+
+// The refs the routes take from the dialog's sources ([{kind, value}]).
+function sourceRefs(sources) {
+    const out = { fqdns: [], providers: [], statics: [] };
+    (sources || []).forEach(s => {
+        if (s.kind === "fqdn") out.fqdns.push(s.value);
+        else if (s.kind === "provider") out.providers.push(s.value);
+        else if (s.kind === "static") out.statics.push(s.value);
+    });
+    return out;
+}
+
+function refsEmpty(refs) {
+    const r = refs || {};
+    return (r.fqdns || []).length + (r.providers || []).length + (r.statics || []).length === 0;
+}
+
+// The refs as form params: each list a JSON array.
+function refsParams(refs) {
+    const r = refs || {};
+    return { fqdns: JSON.stringify(r.fqdns || []), providers: JSON.stringify(r.providers || []), statics: JSON.stringify(r.statics || []) };
+}
+
+// The sources a dialog acts on, one per line with its kind and, for a
+// static, its note.
+function sourceListHTML(sources) {
+    return '<ul class="copyItems">' + (sources || []).map(s =>
+        '<li><span class="muted">' + cpEsc(SRC_KIND[s.kind] || s.kind) + "</span> " + cpEsc(s.name) +
+        (s.note ? ' <span class="muted">· ' + cpEsc(s.note) + "</span>" : "") + "</li>").join("") + "</ul>";
+}
+
+// The dialog's title, plain text (openDialog sets it with .text()).
+function toTemplateTitle(mode, sources) {
+    const list = sources || [];
+    const what = list.length === 1 ? list[0].name : cpPlural(list.length, "source", "sources");
+    return (mode === "move" ? "Move " : "Add ") + what + " to a template";
+}
+
+// The New template name field: the sidebar's New template dialog and the
+// picker's New template… share it, with its refusal under it (outside the
+// form, which would hide a message of its own).
+function newTemplateFieldHTML(value, err) {
+    return '<div class="ui form newTemplateNameForm"><div class="field"><label for="newTemplateName">Template name</label>' +
+        '<input type="text" id="newTemplateName" class="newTemplateName" autocomplete="off" value="' + cpEsc(value || "") + '"' +
+        ' data-focus="newtemplate:name"></div></div>' +
+        '<div class="newTemplateError" aria-live="polite">' + newTemplateErrorHTML(err) + "</div>";
+}
+
+// The server's refusal of a name (empty, taken, too long), escaped.
+function newTemplateErrorHTML(err) {
+    return err ? '<div class="ui warning message">' + cpEsc(err) + "</div>" : "";
+}
+
+// The dialog: what it does, the sources, the picker, the name field shown
+// when New template… is picked (app.js shows it), and the area the report of
+// Next goes in. ctx: {ownerName, sources, options}.
+function toTemplateDialogHTML(mode, ctx) {
+    const c = ctx || {};
+    const owner = "<b>" + cpEsc(c.ownerName) + "</b>";
+    const intro = mode === "move"
+        ? "<p>Into a template " + owner + " uses: they leave its own list and keep applying here through the template.</p>"
+        : "<p>Copied into a template: they stay in " + owner + " too, and every rule the template reaches gains them.</p>";
+    return intro + sourceListHTML(c.sources) +
+        '<div class="ui form toTplPicker"><div class="field">' +
+        cpSelectHTML({ id: "toTplPick", cls: "toTplPick", focus: "totpl:pick", label: "Template", withLabel: true,
+            placeholder: "Choose a template…", options: c.options || [], value: "" }) +
+        "</div></div>" +
+        '<div class="toTplNew" hidden>' + newTemplateFieldHTML("", "") +
+        (mode === "move" ? '<p class="muted">A new template is attached to ' + cpEsc(c.ownerName) + ", so nothing changes here.</p>" : "") +
+        "</div>" +
+        '<div class="toTplResult" aria-live="polite"></div>';
+}
+
+// What Next previews and Confirm sends: {params}, {error} when New template…
+// has no name (the server's own words for an empty name), or null while no
+// template is picked. ownerParam is {rule_id} or {template_id}; picked is
+// {to, name}.
+function toTemplateParams(mode, ownerParam, sources, picked) {
+    const p = picked || {};
+    if (!p.to) return null;
+    const params = Object.assign({}, ownerParam, { mode: mode }, refsParams(sourceRefs(sources)));
+    if (p.to === NEW_TEMPLATE_VALUE) {
+        const name = String(p.name == null ? "" : p.name).trim();
+        if (!name) return { error: "template name is empty" };
+        params.new_name = name;
+    } else {
+        params.to = p.to;
+    }
+    return { params: params };
+}
+
+// Whether a preview can be confirmed: an add that adds nothing saves
+// nothing; a move always removes from the owner.
+function toTemplateConfirmable(mode, preview) {
+    const c = (preview && preview.copy) || null;
+    if (!c) return false;
+    const n = set => cpSetItems(set, {}).length;
+    return mode === "move" ? n(c.added) + n(c.already_present) > 0 : n(c.added) > 0;
+}
+
+// The report Next shows. Per source: added or already there (Add), moved or
+// removed here only (Move: the template had it, so it only leaves the
+// owner's own list); what was skipped, and why. The statics the template
+// already holds under another note, with both notes: the template's is kept,
+// and a move makes it the note shown here. Then what every other rule gains
+// or loses, or that none changes. ctx: {mode, ownerRule (the owner's rule id,
+// null for a template), ruleName, providerName, templateName}.
+function renderToTemplateReport(p, ctx) {
+    const c = ctx || {};
+    const rep = (p && p.copy) || {};
+    const move = c.mode === "move";
+    const line = (i, word) => '<li><span class="muted">' + cpEsc(i.kind) + "</span> " + cpEsc(i.text) +
+        (i.note ? ' <span class="muted">· ' + cpEsc(i.note) + "</span>" : "") +
+        ' <span class="toTplWord">— ' + word + "</span></li>";
+    const items = cpSetItems(rep.added, c).map(i => line(i, move ? "moved" : "added"))
+        .concat(cpSetItems(rep.already_present, c).map(i => line(i, move ? "removed here only" : "already there")));
+    let html = '<div class="copyReport">';
+    if (items.length > 0) html += '<div><b>Sources</b></div><ul class="copyItems">' + items.join("") + "</ul>";
+    html += cpSkipped(rep.skipped) + cpNoteConflicts(rep.note_conflicts) + cpShortened(rep.shortened_notes);
+    const name = id => (c.ruleName && c.ruleName(id)) || id;
+    const others = ((p && p.rules) || []).filter(r => r.rule_id !== c.ownerRule).map(r => {
+        const parts = [];
+        const added = r.added || [], removed = r.removed || [], unresolved = r.unresolved_fqdns || [];
+        if (added.length) parts.push("gains " + added.length + ": " + added.map(cpEsc).join(", "));
+        if (removed.length) parts.push("loses " + removed.length + ": " + removed.map(cpEsc).join(", "));
+        if (unresolved.length) parts.push("resolved on its first cycle: " + unresolved.map(cpEsc).join(", "));
+        return parts.length ? "<li><b>" + cpEsc(name(r.rule_id)) + "</b> " + parts.join("; ") + "</li>" : "";
+    }).filter(Boolean);
+    html += others.length > 0
+        ? "<div><b>Other rules</b></div><ul>" + others.join("") + "</ul>"
+        : '<p class="muted">No other rule changes.</p>';
+    return html + "</div>";
+}
+
+// --- removing one source or many ------------------------------------------------
+
+// One confirmation for a single row and for a selection: the title names the
+// source or counts them, the line says what happens, and every source is
+// listed. Its preview follows it in the dialog. {title, body, verb}.
+function removeDialog(sources) {
+    const list = sources || [];
+    const one = list.length === 1;
+    const line = one
+        ? "Its addresses are revoked on the next cycle unless another source wants them."
+        : "Their addresses are revoked on the next cycle unless another source wants them.";
+    return {
+        title: one ? "Remove " + list[0].name + "?" : "Remove " + cpPlural(list.length, "source", "sources") + "?",
+        body: "<p>" + cpEsc(line) + "</p>" + sourceListHTML(list),
+        verb: "Remove",
+    };
+}
+
+// --- absorbing the sources a template already brings ----------------------------
+
+// The owner's own sources the template already brings (dups, SourceRefs from
+// the attach preview or api/template/duplicates) under one box, ticked: the
+// whitelist does not change, the own list only gets shorter. The statics it
+// brings under another note (noteDiffers) are listed apart, each with both
+// notes and its own box, unticked: removing one here makes the template's
+// note the one shown. listed: the plain duplicates are already listed above
+// (a no-change preview's "Already a source of this rule"). ctx: {ownerName,
+// templateName, providerName, listed}.
+function absorbHTML(dups, noteDiffers, ctx) {
+    const c = ctx || {};
+    const nd = noteDiffers || [];
+    const apart = new Set(nd.map(d => d.cidr));
+    const plain = (dups || []).filter(d => !(d.kind === "static" && apart.has(d.value)));
+    if (plain.length === 0 && nd.length === 0) return "";
+    let html = '<div class="absorbChoices">';
+    if (plain.length > 0) {
+        html += '<label class="absorbChoice"><input type="checkbox" class="absorbAll" data-focus="absorb:all" checked> ' +
+            "Also remove from " + cpEsc(c.ownerName) + " the " + cpPlural(plain.length, "source", "sources") + " " +
+            cpEsc(c.templateName) + " already brings</label>";
+        if (!c.listed) html += sourceListHTML(plain.map(d => dupSource(d, c)));
+    }
+    if (nd.length > 0) {
+        html += "<div>Statics " + cpEsc(c.templateName) + " brings under another note: removed here, its note is the one shown.</div>" +
+            nd.map(d => '<label class="absorbChoice"><input type="checkbox" class="absorbNote" data-cidr="' + cpEsc(d.cidr) + '"' +
+                ' data-focus="absorb:note:' + cpEsc(d.cidr) + '"> ' + cpEsc(d.cidr) +
+                ' <span class="muted">here «' + cpEsc(d.own_note) + "», in the template «" + cpEsc(d.template_note) + "»</span></label>").join("");
+    }
+    return html + '<p class="muted">The whitelist is unchanged either way.</p></div>';
+}
+
+// A duplicate as the source lists name it.
+function dupSource(d, ctx) {
+    const name = d.kind === "provider" && ctx && ctx.providerName ? ctx.providerName(d.value) || d.value : d.value;
+    return { kind: d.kind, value: d.value, name: name, note: "" };
+}
+
+// What the confirmation absorbs: the plain duplicates when their box is
+// ticked, and each static with another note whose own box is (ticked, its
+// cidrs).
+function absorbRefs(dups, noteDiffers, allTicked, ticked) {
+    const apart = new Set((noteDiffers || []).map(d => d.cidr));
+    const pick = new Set(ticked || []);
+    const chosen = (dups || []).filter(d => (d.kind === "static" && apart.has(d.value)) ? pick.has(d.value) : !!allTicked);
+    return sourceRefs(chosen);
+}
+
+// --- picking what to copy or import ---------------------------------------------
+//
+// Add sources from another rule, Add another rule's manual entries as statics
+// and Import a rule list what would come over, from the preview of the whole
+// copy (its report's added and already_present), with the selection column.
+// What the target lacks is ticked by default; what it already has says
+// "already here" and has no box, its first cell empty so the column holds.
+// Each change of the ticks previews the pick (app.js, debounced), and Confirm
+// sends the pick that preview was taken with.
+
+const PICK_KINDS = ["template", "fqdn", "provider", "static"];
+const PICK_KIND_LABEL = { template: "Template", fqdn: "FQDN", provider: "Provider", static: "Static" };
+
+// The items, by kind (templates, FQDNs, providers, statics), each kind's
+// added ones first: {key, kind, value, text, note, here, fixed}. key is the
+// kind and the value; a static's value is its canonical CIDR, which the
+// routes match in any spelling. opts: templateName, providerName, kinds (the
+// kinds listed, every one by default) and fixed (kinds listed but never
+// picked: an import's templates always come with its rule).
+function pickItems(report, opts) {
+    const o = opts || {};
+    const kinds = o.kinds || PICK_KINDS;
+    const fixed = o.fixed || [];
+    const rep = report || {};
+    const name = (fn, id) => (fn && fn(id)) || id;
+    const listOf = (set, kind) => {
+        const s = set || {};
+        if (kind === "template") return (s.templates || []).map(v => ({ value: v, text: name(o.templateName, v), note: "" }));
+        if (kind === "fqdn") return (s.fqdns || []).map(v => ({ value: v, text: v, note: "" }));
+        if (kind === "provider") return (s.providers || []).map(v => ({ value: v, text: name(o.providerName, v), note: "" }));
+        return (s.static || []).map(e => ({ value: e.cidr, text: e.cidr, note: e.note || "" }));
+    };
+    const out = [];
+    const seen = new Set();
+    PICK_KINDS.filter(k => kinds.indexOf(k) >= 0).forEach(kind => {
+        [[rep.added, false], [rep.already_present, true]].forEach(([set, here]) => {
+            listOf(set, kind).forEach(i => {
+                const key = kind + ":" + i.value;
+                if (seen.has(key)) return;
+                seen.add(key);
+                out.push(Object.assign({ key: key, kind: kind, here: here, fixed: !here && fixed.indexOf(kind) >= 0 }, i));
+            });
+        });
+    });
+    return out;
+}
+
+// Add another rule's manual entries as statics lists the entries by their
+// stored form (preview.manual): two spellings of one address are two rows,
+// picked apart, and what is sent names stored forms. One whose static the
+// target already has is already here; a spelling that is not the canonical
+// form shows the static it becomes.
+function manualPickItems(preview) {
+    const p = preview || {};
+    const present = new Set((((p.copy || {}).already_present || {}).static || []).map(e => e.cidr));
+    const seen = new Set();
+    const out = [];
+    (p.manual || []).forEach(m => {
+        const key = "static:" + m.stored;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({ key: key, kind: "static", value: m.stored, text: m.stored, note: m.note || "",
+            becomes: m.cidr !== m.stored ? m.cidr : "", here: present.has(m.cidr), fixed: false });
+    });
+    return out;
+}
+
+// Whether an item can be picked: not already here, not one that comes anyway.
+function pickable(i) { return !i.here && !i.fixed; }
+
+// The rows selection.js walks.
+function pickRows(items) {
+    return (items || []).map(i => ({ key: i.key, selectable: pickable(i) }));
+}
+
+// The selection a list starts with: every item that can be picked. With the
+// list it replaces (before) and its selection (beforeSel), a review keeps the
+// operator's ticks: an item unticked there stays unticked, a new one comes
+// ticked.
+function pickDefault(items, before, beforeSel) {
+    const sel = cpS("selNew")();
+    const unticked = new Set();
+    if (before && beforeSel) {
+        before.filter(i => pickable(i) && !beforeSel.keys.has(i.key)).forEach(i => unticked.add(i.key));
+    }
+    (items || []).forEach(i => { if (pickable(i) && !unticked.has(i.key)) sel.keys.add(i.key); });
+    return sel;
+}
+
+function pickChosen(items, sel) {
+    return (items || []).filter(i => pickable(i) && sel && sel.keys.has(i.key));
+}
+
+// The list, in a table of its own: the header box, then one row per item
+// (the box or the empty cell, the source with its note, its kind), and under
+// it "Nothing selected" when nothing is ticked. frozen: a confirmation is in
+// flight, so every box is drawn disabled and what is sent stays what the
+// boxes show (app.js's one click handler ignores a disabled box).
+function pickListHTML(table, items, sel, frozen) {
+    const list = items || [];
+    const rows = pickRows(list);
+    const state = cpS("selHeaderState")(sel, rows);
+    const noneSelectable = !rows.some(r => r.selectable);
+    const body = list.map(i => "<tr>" + cpS("selCellHTML")(table, i.key, pickable(i), sel.keys.has(i.key), i.text) +
+        "<td" + (i.fixed ? ' class="muted pickFixed"' : "") + ">" + cpEsc(i.text) +
+        (i.becomes ? ' <span class="muted">→ ' + cpEsc(i.becomes) + "</span>" : "") +
+        (i.note ? ' <span class="muted">· ' + cpEsc(i.note) + "</span>" : "") +
+        (i.here ? ' <span class="muted pickHere">— already here</span>' : "") +
+        (i.fixed ? ' <span class="muted pickHere">— comes with the rule</span>' : "") + "</td>" +
+        '<td class="muted">' + cpEsc(PICK_KIND_LABEL[i.kind] || i.kind) + "</td></tr>").join("");
+    const none = !noneSelectable && pickChosen(list, sel).length === 0;
+    const freeze = html => frozen ? html.replace(/<input type="checkbox"(?![^>]* disabled)/g, '<input type="checkbox" disabled') : html;
+    return freeze('<table class="ui unstackable basic compact table pickTable"><thead><tr><th class="selCell">' +
+        cpS("selHeaderHTML")(table, state, noneSelectable) + '</th><th scope="col">Source</th><th scope="col">Kind</th></tr></thead>' +
+        "<tbody>" + body + "</tbody></table>") +
+        '<div class="pickStatus muted" aria-live="polite">' + (none ? "Nothing selected" : "") + "</div>";
+}
+
+// Confirm, for the pick: its label counts what is ticked (Add N sources, Add
+// N statics, Import N sources); with nothing ticked it is disabled, and
+// reason says why.
+function pickConfirm(op, items, sel) {
+    const n = pickChosen(items, sel).length;
+    const label = op === "copy_manual" ? "Add " + cpPlural(n, "static", "statics")
+        : (op === "import" ? "Import " : "Add ") + cpPlural(n, "source", "sources");
+    return n > 0 ? { label: label, enabled: true, reason: "" } : { label: label, enabled: false, reason: "Nothing selected" };
+}
+
+// What the preview of the pick and its confirmation send: copy_sources the
+// four lists, an import its rule's FQDNs, providers and statics (each a JSON
+// array), copy_manual the statics as cidrs (comma-separated, as adopt takes
+// them).
+function pickParams(op, items, sel) {
+    const chosen = pickChosen(items, sel);
+    const of = kind => chosen.filter(i => i.kind === kind).map(i => i.value);
+    if (op === "copy_manual") return { cidrs: of("static").join(",") };
+    const out = op === "import" ? {} : { templates: JSON.stringify(of("template")) };
+    out.fqdns = JSON.stringify(of("fqdn"));
+    out.providers = JSON.stringify(of("provider"));
+    out.statics = JSON.stringify(of("static"));
+    return out;
+}
+
+// --- a stale preview -----------------------------------------------------------------
+
+// What the dialog says when a confirmation answers 409: the configuration
+// changed since the preview, whose Confirm would no longer save what it says.
+function staleReviewHTML() {
+    return '<div class="ui warning message staleNote">The configuration changed since this preview: review it again before confirming.</div>';
+}
+
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         COPY_OPS, ruleMenuHTML, copyPickerChoices, copyDialogHTML, copyParams, copyConfirmable, copyConfirmParams,
         unpackRequest, unpackAllRequest, previewConfirmLabel, unpackIntro,
+        NEW_TEMPLATE_VALUE, templatePickerChoices, sourceRefs, refsEmpty, refsParams, toTemplateTitle, newTemplateFieldHTML,
+        newTemplateErrorHTML, toTemplateDialogHTML, toTemplateParams, toTemplateConfirmable, renderToTemplateReport,
+        removeDialog, absorbHTML, absorbRefs, staleReviewHTML,
+        pickItems, manualPickItems, pickable, pickRows, pickDefault, pickListHTML, pickConfirm, pickParams,
     };
 }

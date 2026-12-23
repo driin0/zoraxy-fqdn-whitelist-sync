@@ -602,6 +602,14 @@ func OpImportTemplates(file ExportFile, ids []string, report *ImportReport) Op {
 // report.Rule and report.Kept are rebuilt each time the Op runs; Kept is what
 // the target has that the file rule does not.
 func OpImportRule(file ExportFile, fromRule string, target Target, report *ImportReport) Op {
+	return OpImportRulePicked(file, fromRule, target, nil, report)
+}
+
+// OpImportRulePicked is OpImportRule bringing only the FQDNs, providers and
+// statics pick names (pickFrom; nil brings them all). The rule's templates
+// always come with it, and Kept is still what the target has that the whole
+// file rule does not.
+func OpImportRulePicked(file ExportFile, fromRule string, target Target, pick *SourcePick, report *ImportReport) Op {
 	return func(next *Config) error {
 		if target.Template != "" {
 			return fmt.Errorf("a rule can only be imported onto a rule, not a template")
@@ -679,6 +687,15 @@ func OpImportRule(file ExportFile, fromRule string, target Target, report *Impor
 				kept.Static = append(kept.Static, e)
 			}
 		}
+		if pick != nil {
+			own := SourceSet{FQDNs: set.FQDNs, Providers: set.Providers, Static: set.Static}
+			picked, err := pickFrom(own, &SourcePick{FQDNs: pick.FQDNs, Providers: pick.Providers, Statics: pick.Statics},
+				fmt.Sprintf("the file's rule %q", fromRule))
+			if err != nil {
+				return err
+			}
+			set.FQDNs, set.Providers, set.Static = picked.FQDNs, picked.Providers, picked.Static
+		}
 		report.Kept = kept
 		report.Rule = &CopyReport{}
 		return copySources(set, target, report.Rule, false)(next)
@@ -743,10 +760,19 @@ func OpImportSettings(s *ExportSettings, report *ImportReport) Op {
 // is imported first, so its statics are checked against the current
 // never-authorise list, not the file's. Any error leaves nothing applied.
 func OpImport(file ExportFile, scope, fromRule string, target Target, withSettings bool, report *ImportReport) Op {
+	return OpImportPicked(file, scope, fromRule, target, nil, withSettings, report)
+}
+
+// OpImportPicked is OpImport with the rule's pick (OpImportRulePicked); a
+// pick on scope "templates" is refused.
+func OpImportPicked(file ExportFile, scope, fromRule string, target Target, pick *SourcePick, withSettings bool, report *ImportReport) Op {
 	return func(next *Config) error {
 		report.Settings = []SettingChange{}
 		switch scope {
 		case "templates":
+			if pick != nil {
+				return fmt.Errorf("fqdns, providers and statics pick a rule's sources: only with scope rule")
+			}
 			if err := OpImportTemplates(file, nil, report)(next); err != nil {
 				return err
 			}
@@ -755,7 +781,7 @@ func OpImport(file ExportFile, scope, fromRule string, target Target, withSettin
 			}
 			return nil
 		case "rule":
-			if err := OpImportRule(file, fromRule, target, report)(next); err != nil {
+			if err := OpImportRulePicked(file, fromRule, target, pick, report)(next); err != nil {
 				return err
 			}
 			if withSettings && file.Scope == "all" && file.Settings != nil {

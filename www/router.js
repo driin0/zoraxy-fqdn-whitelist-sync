@@ -50,6 +50,9 @@ function syncRoute() {
     }
     if (!route) return false;
     const changed = !currentRoute || routeHref(route) !== routeHref(currentRoute);
+    // A picker open on the page being left must not stay in the top layer
+    // over the next one (selects.js).
+    if (changed) closeOpenSelects();
     currentRoute = route;
     if ((route.kind === "rule" || route.kind === "template") && route.id !== null) lastVisited[route.kind] = route.id;
     renamingTemplate = renamingAfterRoute(renamingTemplate, route);
@@ -117,12 +120,6 @@ function renderNavFooter(model) {
     $("#lastRun").text(text);
 }
 
-function showNewTemplateForm(show) {
-    $("#newTemplateForm").toggle(show);
-    $("#newTemplateToggle").attr("aria-expanded", show ? "true" : "false");
-    if (show) $("#newTemplateInput").trigger("focus");
-}
-
 function startRouter() {
     // A change the page refuses to follow yet (the settings page asking about
     // unsaved changes, app.js routeChangeAllowed) is left to it.
@@ -166,15 +163,6 @@ function startRouter() {
         navOpen = null;
         applyNavOpen();
     });
-    $("#newTemplateToggle").on("click", function (ev) {
-        ev.preventDefault();
-        showNewTemplateForm(!$("#newTemplateForm").is(":visible"));
-    });
-    $("#newTemplateInput").on("keydown", function (ev) {
-        if (ev.key === "Enter") { ev.preventDefault(); $("#newTemplateBtn").trigger("click"); }
-        if (ev.key === "Escape") { showNewTemplateForm(false); $("#newTemplateToggle").trigger("focus"); }
-    });
-
     syncRoute();
     setInterval(function () { if (stateCache) renderNavFooter(); }, 1000);
 }

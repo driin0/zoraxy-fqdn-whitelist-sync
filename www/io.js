@@ -9,14 +9,18 @@
 // addresses, notes, the file's own name — goes through esc(), and the server
 // validates it again: what this file reads of it only fills the pickers.
 //
-// In the browser html.js and preview.js are globals loaded before this file;
-// under node they are required.
+// In the browser html.js, preview.js and selects.js are globals loaded before
+// this file; under node they are required.
 
 const ioNode = typeof module !== "undefined" && module.exports;
 const ioHtml = ioNode ? require("./html.js") : null;
 const ioPrev = ioNode ? require("./preview.js") : null;
+const ioSel = ioNode ? require("./selects.js") : null;
+const ioSelectHTML = o => (ioSel ? ioSel.selectHTML : selectHTML)(o);
 const ioEsc = s => (ioHtml ? ioHtml.esc : esc)(s);
 const ioP = name => (ioPrev ? ioPrev[name] : globalThis[name]);
+const ioCopy = ioNode ? require("./copy.js") : null;
+const ioC = name => (ioCopy ? ioCopy[name] : globalThis[name]);
 
 // --- export -----------------------------------------------------------------
 
@@ -277,7 +281,7 @@ function importEffectSummary(preview, ruleName) {
 // A changed pick in step 2 is a different import: any preview of the old one,
 // in flight or answered, is gone.
 function importPick(st, picks) {
-    return Object.assign({}, st, picks, { seq: st.seq + 1, busy: false, preview: null, params: null, error: "" });
+    return Object.assign({}, st, picks, { seq: st.seq + 1, busy: false, preview: null, params: null, error: "", pick: null, pickPending: false, stale: false });
 }
 
 // Step 2 → 3 begins: null while the picks are incomplete or a request runs.
@@ -287,25 +291,71 @@ function importPreviewStart(st) {
     const params = importParams(st);
     if (!params || st.busy) return null;
     const seq = st.seq + 1;
-    return { st: Object.assign({}, st, { seq: seq, busy: true, error: "" }), seq: seq, params: params };
+    return { st: Object.assign({}, st, { seq: seq, busy: true, error: "", pick: null, pickPending: false, stale: false }), seq: seq, params: params };
 }
 
 // The preview's answer, for the request sent under seq: the state unchanged
-// when it is stale, step 3 with the params it was taken with otherwise.
-function importPreviewAnswer(st, seq, params, preview, directTemplates) {
+// when it is stale, step 3 with the params it was taken with otherwise. pick
+// ({items, sel}, copy.js pickItems and pickDefault) lists a rule's sources
+// to choose from; its ticks are previewed by importPickChanged and
+// importPickAnswer.
+function importPreviewAnswer(st, seq, params, preview, directTemplates, pick) {
     if (seq !== st.seq) return st;
-    return Object.assign({}, st, { busy: false, step: 3, params: params, preview: preview,
-        directTemplates: params.scope === "rule" ? (directTemplates || []) : [] });
+    return Object.assign({}, st, { busy: false, step: 3, params: params, preview: preview, stale: false,
+        directTemplates: params.scope === "rule" ? (directTemplates || []) : [],
+        pick: params.scope === "rule" ? (pick || null) : null, pickPending: false });
+}
+
+// The ticks changed: the preview on screen no longer says what Import would
+// save, so Import waits for the pick's own preview (a new seq drops any
+// answer to an earlier pick).
+function importPickChanged(st) {
+    return Object.assign({}, st, { seq: st.seq + 1, pickPending: true, pickFailed: false, error: "" });
+}
+
+// The pick's preview failed: the review says why, and its button previews
+// the pick again (never a dead Import).
+function importPickFailed(st, err) {
+    return Object.assign({}, st, { pickPending: false, pickFailed: true, error: err || "Preview failed" });
+}
+
+// What a 409 to Import means: the file itself changed ("restart", back to
+// step 1), or the configuration moved under the preview ("review": Review
+// again, with the same file and the same ticks).
+const IMPORT_FILE_CHANGED = "the file changed since the preview — review it again";
+
+function importConflict(err) {
+    return err === IMPORT_FILE_CHANGED ? "restart" : "review";
+}
+
+// The review is stale: its Import becomes Review again, and the reason is
+// said under it. A new seq drops any answer still in flight.
+function importStale(st, err) {
+    return Object.assign({}, st, { seq: st.seq + 1, busy: false, stale: true, pickPending: false, error: err || "" });
+}
+
+// The pick's preview, for the request sent under seq: Import now sends its
+// params.
+function importPickAnswer(st, seq, params, preview) {
+    if (seq !== st.seq) return st;
+    // A fresh preview of the pick is under the current revision: a stale
+    // review is current again.
+    return Object.assign({}, st, { params: params, preview: preview, pickPending: false, pickFailed: false, stale: false });
 }
 
 // --- import: the steps -------------------------------------------------------------------
 
-// The options of a rule picker: a placeholder, then "name (id)" for each rule
-// (names are not unique, ids are), the selected one marked.
-function ruleOptionsHTML(choices, selected, placeholder) {
-    return '<option value="">' + ioEsc(placeholder) + "</option>" + (choices || []).map(c =>
-        '<option value="' + ioEsc(c.id) + '"' + (c.id === selected ? " selected" : "") + ">" +
-        ioEsc(c.name && c.name !== c.id ? c.name + " (" + c.id + ")" : c.id) + "</option>").join("");
+// The options of a rule picker (selectHTML's): "name (id)" for each rule
+// (names are not unique, ids are), the id alone when it has no other name.
+function ruleOptions(choices) {
+    return (choices || []).map(c => ({ value: c.id, text: c.name && c.name !== c.id ? c.name + " (" + c.id + ")" : c.id }));
+}
+
+// The export's rule picker, drawn into #exportRuleSlot by the poll (app.js
+// renderIOPage) and read through #exportRuleSelect.
+function exportRuleSelectHTML(choices, selected) {
+    return ioSelectHTML({ id: "exportRuleSelect", cls: "exportRuleSelect", focus: "io:export-rule-pick", label: "Rule to export",
+        placeholder: "Choose a rule…", options: ruleOptions(choices), value: selected });
 }
 
 // The three steps above the import's body: each done one with what was chosen.
@@ -362,12 +412,12 @@ function renderImportScope(s, c) {
         "</div>";
     if (s.scope === "rule") {
         const fileRules = (info.rules || []).map(r => ({ id: r.id, name: r.name }));
-        html += '<div class="field"><label for="importFromRule">Rule from the file</label>' +
-            '<select id="importFromRule" class="importFromRule" data-focus="io:from-rule"' + (s.busy ? " disabled" : "") + ">" +
-            ruleOptionsHTML(fileRules, s.fromRule, "Choose a rule of the file…") + "</select></div>" +
-            '<div class="field"><label for="importTarget">Onto this rule</label>' +
-            '<select id="importTarget" class="importTarget" data-focus="io:target"' + (s.busy ? " disabled" : "") + ">" +
-            ruleOptionsHTML(c.targets || [], s.target, "Choose a rule here…") + "</select>" +
+        html += '<div class="field">' +
+            ioSelectHTML({ id: "importFromRule", cls: "importFromRule", focus: "io:from-rule", label: "Rule from the file", withLabel: true,
+                placeholder: "Choose a rule of the file…", options: ruleOptions(fileRules), value: s.fromRule, disabled: s.busy }) + "</div>" +
+            '<div class="field">' +
+            ioSelectHTML({ id: "importTarget", cls: "importTarget", focus: "io:target", label: "Onto this rule", withLabel: true,
+                placeholder: "Choose a rule here…", options: ruleOptions(c.targets || []), value: s.target, disabled: s.busy }) +
             '<div class="muted">Merged: nothing on it is removed, and its notes are kept.</div></div>';
     }
     const enabled = importSettingsEnabled(info, s.scope);
@@ -400,14 +450,33 @@ function renderImportReview(s, c) {
         what = "The templates of <b>" + ioEsc(s.fileName) + "</b>" + ' <span class="muted">— merged by id</span>';
     }
     const changes = importChanges(p);
-    return '<div class="importWhat">' + what + "</div>" +
+    const listed = s.pick && s.pick.items && s.pick.items.length > 0 ? s.pick : null;
+    // A rule with nothing to pick (every row already here, or coming with
+    // it) keeps Import as it was: its gate is the change itself.
+    const pick = listed && listed.items.some(ioC("pickable")) ? listed : null;
+    const confirm = pick ? ioC("pickConfirm")("import", pick.items, pick.sel) : { label: "Import", enabled: true, reason: "" };
+    const ready = changes && confirm.enabled && !s.pickPending && !s.busy;
+    const pickHTML = listed
+        ? '<div class="importPick"><div><b>Sources of the rule</b> <span class="muted">— untick what should not come over; ' +
+            "the templates it uses always come with it</span></div>" + ioC("pickListHTML")("importpick", listed.items, listed.sel, !!s.busy) + "</div>"
+        : "";
+    return '<div class="importWhat">' + what + "</div>" + pickHTML +
+        (s.pickPending ? '<div class="muted importPickPending">Previewing the selection…</div>' : "") +
         renderImportReport(p, Object.assign({}, c, { directTemplates: params.scope === "rule" ? (s.directTemplates || []) : null })) +
         (changes ? "" : "<p><b>Nothing would change.</b> There is nothing to import.</p>") +
         '<div class="importFooter"><span>' + ioEsc(importEffectSummary(p, c.ruleName)) + "</span>" +
         '<div class="importActions">' +
         '<button class="ui basic button importBackBtn" type="button" data-focus="io:back"' + (s.busy ? " disabled" : "") + ">Back</button>" +
-        '<button class="ui green' + (s.busy ? " loading" : "") + ' button importConfirmBtn" type="button" data-focus="io:import"' +
-        (changes && !s.busy ? "" : " disabled") + ">Import</button></div></div>" + errorHTML(s.error);
+        (s.pickFailed && !s.stale
+            ? '<button class="ui basic button importPickRetryBtn" type="button" data-focus="io:pick-retry"' + (s.busy ? " disabled" : "") +
+                '><i class="redo icon"></i>Preview again</button>'
+            : s.stale
+            ? '<button class="ui green' + (s.busy ? " loading" : "") + ' button importReviewAgainBtn" type="button" data-focus="io:review-again"' +
+                (s.busy ? " disabled" : "") + ">Review again</button>"
+            : '<button class="ui green' + (s.busy ? " loading" : "") + ' button importConfirmBtn" type="button" data-focus="io:import"' +
+                (confirm.enabled ? "" : ' title="' + ioEsc(confirm.reason) + '"') +
+                (ready ? "" : " disabled") + ">" + ioEsc(confirm.label) + "</button>") +
+        "</div></div>" + errorHTML(s.error);
 }
 
 // The file rule's own template references, for the closure label: read from
@@ -427,7 +496,8 @@ if (ioNode) {
         exportURL, exportRuleRequest, exportRuleChoices, ioDownload,
         IMPORT_MAX_BYTES, importFileRefusal, readImportInfo, importSettingsEnabled, importParams, importConfirmParams,
         importFormData, importChanges, renderImportReport, importEffectSummary,
-        importPick, importPreviewStart, importPreviewAnswer,
-        ruleOptionsHTML, renderImportSteps, renderImportBody, fileRuleTemplates,
+        importPick, importPreviewStart, importPreviewAnswer, importPickChanged, importPickAnswer,
+        IMPORT_FILE_CHANGED, importConflict, importStale, importPickFailed,
+        ruleOptions, exportRuleSelectHTML, renderImportSteps, renderImportBody, fileRuleTemplates,
     };
 }

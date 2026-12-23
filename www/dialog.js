@@ -198,6 +198,9 @@ function showDialog(onDismiss) {
 function hideDialog() {
     const box = document.getElementById("dialogBox");
     if (!box || box.hidden) return;
+    // An open picker's menu is in the top layer, not in the box: it would
+    // outlive the dialog (selects.js).
+    closeOpenSelects();
     box.hidden = true;
     // Reset, so nothing of this opening is left to the next one.
     box.style.top = "";

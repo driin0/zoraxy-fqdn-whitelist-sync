@@ -29,14 +29,46 @@ function unpredictableText(s) {
 
 const PENDING_TEXT = "already due, not caused by this change — the next cycle removes them anyway";
 
+// The changes that take something away: when they leave the whitelist as it
+// is, nothing was brought, so the sentence says what stays.
+const REMOVING_OPS = ["sources_remove", "source_remove", "detach", "absorb", "template_delete"];
+
+// A change that leaves the whitelist as it is, said positively
+// (no "No" in a preview). Then, when the preview has them, the
+// sources the owner already has (an attach's duplicates; the statics with
+// another note are left to the absorb boxes below). opts.ownerKind
+// ("template" or "rule", the default) names the owner.
+function noChangeHTML(p, opts) {
+    const o = opts || {};
+    const rules = (p && p.rules) || [];
+    const where = rules.length === 1 ? previewRuleName(rules[0].rule_id, o) : "every rule it reaches";
+    let html;
+    if (rules.length === 0) {
+        html = "<p><b>✓ Whitelist unchanged.</b> This reaches no rule yet: nothing to add or remove.</p>";
+    } else if (REMOVING_OPS.indexOf(o.op) >= 0) {
+        html = "<p><b>✓ Whitelist unchanged.</b> Every address stays on " + escPrev(where) + ": another source still wants it.</p>";
+    } else {
+        html = "<p><b>✓ Already authorised.</b> Every address this " + (o.op === "attach" ? "template" : "change") +
+            " brings is already on " + escPrev(where) + ": nothing to add or remove.</p>";
+    }
+    const apart = new Set(((p && p.note_differs) || []).map(d => d.cidr));
+    const dups = ((p && p.duplicates) || []).filter(d => !(d.kind === "static" && apart.has(d.value)));
+    if (dups.length > 0) {
+        html += "<div>Already a source of this " + (o.ownerKind === "template" ? "template" : "rule") + ":</div>" + addrList(dups.map(d =>
+            d.kind === "provider" && o.providerName ? (o.providerName(d.value) || d.value) + " (provider)" : d.value));
+    }
+    return html;
+}
+
 // renderPreview draws a Preview. opts.ruleName maps a rule id to its Zoraxy
-// name; opts.adoption ({templateName}) is set only for an attach to a rule,
-// the one change api/adopt can confirm together with its adoption.
+// name; opts.op words a change that leaves the whitelist as it is
+// (noChangeHTML); opts.adoption ({templateName}) is set only for an attach to
+// a rule, the one change api/adopt can confirm together with its adoption.
 function renderPreview(p, opts) {
     const rules = (p && p.rules) || [];
     let html = "";
     if (p && p.no_whitelist_change) {
-        html += "<p><b>No whitelist changes.</b></p>";
+        html += noChangeHTML(p, opts);
         // Beside the sentence, so it cannot read as "nothing will go".
         const due = [];
         rules.forEach(r => (r.pending_removals || []).forEach(c => due.push(c + " — " + previewRuleName(r.rule_id, opts))));
@@ -53,7 +85,7 @@ function renderPreview(p, opts) {
         if (added.length > 0) html += "<div>Added (" + added.length + "):</div>" + addrList(added);
         if (removed.length > 0) html += "<div>Removed (" + removed.length + "):</div>" + addrList(removed);
         if (added.length === 0 && removed.length === 0 && !(p && p.no_whitelist_change)) {
-            html += '<div class="muted">No whitelist changes on this rule.</div>';
+            html += '<div class="muted">Unchanged.</div>';
         }
         const after = r.entries_after == null ? 0 : r.entries_after;
         html += '<div class="muted">' + escPrev(String(after)) + (after === 1 ? " entry after" : " entries after") + "</div>";
@@ -229,8 +261,8 @@ function renderAdoptManual(p, opts) {
         return html + dupesHTML + renderPreview(Object.assign({}, p, { copy: null }), opts);
     }
     html += dupes.length === 0
-        ? "<p><b>No whitelist changes:</b> the addresses are already authorised; from now on they belong to the plugin.</p>"
-        : "<p><b>No address loses its authorisation:</b> the addresses are already authorised; from now on they belong to the plugin.</p>" + dupesHTML;
+        ? "<p><b>✓ Already authorised.</b> The addresses stay on the whitelist; from now on they belong to the plugin.</p>"
+        : "<p><b>✓ Every address keeps its authorisation.</b> The addresses stay on the whitelist; from now on they belong to the plugin.</p>" + dupesHTML;
     const due = [];
     ((p && p.rules) || []).forEach(r => (r.pending_removals || []).forEach(c => due.push(c + " — " + previewRuleName(r.rule_id, opts))));
     if (due.length > 0) {

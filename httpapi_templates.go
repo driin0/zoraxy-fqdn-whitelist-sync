@@ -1,10 +1,13 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 )
 
@@ -67,7 +70,106 @@ type change struct {
 
 	EntriesMessage string
 	CIDRs          []string
-	Keep           []string // adopt_manual: the chosen stored forms, for Job.Keep
+	Keep           []string          // adopt_manual: the chosen stored forms, for Job.Keep
+	Dups           *duplicatesReport // attach: the owner's sources the template already brings
+	Manual         []ManualEntry     // copy_manual: the entries a pick names, by stored form
+}
+
+// duplicatesReport is what an attach preview, and api/template/duplicates,
+// say about the owner's own sources the template already brings.
+type duplicatesReport struct {
+	Duplicates  []SourceRef `json:"duplicates"`
+	NoteDiffers []NoteDiff  `json:"note_differs"`
+}
+
+// refList reads one JSON array of strings; an absent or empty param is none.
+func refList(r *http.Request, name string) ([]string, error) {
+	raw := strings.TrimSpace(r.FormValue(name))
+	if raw == "" {
+		return nil, nil
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, fmt.Errorf("%s must be a JSON array of strings", name)
+	}
+	if hasBlank(out) {
+		return nil, fmt.Errorf("%s must not hold an empty string", name)
+	}
+	return out, nil
+}
+
+// hasBlank reports an empty or all-space reference: it names no source, and
+// refusing it as "not a source of" would read as a source with no name.
+func hasBlank(list []string) bool {
+	for _, v := range list {
+		if strings.TrimSpace(v) == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// refsOf reads the fqdns, providers and statics params as SourceRefs.
+func refsOf(r *http.Request) (SourceRefs, error) {
+	var refs SourceRefs
+	var err error
+	if refs.FQDNs, err = refList(r, "fqdns"); err != nil {
+		return refs, err
+	}
+	if refs.Providers, err = refList(r, "providers"); err != nil {
+		return refs, err
+	}
+	if refs.Statics, err = refList(r, "statics"); err != nil {
+		return refs, err
+	}
+	return refs, nil
+}
+
+// pickOf reads the optional pick of a copy or an import: the templates
+// (withTemplates), fqdns, providers and statics params, each a JSON array.
+// With none of them present the answer is nil, every item; with any present,
+// only the items named, an absent list naming none of its kind.
+func pickOf(r *http.Request, withTemplates bool) (*SourcePick, error) {
+	names := []string{"fqdns", "providers", "statics"}
+	if withTemplates {
+		names = append([]string{"templates"}, names...)
+	}
+	_ = r.FormValue("fqdns") // parses the form, multipart included
+	present := false
+	for _, n := range names {
+		if _, ok := r.Form[n]; ok {
+			present = true
+		}
+	}
+	if !present {
+		return nil, nil
+	}
+	pick := &SourcePick{}
+	lists := map[string]*[]string{"templates": &pick.Templates, "fqdns": &pick.FQDNs, "providers": &pick.Providers, "statics": &pick.Statics}
+	for _, n := range names {
+		l, err := refList(r, n)
+		if err != nil {
+			return nil, err
+		}
+		*lists[n] = l
+	}
+	return pick, nil
+}
+
+// absorbOf reads attach's optional absorb param: a JSON SourceRefs object.
+func absorbOf(r *http.Request) (SourceRefs, error) {
+	var refs SourceRefs
+	raw := strings.TrimSpace(r.FormValue("absorb"))
+	if raw == "" {
+		return refs, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &refs); err != nil {
+		return refs, errors.New("absorb must be a JSON object with fqdns, providers and statics")
+	}
+	if hasBlank(refs.FQDNs) || hasBlank(refs.Providers) || hasBlank(refs.Statics) {
+		return refs, errors.New("absorb must not hold an empty string")
+	}
+	return refs, nil
 }
 
 // listRule reads a rule's IP whitelist from Zoraxy; a failure is a
@@ -92,21 +194,53 @@ type manual struct {
 	skipped     []Skipped
 	shortened   []string
 	fingerprint string
+	entries     []ManualEntry // every entry that converts, each spelling apart
 }
 
 func (a *APIServer) manualOf(ruleID string) (manual, error) {
+	return a.manualOfPicked(ruleID, nil)
+}
+
+// manualOfPicked is manualOf on the manual entries cidrs names (pickManual),
+// every one when cidrs is nil. The fingerprint is of those alone, so a
+// confirmation is bound to the entries picked. A name that is not a manual
+// entry of the rule is an entryRefusal.
+func (a *APIServer) manualOfPicked(ruleID string, cidrs []string) (manual, error) {
 	entries, err := a.listRule(ruleID)
 	if err != nil {
 		return manual{}, err
+	}
+	if cidrs != nil {
+		label := fmt.Sprintf("the manual entries of rule %q", ruleID)
+		if entries, err = pickManual(entries, cidrs, label); err != nil {
+			return manual{}, entryRefusal{err.Error()}
+		}
 	}
 	u, err := NewUnroutableSet(a.Store.Snapshot().UnroutableCIDRs)
 	if err != nil {
 		return manual{}, fmt.Errorf("unroutable_cidrs: %w", err)
 	}
 	m := manual{}
-	m.statics, m.skipped, m.shortened = manualAsStatics(entries, u)
+	m.statics, m.skipped, m.shortened, m.entries = manualConvert(entries, u)
 	m.fingerprint = entriesFingerprint(m.statics, m.skipped)
+	if cidrs != nil {
+		// A pick is bound to the stored forms it took as well: two
+		// spellings of one address are two different confirmations.
+		m.fingerprint = pickedFingerprint(m.fingerprint, entries)
+	}
 	return m, nil
+}
+
+// pickedFingerprint binds a picked manual copy to the stored form and the
+// comment of every entry it took, on top of what the copy would do.
+func pickedFingerprint(base string, picked []WhitelistEntry) string {
+	lines := []string{base}
+	for _, e := range picked {
+		lines = append(lines, "stored\t"+strings.TrimSpace(e.IP)+"\t"+e.Comment)
+	}
+	sort.Strings(lines[1:])
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return hex.EncodeToString(sum[:])
 }
 
 // withConversion runs op, then adds to report what the manual-entry
@@ -141,7 +275,8 @@ func copyTarget(r *http.Request) (string, Target, error) {
 
 // changeOf builds the Op named by op ("attach", "detach", "source_add",
 // "source_remove", "template_delete", "copy_sources", "copy_manual",
-// "template_from_rule", "unpack", "unpack_all", "adopt_manual") from the request's
+// "template_from_rule", "unpack", "unpack_all", "adopt_manual",
+// "sources_to_template", "sources_remove", "absorb") from the request's
 // parameters. The ops built from manual entries list them live: a listing
 // failure is a listFailure.
 func (a *APIServer) changeOf(r *http.Request, op string) (change, error) {
@@ -151,6 +286,10 @@ func (a *APIServer) changeOf(r *http.Request, op string) (change, error) {
 		return a.adoptManualOf(r, c)
 	case "copy_sources":
 		from, t, err := copyTarget(r)
+		if err != nil {
+			return c, err
+		}
+		pick, err := pickOf(r, true)
 		if err != nil {
 			return c, err
 		}
@@ -164,6 +303,9 @@ func (a *APIServer) changeOf(r *http.Request, op string) (change, error) {
 			if err != nil {
 				return err
 			}
+			if src, err = pickFrom(src, pick, ownerLabel(next, Target{Rule: from})); err != nil {
+				return err
+			}
 			return OpCopySources(src, t, report)(next)
 		})
 		c.Required = true
@@ -173,12 +315,25 @@ func (a *APIServer) changeOf(r *http.Request, op string) (change, error) {
 		if err != nil {
 			return c, err
 		}
-		m, err := a.manualOf(from)
+		var cidrs []string
+		if _, picked := r.Form["cidrs"]; picked {
+			raw := r.FormValue("cidrs")
+			if cidrs = splitCIDRs(raw); len(cidrs) == 0 {
+				return c, errors.New("no entry selected")
+			}
+			// Like the JSON lists: a blank item names no entry, and is
+			// refused rather than dropped.
+			if len(cidrs) != len(strings.Split(raw, ",")) {
+				return c, errors.New("cidrs must not hold an empty item")
+			}
+		}
+		m, err := a.manualOfPicked(from, cidrs)
 		if err != nil {
 			return c, err
 		}
 		report := &CopyReport{}
 		c.Report = report
+		c.Manual = m.entries
 		c.Op = withConversion(OpCopySources(SourceSet{Static: m.statics}, t, report), report, m)
 		c.Fingerprint = m.fingerprint
 		c.Required = true
@@ -227,13 +382,64 @@ func (a *APIServer) changeOf(r *http.Request, op string) (change, error) {
 		c.Op = OpDeleteTemplate(r.FormValue("id"))
 		c.Required = true
 		return c, nil
+	case "sources_to_template":
+		owner, err := targetOf(r)
+		if err != nil {
+			return c, err
+		}
+		refs, err := refsOf(r)
+		if err != nil {
+			return c, err
+		}
+		var move bool
+		switch r.FormValue("mode") {
+		case "add":
+		case "move":
+			move = true
+		default:
+			return c, errors.New("mode must be add or move")
+		}
+		report := &CopyReport{}
+		c.Report = report
+		c.Op, c.ID = OpSourcesToTemplate(owner, refs, r.FormValue("to"), r.FormValue("new_name"), move, report)
+		c.Required = true
+		return c, nil
+	case "sources_remove", "absorb":
+		owner, err := targetOf(r)
+		if err != nil {
+			return c, err
+		}
+		refs, err := refsOf(r)
+		if err != nil {
+			return c, err
+		}
+		if op == "absorb" {
+			c.Op = OpAbsorb(owner, r.FormValue("id"), refs)
+		} else {
+			c.Op = OpRemoveSources(owner, refs)
+		}
+		c.Required = true
+		return c, nil
 	case "attach", "detach":
 		t, err := targetOf(r)
 		if err != nil {
 			return c, err
 		}
 		if op == "attach" {
-			c.Op = OpAttachTemplate(t, r.FormValue("id"))
+			absorb, err := absorbOf(r)
+			if err != nil {
+				return c, err
+			}
+			id := r.FormValue("id")
+			dups := &duplicatesReport{}
+			c.Dups = dups
+			attach := OpAttachAbsorb(t, id, absorb)
+			// The duplicates are read from the config the Op runs on, before
+			// it changes, so a preview lists what that revision holds.
+			c.Op = func(next *Config) error {
+				dups.Duplicates, dups.NoteDiffers = Duplicates(next, t, id)
+				return attach(next)
+			}
 		} else {
 			c.Op = OpDetachTemplate(t, r.FormValue("id"))
 		}
@@ -359,9 +565,81 @@ func (a *APIServer) handleAttach(op string) http.HandlerFunc {
 	}
 }
 
-// handleCopy serves copy_sources, copy_manual, unpack and unpack_all.
+// handleSourcesToTemplate adds or moves an owner's own sources to a
+// template; with new_name the answer names the new template's id.
+func (a *APIServer) handleSourcesToTemplate(w http.ResponseWriter, r *http.Request) {
+	c, err := a.changeOf(r, "sources_to_template")
+	if err != nil {
+		writeChangeErr(w, err)
+		return
+	}
+	extra := map[string]any{}
+	if c.ID != "" {
+		extra["id"] = c.ID
+	}
+	a.writeChange(w, c, extra)
+}
+
+func (a *APIServer) handleSourcesRemove(w http.ResponseWriter, r *http.Request) {
+	a.handleAttach("sources_remove")(w, r)
+}
+
+func (a *APIServer) handleAbsorb(w http.ResponseWriter, r *http.Request) {
+	a.handleAttach("absorb")(w, r)
+}
+
+// handleDuplicates answers, for the row menu of an attached template, which
+// of the owner's own sources the template (id) already brings. It reads the
+// current config and writes nothing.
+func (a *APIServer) handleDuplicates(w http.ResponseWriter, r *http.Request) {
+	owner, err := targetOf(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	id := r.FormValue("id")
+	cfg := a.Store.Snapshot()
+	if templateIndex(cfg, id) < 0 {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("template %q not found", id))
+		return
+	}
+	if owner.Template == id {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("%s is the owner itself", templateName(cfg, id)))
+		return
+	}
+	// Duplicates answers an unknown owner with empty lists, which would read
+	// as "nothing to absorb" for a page that no longer exists. A rule with no
+	// configuration attaches nothing, so it is unknown here too.
+	if _, err := sourcesOf(&Config{Rules: cfg.Rules, Templates: cfg.Templates}, owner, false); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var d duplicatesReport
+	d.Duplicates, d.NoteDiffers = Duplicates(cfg, owner, id)
+	writeJSON(w, http.StatusOK, d)
+}
+
+// handleCopy serves copy_sources, copy_manual, unpack and unpack_all. A
+// picked manual entry the source rule no longer holds is the 409 of changed
+// entries: the preview it follows accepted it.
 func (a *APIServer) handleCopy(op string) http.HandlerFunc {
-	return a.handleAttach(op)
+	if op != "copy_manual" {
+		return a.handleAttach(op)
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, err := a.changeOf(r, op)
+		var refused entryRefusal
+		switch {
+		case err == nil:
+			a.writeChange(w, c, nil)
+		case !errors.As(err, &refused):
+			writeChangeErr(w, err)
+		case r.FormValue("revision") == "":
+			writeErr(w, http.StatusBadRequest, errRevisionRequired.Error())
+		default:
+			writeErr(w, http.StatusConflict, entriesChangedMessage)
+		}
+	}
 }
 
 func (a *APIServer) handleTemplateFromRule(w http.ResponseWriter, r *http.Request) {
@@ -566,10 +844,12 @@ func (a *APIServer) handlePreview(w http.ResponseWriter, r *http.Request) {
 	op := r.FormValue("op")
 	switch op {
 	case "attach", "detach", "source_add", "source_remove", "template_delete",
-		"copy_sources", "copy_manual", "template_from_rule", "unpack", "unpack_all", "adopt_manual":
+		"copy_sources", "copy_manual", "template_from_rule", "unpack", "unpack_all", "adopt_manual",
+		"sources_to_template", "sources_remove", "absorb":
 	default:
 		writeErr(w, http.StatusBadRequest, "op must be attach, detach, source_add, source_remove, template_delete, "+
-			"copy_sources, copy_manual, template_from_rule, unpack, unpack_all or adopt_manual")
+			"copy_sources, copy_manual, template_from_rule, unpack, unpack_all, adopt_manual, "+
+			"sources_to_template, sources_remove or absorb")
 		return
 	}
 	c, err := a.changeOf(r, op)
@@ -587,6 +867,14 @@ func (a *APIServer) handlePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	p.Copy = c.Report
 	p.Entries = c.Fingerprint
+	p.Manual = c.Manual
+	if c.Dups != nil {
+		writeJSON(w, http.StatusOK, struct {
+			Preview
+			duplicatesReport
+		}{p, *c.Dups})
+		return
+	}
 	writeJSON(w, http.StatusOK, p)
 }
 
@@ -604,6 +892,10 @@ func (a *APIServer) registerTemplates(uiPath string) {
 	http.HandleFunc(uiPath+"/api/template/from-rule", postOnly(a.handleTemplateFromRule))
 	http.HandleFunc(uiPath+"/api/template/unpack", postOnly(a.handleCopy("unpack")))
 	http.HandleFunc(uiPath+"/api/template/unpack-all", postOnly(a.handleCopy("unpack_all")))
+	http.HandleFunc(uiPath+"/api/sources/to-template", postOnly(a.handleSourcesToTemplate))
+	http.HandleFunc(uiPath+"/api/sources/remove", postOnly(a.handleSourcesRemove))
+	http.HandleFunc(uiPath+"/api/template/absorb", postOnly(a.handleAbsorb))
+	http.HandleFunc(uiPath+"/api/template/duplicates", getOnly(a.handleDuplicates))
 	http.HandleFunc(uiPath+"/api/adopt-manual", postOnly(a.handleAdoptManual))
 	http.HandleFunc(uiPath+"/api/preview", postOnly(a.handlePreview))
 	http.HandleFunc(uiPath+"/api/import/preview", postOnly(a.handleImportPreview))

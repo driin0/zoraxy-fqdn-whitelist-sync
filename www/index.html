@@ -97,6 +97,16 @@
         /* The copy dialogs: the picker, then the preview it fetched. */
         .fqdnDialog .copyPicker { margin-bottom: 0.8em; }
         .fqdnDialog .copyPicker .copyManualLabel { cursor: pointer; font-weight: normal; }
+        /* The picks (selects.js): Semantic selection dropdowns, painted by
+           Zoraxy's own sheet (measured and annotated in selects.js, not
+           overridden): layout only here. An open menu is a popover in the
+           top layer, fixed in the frame and placed by selects.js through
+           inline top/left/width; these undo the UA's centred popover box
+           and Semantic's absolute, box-relative one. No !important on the
+           insets: the inline values must win. */
+        .fqdnDialog .copyPicker .ui.selection.dropdown { width: 100%; max-width: 30em; }
+        .ui.selection.dropdown > .menu.fqdnSelectMenu { position: fixed; inset: auto; margin: 0; padding: 0; }
+        .ui.selection.dropdown > .menu.fqdnSelectMenu:popover-open { display: block; }
         .fqdnDialog .copyReport { margin-top: 0.8em; }
         .pageKicker { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.04em; }
         .pageHeading > h2.ui.header.pageTitle { margin: 0.1em 0 0.3em; }
@@ -150,10 +160,71 @@
         body .ui.table .entryNotes { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.8em; }
         body .ui.table .entryNotes > .entryActions { flex: 0 0 auto; }
         body .ui.table .entryNotes > .entryActions > .ui.button { margin: 0; }
-        /* Adopt selected sits above the table; a candidate's box sits in its label with the address, so a click on the text toggles it. */
-        #entriesBody .adoptSelectedBar { margin: 0.5em 0; }
-        #entriesBody label.adoptPickLabel { cursor: pointer; white-space: nowrap; }
-        #entriesBody label.adoptPickLabel > input.adoptPick { margin: 0 0.3em 0 0; vertical-align: middle; }
+        /* The selection (selection.js), the first column of the three
+           selectable tables. The hit target is the label filling the cell,
+           40 x 40 px at least; the box in it is Zoraxy's Fomantic fitted
+           checkbox, unrestyled. Every row carries the cell, empty when the
+           row cannot be selected, so the second column starts at one edge on
+           every row. No padding of its own: the label is the cell. */
+        html body .ui.table th.selCell, html body .ui.table td.selCell { padding: 0; width: 40px; height: 40px; position: relative; }
+        /* The cell's own size, in flow: the label is taken out of it, and an
+           empty cell would otherwise shrink to nothing on a narrow frame. */
+        html body .ui.table th.selCell::before, html body .ui.table td.selCell::before { content: ""; display: block; width: 40px; height: 40px; }
+        /* The label fills the whole cell, however tall the row (a static with
+           its note, a wrapped address list): a click anywhere in it selects.
+           The box stays in the top 40 px, beside the row's first line. */
+        .selHit {
+            position: absolute; inset: 0;
+            display: flex; align-items: flex-start; justify-content: center;
+            min-width: 40px; min-height: 40px; margin: 0; padding-top: 11px; box-sizing: border-box;
+            cursor: pointer; -webkit-user-select: none; user-select: none;
+        }
+        .selHit .ui.fitted.checkbox .box { cursor: pointer; }
+        /* The bar: above its table and outside the box that scrolls the table
+           sideways, so a narrow frame scrolling the table keeps it in view
+           (sticky inside that box did nothing: its containing block was the
+           bar's own size). Its ground is the panel's own (the dark panel is
+           --theme_bg, see body above), so the measured --fqdn-link of Clear
+           stands on the ground it was measured on. One height at every width
+           and every count, so a selection never moves the table under the
+           pointer: the bar never wraps and never scrolls. On a narrow frame
+           each action shows its icon and a short label and Clear is an icon
+           button, which fits every action in one line down to 400 px
+           (measured); the count gives way first, cut with
+           an ellipsis. A disabled action's reason is its title, and is read
+           to assistive technology from a visually hidden span: written beside
+           the button it took a second line. */
+        .selBar {
+            display: flex; flex-wrap: nowrap; align-items: center; gap: 0.4em 1em;
+            min-height: 44px; height: 44px; box-sizing: border-box;
+            padding: 0.3em 0.7em; margin-bottom: 0.5em;
+            border: 1px solid var(--divider_color, rgba(34, 36, 38, 0.15)); border-radius: 0.3rem;
+            background-color: var(--theme_bg_primary, #ffffff);
+        }
+        body.darkTheme .selBar { background-color: var(--theme_bg, #121214); }
+        .selBar .selCount { font-weight: bold; flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* Nothing selected: the bar keeps its place with a hint, quieter than
+           a bar with a selection (no border), at the same height. */
+        .selBar.selBarEmpty { border-color: transparent; }
+        .selBar .selActions { display: flex; flex-wrap: nowrap; align-items: center; gap: 0.4em 0.6em; flex: 0 0 auto; white-space: nowrap; }
+        .selBar .selActions .ui.button { margin: 0; flex: 0 0 auto; }
+        /* The hidden reason is placed against its own action, never against
+           a far ancestor it could widen. */
+        .selBar .selAction { position: relative; flex: 0 0 auto; }
+        .selBar .selClear { flex: 0 0 auto; white-space: nowrap; }
+        .selBar .selShort { display: none; }
+        .selBar .selIcon { display: none; }
+        @media (max-width: 700px) {
+            .selBar .selLong { display: none; }
+            .selBar span.selShort { display: inline; }
+            .selBar i.selShort, .selBar .selIcon { display: inline-block; }
+            .selBar .selClear i.icon { margin: 0; }
+            /* Tighter gaps, so the count is not cut at 400 px. */
+            .selBar { gap: 0.4em 0.5em; padding: 0.3em 0.4em; }
+            .selBar .selActions { gap: 0.3em; }
+        }
+        .selBar .selReason { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+        html body .selBar a.selClear[href][role="button"] { color: var(--fqdn-link, #0b5cad); text-decoration: underline; }
         body .ui.table.entriesTable td { vertical-align: top; }
         /* A row to review: an amber tint under the theme's own ink, which
            darktheme.css forces to white in a table cell. The tint is
@@ -167,7 +238,7 @@
            next. The label never splits; a longer suffix (the stale age) still
            wraps after it. Measured: 91px for the longest single label. */
         #fqdnTable td .statusLabel { white-space: nowrap; }
-        .fqdnTableWrap thead th:nth-child(3) { min-width: 7.5em; }
+        .fqdnTableWrap thead th:nth-child(4) { min-width: 7.5em; }
 
         /* Addresses wrap instead of stacking one per line. A provider publishes
            tens of prefixes and an FQDN can resolve to a dozen; one per line made
@@ -202,17 +273,38 @@
         #restoreUnroutableBtn:focus,
         #refreshBtn:focus,
         #howtoBtn:focus,
-        #attachSelect:focus,
-        #newTemplateBtn:focus,
         #dialogCancelBtn:focus,
         #prepareRollbackBtn:focus {
             border: 1px solid var(--button_border_color, #dedede) !important;
         }
-        /* Zoraxy's dark theme takes the border off basic buttons and selection
-           dropdowns, so the attach button blended into the background. Restore
-           a visible border on it. */
-        body.darkTheme #attachSelect {
-            border-color: var(--button_border_color, #555555) !important;
+        /* Every picker -- the selection dropdowns (selects.js, .fqdnSelect)
+           and the attach button (.fqdnPicker) -- wears one border on both
+           themes: the measured edge, 3.45 on white and 4.15 on the dark
+           panel, which is also the dialog's fill (TestPanelColoursPassContrast,
+           "picker border"). Zoraxy's dark sheet takes the border off selection
+           dropdowns (transparent) and basic buttons on focus, and its
+           --button_border_color, which the attach button wore before,
+           measures 2.51 dark and 1.35 light; Semantic's light edge is about
+           1.3. The focused picker adds a ring inside it in the measured press
+           colour ("picker focus ring"), since the border no longer changes
+           on focus. [tabindex] lifts the class selectors over darktheme.css's
+           without an id: the dropdowns at (0,4,2) over its (0,3,1); the
+           attach button, also .basic, at (0,5,2) over its basic-button
+           border, body.darkTheme .ui.basic.button:not(.red) (0,5,1), and at
+           (0,6,2) on focus over its (0,5,1) focus rule, which takes the
+           border off. */
+        html body .ui.dropdown.fqdnSelect[tabindex],
+        html body .ui.basic.dropdown.fqdnPicker[tabindex],
+        html body .ui.dropdown.fqdnSelect[tabindex]:focus,
+        html body .ui.basic.dropdown.fqdnPicker[tabindex]:focus,
+        html body .ui.dropdown.fqdnSelect[tabindex]:hover,
+        html body .ui.basic.dropdown.fqdnPicker[tabindex]:hover {
+            border: 1px solid var(--fqdn-edge, #8a8a8a) !important;
+        }
+        html body .ui.basic.dropdown.fqdnPicker[tabindex] { box-shadow: none !important; }
+        html body .ui.dropdown.fqdnSelect[tabindex]:focus,
+        html body .ui.basic.dropdown.fqdnPicker[tabindex]:focus {
+            box-shadow: 0 0 0 1px var(--fqdn-press, #1678c2) inset !important;
         }
         /* Input + Save on one row, both full-bordered siblings.
            Semantic's default .ui.button margin:0 .25em 0 0 (not overridden by
@@ -247,7 +339,8 @@
         .ioButtons { display: flex; flex-wrap: wrap; gap: 0.6em; }
         .ioButtons > .ui.button { margin: 0; }
         .ioExportRule { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6em; margin-top: 0.8em; }
-        .ioExportRule > select { max-width: 24em; }
+        .ioExportRule > .exportRuleSlot { flex: 0 1 24em; min-width: 0; }
+        .ioExportRule > .exportRuleSlot > .ui.selection.dropdown { width: 100%; }
         .ioExportRule > .ui.button { margin: 0; }
         .importSteps { list-style: none; margin: 0 0 1em; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5em; }
         .importSteps > .importStep { display: inline-flex; align-items: center; gap: 0.3em; padding: 0.4em 0.8em; font-size: 0.85em; line-height: 1; border-radius: 0.28rem; }
@@ -256,10 +349,15 @@
         html body ol.importSteps > li.importStep.current { border: 1px solid var(--fqdn-edge, #8a8a8a); }
         html body ol.importSteps > li.importStep.current { font-weight: bold; background-color: var(--fqdn-badge, #e8e8e8); color: var(--fqdn-badge-ink, #212121); }
         .importScopeForm .importChoice { cursor: pointer; font-weight: normal !important; }
-        .importScopeForm select { max-width: 30em; }
+        .importScopeForm .ui.selection.dropdown { width: 100%; max-width: 30em; }
         .importActions { display: flex; flex-wrap: wrap; gap: 0.6em; }
         .importActions > .ui.button { margin: 0; }
         .importWhat { margin-bottom: 0.8em; }
+        /* The pick lists (copy.js pickListHTML): in the copy dialog and the
+           import review. The table carries the selection column's own rules. */
+        .copyPick .pickTable, .importPick .pickTable { margin: 0.5em 0 0.2em; }
+        .pickStatus { min-height: 1.4em; }
+        .importPick { margin-bottom: 0.8em; }
         .importReport ul { margin: 0.3em 0 0.6em; padding-left: 1.4em; }
         .importReport > .tableScroll { margin-bottom: 0.8em; }
         .importReport .previewRule { margin-top: 0.8em; }
@@ -284,7 +382,7 @@
            sources indented under it, the row menu in a narrow last column. */
         body .ui.table .mono { font-family: SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 0.92em; }
         body .ui.table th.rowActions, body .ui.table td.rowActions { width: 1%; white-space: nowrap; text-align: right; }
-        body .ui.table tr.srcChild > td:first-child { padding-left: 3.2em; }
+        body .ui.table tr.srcChild > td:nth-child(2) { padding-left: 3.2em; }
         body .ui.table .tplToggle.ui.button { margin: 0 0.4em 0 0; padding: 0.3em; box-shadow: none; }
         /* rem, not em: inside a mini button Semantic's .78em header came out
            at 8.6 px, the confirmation question unreadable beside its answers. */
@@ -313,6 +411,11 @@
         .fqdnDialog ul { margin: 0.3em 0 0.6em; padding-left: 1.4em; }
         .fqdnDialog .previewRule { margin-top: 0.8em; }
         .fqdnDialogActions { display: flex; justify-content: flex-end; gap: 0.5em; margin-top: 1em; }
+        /* The sources dialogs (copy.js): the absorb boxes, plain labels
+           wrapping their input, one per line; a word after a source. */
+        .fqdnDialog .absorbChoice { display: block; margin: 0.3em 0; cursor: pointer; }
+        .fqdnDialog .toTplPicker, .fqdnDialog .newTemplateNameForm { margin-bottom: 0.6em; }
+        .fqdnDialog .toTplWord { white-space: nowrap; }
         .fqdnDialogActions > .ui.button { margin: 0; }
         /* The navigation sidebar: Semantic secondary vertical menus, which
            Zoraxy styles in both themes. A flex row per item puts the dot or
@@ -327,7 +430,6 @@
         /* Secondary text except on the highlight, where it would vanish. */
         .fqdnSidebar .ui.menu .active.item .navMeta { color: inherit; }
         .fqdnSidebar .ui.menu a.item.navIdle { padding-left: 2.2em; }
-        .fqdnSidebar #newTemplateForm { margin-bottom: 0.6em; }
         .navFooter { display: flex; align-items: center; justify-content: space-between; gap: 0.5em; margin-top: 0.6em; }
         .navFooter > .ui.button { margin: 0; }
         /* --- Colours from the palette (TestPanelColoursPassContrast) ---------
@@ -467,19 +569,10 @@
                     <div class="ui vertical secondary fluid menu" id="navTemplates"></div>
                     <div class="navTemplatesExtra">
                         <div class="ui vertical secondary fluid menu">
-                            <a class="item" href="#" role="button" id="newTemplateToggle" aria-expanded="false">
+                            <!-- Opens the panel's dialog (app.js openNewTemplateDialog). -->
+                            <a class="item" href="#" role="button" id="newTemplateToggle" aria-haspopup="dialog">
                                 <i class="add icon"></i><span class="navName">New template</span>
                             </a>
-                        </div>
-                        <div class="ui form" id="newTemplateForm" style="display:none;">
-                            <div class="field">
-                                <div class="intervalRow">
-                                    <input type="text" id="newTemplateInput" placeholder="template name" aria-label="New template name">
-                                    <button class="ui basic button" id="newTemplateBtn">
-                                        <i class="add icon"></i> Create
-                                    </button>
-                                </div>
-                            </div>
                         </div>
                     </div>
                     <div class="navSettingsBlock">
@@ -538,7 +631,7 @@
                                 <button class="ui green button" id="addSourceBtn">Add</button>
                                 <!-- Semantic never initialises a control on its own: app.js does,
                                      with an action that attaches the item picked. -->
-                                <div class="ui basic floating dropdown button" id="attachSelect" tabindex="0">
+                                <div class="ui basic floating dropdown button fqdnPicker" id="attachSelect" tabindex="0">
                                     <span class="text">Attach template or provider</span>
                                     <i class="dropdown icon"></i>
                                     <div class="menu" id="attachMenu"></div>
@@ -550,27 +643,33 @@
 
                     <div class="ruleOnly" id="ruleTabs"></div>
 
-                    <div class="tableScroll templateOnly" style="display:none;">
+                    <div class="templateOnly" data-sel-table="template" style="display:none;">
+                        <div id="templateSelBar"></div>
+                        <div class="tableScroll">
                         <table class="ui unstackable basic celled table">
                             <thead>
-                                <tr><th>Source</th><th>Kind</th><th>Addresses</th><th class="rowActions" title="Actions"><span aria-hidden="true">⋯</span><span class="srOnly">Actions</span></th></tr>
+                                <tr><th class="selCell" id="templateSelHead"></th><th>Source</th><th>Kind</th><th>Addresses</th><th class="rowActions" title="Actions"><span aria-hidden="true">⋯</span><span class="srOnly">Actions</span></th></tr>
                             </thead>
                             <tbody id="templateTable"></tbody>
                         </table>
+                        </div>
                     </div>
 
                     <!-- The two tabs' panes; app.js shows the one the route names. -->
                     <div class="ruleOnly">
-                        <div id="tabSources" class="tableScroll">
+                        <div id="tabSources" data-sel-table="rule">
+                            <div id="fqdnSelBar"></div>
+                            <div class="tableScroll">
                             <table class="ui unstackable basic celled table fqdnTableWrap">
                                 <thead>
-                                    <tr><th>Source</th><th>Addresses</th><th>Status</th><th class="rowActions" title="Actions"><span aria-hidden="true">⋯</span><span class="srOnly">Actions</span></th></tr>
+                                    <tr><th class="selCell" id="fqdnSelHead"></th><th>Source</th><th>Addresses</th><th>Status</th><th class="rowActions" title="Actions"><span aria-hidden="true">⋯</span><span class="srOnly">Actions</span></th></tr>
                                 </thead>
                                 <tbody id="fqdnTable"></tbody>
                             </table>
+                            </div>
                         </div>
                         <div id="tabWhitelist" style="display:none;">
-                            <div id="entriesBody"></div>
+                            <div id="entriesBody" data-sel-table="entries"></div>
                         </div>
                     </div>
                 </div>
@@ -688,7 +787,7 @@
                             <button class="ui basic button" type="button" id="exportRuleToggle" data-focus="io:export-rule" aria-expanded="false" aria-controls="exportRuleForm">One rule…</button>
                         </div>
                         <div class="ui form ioExportRule" id="exportRuleForm" style="display:none;">
-                            <select id="exportRuleSelect" aria-label="Rule to export" data-focus="io:export-rule-pick"></select>
+                            <div class="exportRuleSlot" id="exportRuleSlot"></div>
                             <button class="ui basic button" type="button" id="exportRuleBtn" data-focus="io:export-rule-go"><i class="download icon"></i>Download</button>
                         </div>
                     </div>
@@ -717,7 +816,9 @@
     </div>
 
     <script src="./api.js"></script>
+    <script src="./selection.js"></script>
     <script src="./html.js"></script>
+    <script src="./selects.js"></script>
     <script src="./entries.js"></script>
     <script src="./statics.js"></script>
     <script src="./templates.js"></script>

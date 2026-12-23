@@ -57,10 +57,10 @@ type Target struct {
 	Rule, Template string
 }
 
-// SourceRefs points into next at the four source lists of one rule or
+// sourceLists points into next at the four source lists of one rule or
 // template, so an Op edits either the same way. Label names it in errors
 // (`rule "x"`, `template "Name"`).
-type SourceRefs struct {
+type sourceLists struct {
 	Templates *[]string
 	FQDNs     *[]string
 	Providers *[]string
@@ -71,7 +71,7 @@ type SourceRefs struct {
 // sourcesOf finds t in next. A missing rule is created when create is set, as
 // adding a source to a rule Zoraxy has but the config does not yet know
 // always did; a missing template is always an error.
-func sourcesOf(next *Config, t Target, create bool) (*SourceRefs, error) {
+func sourcesOf(next *Config, t Target, create bool) (*sourceLists, error) {
 	if t.Rule != "" && t.Template != "" {
 		return nil, fmt.Errorf("target names both a rule and a template")
 	}
@@ -81,7 +81,7 @@ func sourcesOf(next *Config, t Target, create bool) (*SourceRefs, error) {
 			return nil, fmt.Errorf("template %q not found", t.Template)
 		}
 		tpl := &next.Templates[i]
-		return &SourceRefs{&tpl.Templates, &tpl.FQDNs, &tpl.Providers, &tpl.Static, fmt.Sprintf("template %q", tpl.Name)}, nil
+		return &sourceLists{&tpl.Templates, &tpl.FQDNs, &tpl.Providers, &tpl.Static, fmt.Sprintf("template %q", tpl.Name)}, nil
 	}
 	if create && strings.TrimSpace(t.Rule) == "" {
 		return nil, fmt.Errorf("rule_id is empty")
@@ -101,7 +101,7 @@ func sourcesOf(next *Config, t Target, create bool) (*SourceRefs, error) {
 		idx = len(next.Rules) - 1
 	}
 	r := &next.Rules[idx]
-	return &SourceRefs{&r.Templates, &r.FQDNs, &r.Providers, &r.Static, fmt.Sprintf("rule %q", t.Rule)}, nil
+	return &sourceLists{&r.Templates, &r.FQDNs, &r.Providers, &r.Static, fmt.Sprintf("rule %q", t.Rule)}, nil
 }
 
 func templateIndex(cfg *Config, id string) int {
@@ -193,6 +193,12 @@ func touching(t Target, op Op) Op {
 // caller can name it in the response.
 func OpCreateTemplate(name string) (Op, string) {
 	id := newTemplateID()
+	return createTemplateAs(name, id), id
+}
+
+// createTemplateAs is OpCreateTemplate with the id chosen by the caller, for
+// an Op that creates a template as one of its steps.
+func createTemplateAs(name, id string) Op {
 	return graphChecked(func(next *Config) error {
 		clean, err := validateTemplateName(next, name, "")
 		if err != nil {
@@ -203,7 +209,7 @@ func OpCreateTemplate(name string) (Op, string) {
 		}
 		next.Templates = append(next.Templates, TemplateConfig{ID: id, Name: clean})
 		return nil
-	}), id
+	})
 }
 
 func OpRenameTemplate(id, name string) Op {

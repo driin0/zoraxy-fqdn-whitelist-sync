@@ -168,38 +168,177 @@ const expandedSources = new Set();
 // Which template rows are expanded, per rule (rule id, NUL, template id).
 const expandedTemplates = new Set();
 
+// --- the selection of each table (selection.js) ---
+// One selection per table, belonging to the owner whose rows it lists: the
+// rule, the template, the rule whose entries are shown. Asked for another
+// owner (a switch of rule or template), it starts empty. The poll keeps it:
+// each load prunes it against the fresh rows, and the rows redraw with it.
+const tableSel = {
+    rule: { owner: null, s: selNew() },
+    template: { owner: null, s: selNew() },
+    entries: { owner: null, s: selNew() },
+};
+
+function selOf(table, owner) {
+    const t = tableSel[table];
+    if (t.owner !== owner) { t.owner = owner; selClear(t.s); }
+    return t.s;
+}
+
+// The selection of a table and the rows it walks, as the table shows them;
+// null when the table has nothing on screen.
+function selContext(table) {
+    if (table === "rule") return { sel: selOf("rule", currentRule), rows: sourceSelRows(cfgRule(currentRule)) };
+    if (table === "template") {
+        const tpl = editedTemplate();
+        return tpl ? { sel: selOf("template", currentTemplate), rows: sourceSelRows(tpl) } : null;
+    }
+    if (table === "entries") {
+        return entriesViewCache ? { sel: selOf("entries", entriesShownFor), rows: entriesSelRows(entriesViewCache, entriesFilterChoice) } : null;
+    }
+    // The pick lists (copy.js): the copy dialog's, and the import review's.
+    if (table === "pick") {
+        return copyFlow && copyFlow.pick && copyFlow.dialog === dialogSeq ? { sel: copyFlow.pick.sel, rows: pickRows(copyFlow.pick.items) } : null;
+    }
+    if (table === "importpick") {
+        return ioImport.pick && ioImport.step === 3 ? { sel: ioImport.pick.sel, rows: pickRows(ioImport.pick.items) } : null;
+    }
+    return null;
+}
+
+// The bar and the header box of a sources table: their own elements, drawn
+// whatever holds the rows back (an open menu, a note being typed), so a
+// selection never waits for the poll and never holds the rows back either.
+const SEL_SLOTS = {
+    rule: { bar: "#fqdnSelBar", head: "#fqdnSelHead" },
+    template: { bar: "#templateSelBar", head: "#templateSelHead" },
+};
+
+function drawSelChrome(table, sel, rows) {
+    const slots = SEL_SLOTS[table];
+    drawKeepingFocus($(slots.bar), selBarHTML(table, sel.keys.size, selHidden(sel, rows), sourcesSelActions(canMoveFrom(table)), !rows.some(r => r.selectable)));
+    drawKeepingFocus($(slots.head), selHeaderHTML(table, selHeaderState(sel, rows), !rows.some(r => r.selectable)));
+    markIndeterminate($(slots.head));
+}
+
+// HTML has no attribute for a box's third state: the header box asks for it
+// with data-indeterminate, and it is set here after every draw.
+function markIndeterminate($el) {
+    $el.find("input[data-indeterminate]").prop("indeterminate", true);
+}
+
+// After a click the table is redrawn; the boxes are then set from the model
+// once more, after the click's own default has been undone, so a table whose
+// rows are held back (busy) still shows what is selected.
+function redrawSelection(table) {
+    if (table === "entries") drawEntries();
+    else if (table === "pick") copyPickChanged();
+    else if (table === "importpick") importPickToggled();
+    else renderTable();
+    setTimeout(function () { syncSelBoxes(table); }, 0);
+}
+
+function syncSelBoxes(table) {
+    const ctx = selContext(table);
+    if (!ctx) return;
+    $(".selHit").filter(function () { return this.getAttribute("data-sel") === table; }).each(function () {
+        const input = $(this).find("input")[0];
+        if (!input) return;
+        if (this.getAttribute("data-all") === "true") {
+            const state = selHeaderState(ctx.sel, ctx.rows);
+            input.checked = state === "all";
+            input.indeterminate = state === "some";
+        } else {
+            input.checked = ctx.sel.keys.has(this.getAttribute("data-key"));
+        }
+    });
+}
+
+// toHeader: the focus goes to the table's header box afterwards (Clear, which
+// the redraw takes away). Otherwise only a focus the redraw lost goes there.
+function clearSelection(table, toHeader) {
+    const ctx = selContext(table);
+    if (!ctx) return;
+    selClear(ctx.sel);
+    redrawSelection(table);
+    const active = document.activeElement;
+    if (toHeader || !active || active === document.body || !document.contains(active)) {
+        $("[data-focus]").filter(function () { return this.getAttribute("data-focus") === "sel:" + table + ":*"; }).first().trigger("focus");
+    }
+}
+
+// Esc empties the selection of the table holding the focus, unless it is
+// meant for something open: the dialog, a row menu, a note being edited.
+function escClearsSelection(ev) {
+    if (ev.key !== "Escape" || ev.isDefaultPrevented()) return;
+    if (dialogState.isOpen() || $(".rowMenu.active").length > 0) return;
+    if ($(ev.target).closest(".rowMenu, .noteEditor, .dropdown").length > 0) return;
+    const $box = $(document.activeElement).closest("[data-sel-table]");
+    if ($box.length === 0) return;
+    clearSelection($box.attr("data-sel-table"));
+}
+
+// The bar's actions. A sources table's add or move the selected sources to a
+// template, or remove them, each in one dialog and one change; the effective
+// whitelist's Adopt is the adopt-as-static flow with every selected entry the
+// view still offers, hidden by the filter or not.
+function selAction(table, act) {
+    if (table === "rule" || table === "template") {
+        const ctx = selContext(table);
+        if (!ctx || ctx.sel.keys.size === 0) return;
+        const keys = Array.from(ctx.sel.keys);
+        if (act === "add_to_template") openToTemplate("add", table, keys);
+        else if (act === "move_to_template" && canMoveFrom(table)) openToTemplate("move", table, keys);
+        else if (act === "remove") openRemove(table, keys);
+        return;
+    }
+    if (table !== "entries" || act !== "adopt") return;
+    const keys = selOf("entries", entriesShownFor).keys;
+    if (adoptSelection(entriesViewCache, keys).length === 0) return;
+    adoptManual(entriesShownFor, adoptSelection(entriesViewCache, keys));
+}
+
 // The sources table (sources.js), drawn only when its HTML changes, so an
 // unchanged poll leaves the focus, an opened address list and an expanded
 // template row alone. An open row menu is the operator in the middle of a
 // choice, perhaps confirming a removal: a redraw would close it, so the
 // drawing waits for the next poll. The focused control is found again after
-// a redraw by its data-focus key.
+// a redraw by its data-focus key. The selection's bar and header box are
+// drawn first, whatever holds the rows back.
 function renderTable(force) {
     if (currentRoute && currentRoute.kind === "template") {
         renderTemplateTable(force);
         return;
     }
     const $t = $("#fqdnTable");
+    const sel = selOf("rule", currentRule);
+    const selRows = sourceSelRows(cfgRule(currentRule));
+    if (stateCache) selPrune(sel, selRows.filter(r => r.selectable).map(r => r.key));
+    drawSelChrome("rule", sel, selRows);
     if (!force && tableBusy({ menuOpen: $t.find(".rowMenu.active").length > 0, noteEditing: noteEditingCidr() })) return;
     const prefix = currentRule + "\u0000";
     const openTemplates = new Set(Array.from(expandedTemplates)
         .filter(k => k.indexOf(prefix) === 0).map(k => k.slice(prefix.length)));
     const model = sourcesTableModel(cfgRule(currentRule), resultFor(currentRule), stateTemplates(), stateProviders());
-    const html = renderSourcesTable(model, { expanded: expandedSources, expandedTemplates: openTemplates, unreachable: !!unreachable, noteEditing: noteEditingCidr() });
+    const html = renderSourcesTable(model, { expanded: expandedSources, expandedTemplates: openTemplates, unreachable: !!unreachable, noteEditing: noteEditingCidr(), selected: sel.keys });
     if (drawKeepingFocus($t, html)) initRowMenus($t);
 }
 
 // The template page's sources table, under the same rules as the rule's: drawn
 // only when its HTML changes, never while one of its menus is open, the focus
-// found again by its data-focus key. Addresses are those of the rules the
-// template reaches.
+// found again by its data-focus key, the selection's bar and header box drawn
+// first. Addresses are those of the rules the template reaches.
 function renderTemplateTable(force) {
     const tpl = editedTemplate();
     const $t = $("#templateTable");
     if (!tpl) return;
+    const sel = selOf("template", currentTemplate);
+    const selRows = sourceSelRows(tpl);
+    selPrune(sel, selRows.filter(r => r.selectable).map(r => r.key));
+    drawSelChrome("template", sel, selRows);
     if (!force && tableBusy({ menuOpen: $t.find(".rowMenu.active").length > 0, noteEditing: noteEditingCidr() })) return;
     const results = reachedResults(tpl.id, cfgRules(), stateTemplates(), stateResults());
-    const html = renderTemplateSourcesTable(templatePageModel(tpl, stateTemplates(), stateProviders(), results), { expanded: expandedSources, noteEditing: noteEditingCidr() });
+    const html = renderTemplateSourcesTable(templatePageModel(tpl, stateTemplates(), stateProviders(), results), { expanded: expandedSources, noteEditing: noteEditingCidr(), selected: sel.keys });
     if (drawKeepingFocus($t, html)) initRowMenus($t);
 }
 
@@ -262,13 +401,11 @@ function saveNoteEdit($row) {
     }, "Saving the note failed", () => { noteSaving = false; });
 }
 
-// Each row's ⋯ is a Semantic dropdown. Remove and Detach ask inside the menu
-// first (rowMenuPick); closing the menu, however it closes, puts its items
-// back.
+// Each row's ⋯ is a Semantic dropdown. Every item closes it: Remove and
+// Detach ask in the panel's dialog (rowMenuPick), never inside the menu.
 function initRowMenus($t) {
     $t.find(".rowMenu").each(function () {
         const $dd = $(this);
-        $dd.data("items", $dd.find(".menu").html());
         // Semantic opens a closed dropdown from the keyboard on ArrowDown only;
         // with showOnFocus off (below) Enter and Space must open it too. Bound
         // before Semantic's own handler, and stopped there, so the key that
@@ -295,38 +432,36 @@ function initRowMenus($t) {
             showOnFocus: false,
             // Opened from the keyboard, Enter acts on the first item at once.
             onShow: function () {
-                if ($dd.find(".menu .item.selected").length === 0) $dd.find(".menu .item").first().addClass("selected");
-            },
-            onHide: function () {
-                if (!$dd.data("pending")) return;
-                $dd.removeData("pending");
-                $dd.find(".menu").html($dd.data("items"));
-                $dd.dropdown("refresh");
+                if ($dd.find(".menu .item.selected").length === 0) $dd.find(".menu .item:not(.disabled)").first().addClass("selected");
             },
         });
     });
 }
 
 function rowMenuChoice($dd, value) {
-    // On a template's page every change is previewed: the preview is the
-    // confirmation, so the menu asks nothing of its own.
     const onTemplate = !!currentRoute && currentRoute.kind === "template";
-    const pick = rowMenuPick(value, $dd.data("pending") || null, onTemplate);
+    const pick = rowMenuPick(value);
     const kind = $dd.attr("data-kind"), id = $dd.attr("data-value"), name = $dd.attr("data-name");
-    if (pick.confirm) {
-        $dd.data("pending", pick.confirm);
-        $dd.find(".menu").html(rowConfirmItemsHTML(pick.confirm, name));
-        $dd.dropdown("refresh");
-        // The question is taller than the menu it replaces: choose the
-        // direction again, or the confirmation can leave the table's box.
-        $dd.dropdown("set direction");
-        // The keyboard's place in the menu: on the action, Enter confirms.
-        $dd.find(".menu .item").removeClass("selected").first().addClass("selected");
+    // The menu closes whatever was picked: a question is asked in the dialog.
+    $dd.dropdown("hide");
+    const table = onTemplate ? "template" : "rule";
+    const rule = currentRule;
+    // Remove: the multi-row removal with one row, previewed. Detach: its
+    // preview, under the same question.
+    if (pick.dialog === "remove") { openRemove(table, [sourceSelKey(kind, id)]); return; }
+    if (pick.dialog === "detach") {
+        const tpl = onTemplate ? editedTemplate() : null;
+        if (onTemplate && !tpl) return;
+        const params = tpl ? templateRowRequest("template", id, tpl, stateTemplates()).params : { rule_id: rule, id: id };
+        previewDanger("detach", params, "./api/template/detach", rowDialog("detach", name));
         return;
     }
-    $dd.dropdown("hide");
     if (!pick.run) return;
-    const rule = currentRule;
+    if (pick.run === "add_to_template" || pick.run === "move_to_template") {
+        openToTemplate(pick.run === "move_to_template" ? "move" : "add", table, [sourceSelKey(kind, id)]);
+        return;
+    }
+    if (pick.run === "absorb") { openAbsorb(table, id); return; }
     if (pick.run === "open") {
         navigateTo({ kind: "template", id: id });
         return;
@@ -353,23 +488,7 @@ function rowMenuChoice($dd, value) {
             ? unpackRequest(id, templateName(id, stateTemplates()), { template_id: parent.id }, parent.name)
             : unpackRequest(id, templateName(id, stateTemplates()), { rule_id: rule }, ruleNameOf(rule) || rule);
         previewChange(req.op, req.params, req.endpoint, req.title);
-        return;
     }
-    if (onTemplate) {
-        const tpl = editedTemplate();
-        if (!tpl) return;
-        const req = templateRowRequest(kind, id, tpl, stateTemplates(), stateProviders());
-        previewChange(req.op, req.params, req.endpoint, req.title);
-        return;
-    }
-    if (pick.run === "detach") {
-        // Detaching a template moves addresses: previewed, as before.
-        previewChange("detach", { rule_id: rule, id: id }, "./api/template/detach",
-            "Detach " + name + " from " + (ruleInfo(rule) || { name: rule }).name);
-        return;
-    }
-    const req = rowRemoveRequest(kind, id, rule);
-    if (req) apiPost(req.endpoint, req.params, () => { notify(req.done, true); loadState(); }, "Remove failed");
 }
 
 // A part is redrawn only when its HTML changes: the poll renders the page
@@ -539,11 +658,10 @@ function renderCurrent() {
 let entriesShownFor = null;
 let entriesViewCache = null;     // the last view loaded for entriesShownFor
 let entriesFilterChoice = "all"; // the filter the operator picked on this rule
-// The stored entries picked for Adopt selected on this rule. It outlives the
-// poll's redraws: each answer keeps only the entries still offered
-// (adoptSelection), and a rule switch empties it.
-let entriesSelection = new Set();
-// An adopt-as-static preview is in flight: Adopt and Adopt selected are drawn
+// The entries selected for the bar's Adopt are selOf("entries", rule): each
+// answer prunes them to the entries still offered (entriesSelKeys), and a
+// rule switch empties them.
+// An adopt-as-static preview is in flight: Adopt and the bar's Adopt are drawn
 // disabled until it answers (drawEntries passes it as busy), so neither a
 // double click nor a redraw by the poll can start a second one.
 let adoptPreviewInFlight = false;
@@ -558,7 +676,7 @@ function loadEntries() {
         entriesShownFor = rule;
         entriesViewCache = null;
         entriesFilterChoice = "all";
-        entriesSelection = new Set();
+        selOf("entries", rule); // another owner: the selection starts empty
         drawIfChanged($("#entriesBody"), renderEntriesLoading());
     }
     const seq = ++entriesSeq;
@@ -567,7 +685,7 @@ function loadEntries() {
         if (!applies()) return;
         entriesDrawnSeq = seq;
         entriesViewCache = view;
-        entriesSelection = new Set(adoptSelection(view, entriesSelection));
+        selPrune(selOf("entries", rule), entriesSelKeys(view));
         drawEntries();
         renderRulePage();
     }, function (err) {
@@ -580,11 +698,12 @@ function loadEntries() {
 }
 
 // The entries view, drawn only when its HTML changes, so an unchanged poll
-// leaves the focus, the chosen filter and the picked boxes alone; after a
+// leaves the focus, the chosen filter and the selected boxes alone; after a
 // redraw the focused control (a filter, a box, Adopt, Release) is found again
 // by its data-focus key.
 function drawEntries() {
-    drawKeepingFocus($("#entriesBody"), renderEntries(entriesViewCache, { filter: entriesFilterChoice, selected: entriesSelection, busy: adoptPreviewInFlight }));
+    drawKeepingFocus($("#entriesBody"), renderEntries(entriesViewCache, { filter: entriesFilterChoice, selected: selOf("entries", entriesShownFor).keys, busy: adoptPreviewInFlight }));
+    markIndeterminate($("#entriesBody"));
 }
 
 function loadRules() {
@@ -814,12 +933,15 @@ function routeChangeAllowed() {
 let dialogConfirm = null;
 let dialogSeq = 0; // which content the dialog shows: a job's poll stops when it changes
 
-function openDialog(title, bodyHTML, confirmLabel, onConfirm, cancelLabel) {
+// danger: the confirmation takes something away (Remove, Detach), and its
+// button is red; every other is green.
+function openDialog(title, bodyHTML, confirmLabel, onConfirm, cancelLabel, danger) {
     dialogSeq++;
     $("#dialogTitle").text(title);
     $("#dialogBody").html(bodyHTML);
     dialogConfirm = onConfirm || null;
-    $("#dialogConfirmBtn").text(confirmLabel || "Confirm").toggle(!!onConfirm).prop("disabled", false);
+    $("#dialogConfirmBtn").text(confirmLabel || "Confirm").toggle(!!onConfirm).prop("disabled", false)
+        .toggleClass("red", !!danger).toggleClass("green", !danger);
     $("#dialogCancelBtn").text(cancelLabel || (onConfirm ? "Cancel" : "Close"));
     showDialog(closeDialog);
 }
@@ -827,7 +949,10 @@ function openDialog(title, bodyHTML, confirmLabel, onConfirm, cancelLabel) {
 function closeDialog() {
     dialogSeq++;
     dialogConfirm = null;
+    if (copyFlow) clearTimeout(copyFlow.timer);
     copyFlow = null;
+    toTplFlow = null;
+    absorbFlow = null;
     hideDialog();
     $("#dialogBody").empty();
 }
@@ -861,29 +986,96 @@ function previewNames(op) {
 // statics in the same confirmation: api/adopt saves the attach under the
 // preview's revision first, then queues the adoption. Any other change, or an
 // attach with nothing ticked, is saved as itself.
-function openPreview(op, params, endpoint, title, preview, done) {
+//
+// An attach whose template already brings some of the owner's own sources
+// offers to remove them here in the same change (absorb, copy.js
+// absorbHTML): ticked by default, the statics with another note apart and
+// unticked. The whitelist is the same either way, so the preview stands for
+// both; Confirm sends what is ticked. A 409 offers Review again, which
+// previews anew and keeps the operator's ticks (keep, dialogTicks) on the
+// boxes still there; a refused re-preview says why in the dialog.
+function openPreview(op, params, endpoint, title, preview, done, keep) {
     const adoption = op === "attach" && params.rule_id ? { templateName: templateName(params.id, stateTemplates()) } : null;
     // Unpack here names where the sources go: the rule, or the parent template.
     const target = params.rule_id ? (ruleNameOf(params.rule_id) || params.rule_id)
         : params.template_id ? templateName(params.template_id, stateTemplates()) : "";
     const intro = op === "unpack" || op === "unpack_all" ? unpackIntro(op, target) : "";
-    openDialog(title, intro + renderPreview(preview, $.extend(previewNames(op), { adoption: adoption })), previewConfirmLabel(op), function () {
-        const cidrs = adoption
-            ? $("#dialogBody .adoptCidr:checked").map(function () { return $(this).attr("data-cidr"); }).get()
-            : [];
-        if (cidrs.length === 0) {
-            confirmChange(endpoint, params, preview.revision, done);
-            return;
-        }
-        apiPost("./api/adopt", { rule_id: params.rule_id, cidrs: cidrs.join(","), attach_template: params.id, revision: preview.revision },
-            function (resp) {
-                if (done) done();
-                loadState();
-                followJob(resp.job, "Attached and adopting on " + (ruleNameOf(params.rule_id) || params.rule_id),
-                    { ruleName: ruleNameOf, asked: cidrs });
-            }, "Save failed", closeDialog);
+    const dups = op === "attach" ? (preview.duplicates || []) : [];
+    const noteDiffers = op === "attach" ? (preview.note_differs || []) : [];
+    const absorb = absorbHTML(dups, noteDiffers, {
+        ownerName: target, templateName: templateName(params.id, stateTemplates()),
+        providerName: id => providerName(id, stateProviders()), listed: !!preview.no_whitelist_change,
     });
+    const rerun = function () {
+        const ticks = dialogTicks();
+        const seq = dialogSeq;
+        apiPost("./api/preview", $.extend({ op: op }, params), function (fresh) {
+            if (seq === dialogSeq) openPreview(op, params, endpoint, title, fresh, done, ticks);
+        }, "Preview failed", function (err) { if (seq === dialogSeq) reviewFailed(err); });
+    };
+    openDialog(title, intro + renderPreview(preview, $.extend(previewNames(op), { adoption: adoption, ownerKind: params.template_id ? "template" : "rule" })) + absorb,
+        previewConfirmLabel(op), function () {
+            const refs = absorb ? absorbRefs(dups, noteDiffers, $("#dialogBody .absorbAll").prop("checked") === true, tickedAbsorbNotes()) : null;
+            const extra = refs && !refsEmpty(refs) ? { absorb: JSON.stringify(refs) } : {};
+            const cidrs = adoption
+                ? $("#dialogBody .adoptCidr:checked").map(function () { return $(this).attr("data-cidr"); }).get()
+                : [];
+            if (cidrs.length === 0) {
+                confirmOrReview(endpoint, $.extend({}, params, extra), preview.revision, done, rerun);
+                return;
+            }
+            apiPost("./api/adopt", $.extend({ rule_id: params.rule_id, cidrs: cidrs.join(","), attach_template: params.id, revision: preview.revision }, extra),
+                function (resp) {
+                    if (done) done();
+                    loadState();
+                    followJob(resp.job, "Attached and adopting on " + (ruleNameOf(params.rule_id) || params.rule_id),
+                        { ruleName: ruleNameOf, asked: cidrs });
+                }, "Save failed", function (err, status) {
+                    if (status === 409) { offerReviewAgain(rerun); return; }
+                    closeDialog();
+                });
+        });
+    applyTicks(keep);
 }
+
+// The boxes the operator can tick in the dialog, as they are now: the absorb
+// box (null when there is none), and for the note and adopt boxes which are
+// shown and which ticked, by address.
+function dialogTicks() {
+    const read = sel => ({
+        seen: $("#dialogBody " + sel).map(function () { return this.getAttribute("data-cidr"); }).get(),
+        on: $("#dialogBody " + sel + ":checked").map(function () { return this.getAttribute("data-cidr"); }).get(),
+    });
+    const all = $("#dialogBody .absorbAll");
+    return { absorbAll: all.length ? all.prop("checked") === true : null, notes: read(".absorbNote"), adopt: read(".adoptCidr") };
+}
+
+// Puts ticks read by dialogTicks back on the boxes that are still there; a
+// box the earlier dialog did not show keeps its default.
+function applyTicks(keep) {
+    if (!keep) return;
+    if (keep.absorbAll !== null) $("#dialogBody .absorbAll").prop("checked", keep.absorbAll);
+    const put = (sel, k) => $("#dialogBody " + sel).each(function () {
+        const c = this.getAttribute("data-cidr");
+        if (k.seen.indexOf(c) >= 0) this.checked = k.on.indexOf(c) >= 0;
+    });
+    put(".absorbNote", keep.notes);
+    put(".adoptCidr", keep.adopt);
+}
+
+// A re-preview the server refused: the dialog keeps what it showed, says why
+// under the stale note, and Review again stays usable.
+function reviewFailed(err) {
+    $("#dialogBody .staleNote").remove();
+    $("#dialogBody").prepend(staleReviewHTML() + '<div class="ui warning message staleNote">' + esc(err) + "</div>");
+    $("#dialogConfirmBtn").prop("disabled", false);
+}
+
+// The statics with another note whose own absorb box is ticked.
+function tickedAbsorbNotes() {
+    return $("#dialogBody .absorbNote:checked").map(function () { return $(this).attr("data-cidr"); }).get();
+}
+
 
 // A job runs on the sync loop between cycles; its outcomes are polled into
 // the panel until it is done. Outcomes name canonical forms, and so does
@@ -936,6 +1128,300 @@ function confirmChange(endpoint, params, revision, done) {
     }, "Save failed", closeDialog);
 }
 
+// The confirmation of a previewed change in the dialog: sent with the
+// preview's revision. A 409 (the configuration changed since) keeps the
+// dialog and offers Review again (rerun previews anew); any other refusal is
+// toasted and leaves Confirm usable. done receives the answer.
+// onFail, when given, is told of any refusal first (with its status) and
+// sets the button itself on a refusal other than a 409.
+function confirmOrReview(endpoint, params, revision, done, rerun, onFail) {
+    const seq = dialogSeq;
+    apiPost(endpoint, $.extend({}, params, { revision: revision }), function (resp) {
+        if (seq === dialogSeq) closeDialog();
+        notify("Saved", true);
+        if (done) done(resp);
+        loadState();
+    }, "Save failed", function (err, status) {
+        if (seq !== dialogSeq) return;
+        if (onFail) onFail(status);
+        if (status === 409 && rerun) { offerReviewAgain(rerun); return; }
+        if (!onFail) $("#dialogConfirmBtn").prop("disabled", false);
+    });
+}
+
+// The preview is stale: the dialog says so above what it showed, and its
+// button reviews the change again instead of confirming it.
+function offerReviewAgain(rerun) {
+    $("#dialogBody .staleNote").remove();
+    $("#dialogBody").prepend(staleReviewHTML());
+    dialogConfirm = rerun;
+    $("#dialogConfirmBtn").text("Review again").removeClass("red").addClass("green").prop("disabled", false).trigger("focus");
+}
+
+// A change that takes something away (Remove, Detach), previewed under its
+// question: the title, the line saying what happens, then the preview; a red
+// button with the verb, and Cancel.
+// rerunning: this is Review again, whose refusal stays in the dialog.
+function previewDanger(op, params, endpoint, dlg, done, rerunning) {
+    const seq = dialogSeq;
+    apiPost("./api/preview", $.extend({ op: op }, params), function (preview) {
+        if (rerunning && seq !== dialogSeq) return;
+        openDialog(dlg.title, dlg.body + renderPreview(preview, previewNames(op)), dlg.verb, function () {
+            confirmOrReview(endpoint, params, preview.revision, done, function () { previewDanger(op, params, endpoint, dlg, done, true); });
+        }, null, true);
+    }, "Preview failed", function (err) { if (rerunning && seq === dialogSeq) reviewFailed(err); });
+}
+
+// --- the owner's own sources: to a template, removed, absorbed (copy.js) ---------
+//
+// Each runs in the dialog: drawn once on opening, never by the poll, so a pick,
+// a typed name or a ticked box stays; one change, previewed and confirmed with
+// the preview's revision. A row's ⋯ runs the same flow as a selection of one.
+
+// Whose sources a table lists: the rule shown, or the template shown.
+function tableOwner(table) {
+    if (table === "template") {
+        const tpl = editedTemplate();
+        return tpl ? { param: { template_id: tpl.id }, id: tpl.id, name: tpl.name, cfg: tpl, selfId: tpl.id, rule: null } : null;
+    }
+    return { param: { rule_id: currentRule }, id: currentRule, name: ruleNameOf(currentRule) || currentRule, cfg: cfgRule(currentRule) || {}, selfId: null, rule: currentRule };
+}
+
+// Whether the owner reaches a template its sources could move into.
+function canMoveFrom(table) {
+    const o = tableOwner(table);
+    return !!o && templatesReachedBy(o.cfg, stateTemplates(), o.selfId).length > 0;
+}
+
+// After a change on some sources: they leave the table's selection, if it is
+// still that owner's.
+function clearOwnerSelection(table, ownerId, keys) {
+    const t = tableSel[table];
+    if (!t || t.owner !== ownerId) return;
+    keys.forEach(k => t.s.keys.delete(k));
+    if (t.s.anchor !== null && keys.indexOf(t.s.anchor) >= 0) t.s.anchor = null;
+}
+
+let toTplFlow = null; // {mode, table, owner, keys, sources, dialog, seq, params, preview}
+
+// Add or Move: the sources, a template picker (Move: only the templates the
+// owner reaches) with New template…, Next to preview, Confirm to save.
+function openToTemplate(mode, table, keys) {
+    const owner = tableOwner(table);
+    if (!owner) return;
+    const sources = selectedSources(new Set(keys), owner.cfg, stateProviders());
+    if (sources.length === 0) return;
+    const options = templatePickerChoices(mode, owner.cfg, owner.selfId, stateTemplates());
+    openDialog(toTemplateTitle(mode, sources), toTemplateDialogHTML(mode, { ownerName: owner.name, sources: sources, options: options }), "Next", toTplStep);
+    toTplFlow = { mode: mode, table: table, owner: owner, keys: keys, sources: sources, dialog: dialogSeq, seq: 0, params: null, preview: null };
+    initSelects($("#dialogBody"));
+    $("#dialogBody").find('[data-focus="totpl:pick"]').first().trigger("focus");
+}
+
+// The button's one handler: Next until a preview is shown, then Confirm.
+function toTplStep() {
+    if (toTplFlow && toTplFlow.preview) toTplConfirm(); else toTplNext();
+}
+
+// A changed pick or name is a different change: the preview goes, the button
+// is Next again. Picking New template… shows the name field and focuses it.
+function toTplChanged(ev) {
+    const flow = toTplFlow;
+    if (!flow || flow.dialog !== dialogSeq) return;
+    flow.seq++;
+    flow.preview = null;
+    flow.params = null;
+    const isNew = String($("#dialogBody .toTplPick").val() || "") === NEW_TEMPLATE_VALUE;
+    $("#dialogBody .toTplNew").prop("hidden", !isNew);
+    $("#dialogBody .toTplResult").empty();
+    $("#dialogBody .newTemplateError").empty();
+    $("#dialogBody .staleNote").remove();
+    dialogConfirm = toTplStep;
+    $("#dialogConfirmBtn").text("Next").removeClass("red").addClass("green").prop("disabled", false);
+    if (isNew && ev && $(ev.target).hasClass("toTplPick")) $("#newTemplateName").trigger("focus");
+}
+
+// A refusal about the new template's name goes under the name field, as the
+// New template dialog shows it; any other under the picker.
+function toTplNameRefusal(err) { return /^(template name|a template named)/.test(String(err)); }
+
+function toTplNext() {
+    const flow = toTplFlow;
+    if (!flow || flow.dialog !== dialogSeq) return;
+    const picked = { to: String($("#dialogBody .toTplPick").val() || ""), name: String($("#dialogBody .newTemplateName").val() || "") };
+    const req = toTemplateParams(flow.mode, flow.owner.param, flow.sources, picked);
+    if (!req || req.error) {
+        if (req) {
+            $("#dialogBody .newTemplateError").html(newTemplateErrorHTML(req.error));
+            $("#newTemplateName").trigger("focus");
+        } else {
+            notify("Choose a template", false);
+        }
+        $("#dialogConfirmBtn").prop("disabled", false);
+        return;
+    }
+    const seq = ++flow.seq;
+    $("#dialogBody .newTemplateError").empty();
+    $("#dialogBody .toTplResult").html('<div class="muted">Previewing…</div>');
+    apiPost("./api/preview", $.extend({ op: "sources_to_template" }, req.params), function (preview) {
+        // An answer to an older pick, or to a dialog since closed, is dropped.
+        if (flow !== toTplFlow || seq !== flow.seq || flow.dialog !== dialogSeq) return;
+        flow.params = req.params;
+        flow.preview = preview;
+        $("#dialogBody .toTplResult").html(renderToTemplateReport(preview,
+            $.extend(previewNames("sources_to_template"), { mode: flow.mode, ownerRule: flow.owner.rule })));
+        $("#dialogConfirmBtn").text("Confirm").prop("disabled", !toTemplateConfirmable(flow.mode, preview));
+    }, "Preview failed", function (err) {
+        if (flow !== toTplFlow || seq !== flow.seq || flow.dialog !== dialogSeq) return;
+        $("#dialogBody .toTplResult").empty();
+        if (req.params.new_name !== undefined && toTplNameRefusal(err)) {
+            $("#dialogBody .newTemplateError").html(newTemplateErrorHTML(err));
+        } else {
+            $("#dialogBody .toTplResult").html('<div class="ui warning message">' + esc(err) + "</div>");
+        }
+        $("#dialogConfirmBtn").prop("disabled", false);
+    });
+}
+
+function toTplConfirm() {
+    const flow = toTplFlow;
+    if (!flow || !flow.preview || flow.dialog !== dialogSeq) return;
+    confirmOrReview("./api/sources/to-template", flow.params, flow.preview.revision, function () {
+        // A Move's rows leave the own list and come back under the template
+        // with the next state: no special case.
+        clearOwnerSelection(flow.table, flow.owner.id, flow.keys);
+    }, function () {
+        flow.preview = null;
+        flow.params = null;
+        dialogConfirm = toTplStep;
+        $("#dialogBody .staleNote").remove();
+        toTplNext();
+    });
+}
+
+// Remove: one confirmation listing every source, previewed; a row's Remove
+// is the same with one.
+function openRemove(table, keys) {
+    const owner = tableOwner(table);
+    if (!owner) return;
+    const sources = selectedSources(new Set(keys), owner.cfg, stateProviders());
+    if (sources.length === 0) return;
+    const params = $.extend({}, owner.param, refsParams(sourceRefs(sources)));
+    previewDanger("sources_remove", params, "./api/sources/remove", removeDialog(sources), function () {
+        clearOwnerSelection(table, owner.id, keys);
+    });
+}
+
+let absorbFlow = null; // {table, owner, id, dups, noteDiffers, dialog, seq, params, preview}
+
+// Remove duplicates of an attached template's sources: the server's list
+// (api/template/duplicates), with the attach dialog's boxes and defaults;
+// Next previews, Remove confirms.
+function openAbsorb(table, id) {
+    const owner = tableOwner(table);
+    if (!owner) return;
+    const tplName = templateName(id, stateTemplates());
+    // A slow answer opens nothing over a dialog opened meanwhile.
+    const seq = dialogSeq;
+    apiGet("./api/template/duplicates?" + $.param($.extend({}, owner.param, { id: id })), function (d) {
+        if (seq !== dialogSeq || dialogState.isOpen()) return;
+        const dups = (d && d.duplicates) || [], noteDiffers = (d && d.note_differs) || [];
+        const body = absorbHTML(dups, noteDiffers, { ownerName: owner.name, templateName: tplName, providerName: p => providerName(p, stateProviders()) });
+        if (!body) { notify(tplName + " brings none of " + owner.name + "'s own sources", true); return; }
+        openDialog("Remove duplicates of " + tplName, body + '<div class="absorbResult" aria-live="polite"></div>', "Next", absorbStep);
+        absorbFlow = { table: table, owner: owner, id: id, dups: dups, noteDiffers: noteDiffers, dialog: dialogSeq, seq: 0, params: null, preview: null };
+        $("#dialogBody").find("[data-focus]").first().trigger("focus");
+    }, function (err) {
+        // apiGet calls this with null on every success.
+        if (err) notify(err, false);
+    });
+}
+
+function absorbStep() {
+    if (absorbFlow && absorbFlow.preview) absorbConfirm(); else absorbNext();
+}
+
+// A box changed: the preview goes, the button is Next again.
+function absorbChanged() {
+    const flow = absorbFlow;
+    if (!flow || flow.dialog !== dialogSeq) return;
+    flow.seq++;
+    flow.preview = null;
+    flow.params = null;
+    $("#dialogBody .absorbResult").empty();
+    $("#dialogBody .staleNote").remove();
+    dialogConfirm = absorbStep;
+    $("#dialogConfirmBtn").text("Next").removeClass("red").addClass("green").prop("disabled", false);
+}
+
+function absorbNext() {
+    const flow = absorbFlow;
+    if (!flow || flow.dialog !== dialogSeq) return;
+    const refs = absorbRefs(flow.dups, flow.noteDiffers, $("#dialogBody .absorbAll").prop("checked") === true, tickedAbsorbNotes());
+    if (refsEmpty(refs)) {
+        notify("Tick a source to remove", false);
+        $("#dialogConfirmBtn").prop("disabled", false);
+        return;
+    }
+    const params = $.extend({}, flow.owner.param, { id: flow.id }, refsParams(refs));
+    const seq = ++flow.seq;
+    $("#dialogBody .absorbResult").html('<div class="muted">Previewing…</div>');
+    apiPost("./api/preview", $.extend({ op: "absorb" }, params), function (preview) {
+        if (flow !== absorbFlow || seq !== flow.seq || flow.dialog !== dialogSeq) return;
+        flow.params = params;
+        flow.preview = preview;
+        // The notes a removal changes are named before Confirm (the boxes
+        // above show both notes; a report's conflicts, when it has any, too).
+        $("#dialogBody .absorbResult").html(renderPreview(preview, previewNames("absorb")) +
+            noteConflictsHTML(preview.copy && preview.copy.note_conflicts));
+        $("#dialogConfirmBtn").text("Remove").removeClass("green").addClass("red").prop("disabled", false);
+    }, "Preview failed", function (err) {
+        if (flow !== absorbFlow || seq !== flow.seq || flow.dialog !== dialogSeq) return;
+        $("#dialogBody .absorbResult").html('<div class="ui warning message">' + esc(err) + "</div>");
+        $("#dialogConfirmBtn").prop("disabled", false);
+    });
+}
+
+function absorbConfirm() {
+    const flow = absorbFlow;
+    if (!flow || !flow.preview || flow.dialog !== dialogSeq) return;
+    confirmOrReview("./api/template/absorb", flow.params, flow.preview.revision, null, function () {
+        flow.preview = null;
+        flow.params = null;
+        dialogConfirm = absorbStep;
+        $("#dialogBody .staleNote").remove();
+        absorbNext();
+    });
+}
+
+// --- New template ------------------------------------------------------------------
+//
+// The sidebar's New template opens the dialog: a name, Create (or Enter) and
+// Cancel. A refusal (empty, taken, too long) stays in the dialog under the
+// name, which keeps what was typed; once created, the panel opens its page.
+
+function openNewTemplateDialog() {
+    openDialog("New template", newTemplateFieldHTML("", ""), "Create", createTemplateFromDialog);
+    $("#newTemplateName").trigger("focus");
+}
+
+function createTemplateFromDialog() {
+    const seq = dialogSeq;
+    const name = String($("#dialogBody .newTemplateName").val() || "");
+    // Creating an empty template changes no whitelist: no preview.
+    apiPost("./api/template/create", { name: name }, function (resp) {
+        if (seq === dialogSeq) closeDialog();
+        notify("Template created", true);
+        // After the state that knows it, or the route would not resolve.
+        loadState().done(() => { if (resp && resp.id) navigateTo({ kind: "template", id: resp.id }); });
+    }, "Create failed", function (err) {
+        if (seq !== dialogSeq) return;
+        $("#dialogBody .newTemplateError").html(newTemplateErrorHTML(err));
+        $("#dialogConfirmBtn").prop("disabled", false);
+        $("#newTemplateName").trigger("focus");
+    });
+}
+
 // Adopt on a static candidate, and Adopt selected: the stored entries ips of
 // rule become statics of the rule and the plugin's, in one confirmed step.
 // Preview first; Adopt confirms with the preview's revision and the
@@ -969,7 +1455,9 @@ function adoptManual(rule, ips) {
         openDialog(adoptManualTitle(ips.length, ruleName), renderAdoptManual(preview, opts), "Adopt", function () {
             apiPost("./api/adopt-manual", { rule_id: rule, cidrs: ips.join(","), revision: preview.revision, entries: preview.entries, notes: adoptNotesJSON() },
                 function (resp) {
-                    ips.forEach(ip => entriesSelection.delete(ip));
+                    // Only the selection still on this rule: asking selOf for
+                    // a rule no longer shown would empty the shown one's.
+                    if (tableSel.entries.owner === rule) ips.forEach(ip => tableSel.entries.s.keys.delete(ip));
                     loadState();
                     followJob(resp.job, adoptManualTitle(ips.length, ruleName),
                         { ruleName: ruleNameOf, asked: added.map(st => st.cidr) });
@@ -1002,15 +1490,27 @@ function adoptNotesJSON() {
 // the preview back. The dialog is drawn once on opening; the poll never
 // touches #dialogBody, so the picker keeps what the operator chose. copyFlow
 // is the dialog's own state, null when another dialog is shown.
-let copyFlow = null; // {op, rule, dialog, seq, params, preview}
+//
+// The two copies list what would come over (copy.js pickItems), every item
+// ticked: a changed tick previews the pick after PICK_DEBOUNCE_MS, and
+// Confirm waits for that preview and sends the pick it was taken with. A 409
+// offers Review again, which previews the whole copy anew and keeps the
+// ticks.
+let copyFlow = null; // {op, rule, dialog, seq, params, preview, base, pick, timer}
+
+const PICK_DEBOUNCE_MS = 300;
+
+function copyPicks(op) { return op === "copy_sources" || op === "copy_manual"; }
 
 function openCopyDialog(op) {
     const rule = currentRule;
     const choices = copyPickerChoices(rulesCache, currentRule);
     openDialog(COPY_OPS[op].title, copyDialogHTML(op, choices), COPY_OPS[op].confirm, copyConfirm);
     $("#dialogConfirmBtn").prop("disabled", true);
-    copyFlow = { op: op, rule: rule, dialog: dialogSeq, seq: 0, params: null, preview: null };
-    $("#dialogBody").find(".copyFrom, .copyName").first().trigger("focus");
+    copyFlow = { op: op, rule: rule, dialog: dialogSeq, seq: 0, params: null, preview: null, base: null, pick: null, timer: null };
+    initSelects($("#dialogBody"));
+    // The picker's box, not its hidden input (selects.js).
+    $("#dialogBody").find('[data-focus="copy:from"], .copyName').first().trigger("focus");
 }
 
 function copyPicked() {
@@ -1021,18 +1521,45 @@ function copyPicked() {
     };
 }
 
-// A changed choice is a different change: the old preview no longer says
-// what Confirm would save.
+// Confirm says what it would add: the pick's count, or the op's own label
+// without a list; it waits for a preview of what it sends that adds
+// something, and with nothing ticked says why it is disabled.
+function updateCopyConfirm() {
+    const flow = copyFlow;
+    if (!flow || flow.dialog !== dialogSeq) return;
+    const $b = $("#dialogConfirmBtn");
+    const ready = !!flow.preview && copyConfirmable(flow.preview);
+    if (flow.pick && flow.pick.items.some(pickable)) {
+        const c = pickConfirm(flow.op, flow.pick.items, flow.pick.sel);
+        $b.text(c.label).attr("title", c.enabled ? null : c.reason).prop("disabled", !c.enabled || !ready);
+        return;
+    }
+    $b.text(COPY_OPS[flow.op].confirm).attr("title", null).prop("disabled", !ready);
+}
+
+// A changed choice is a different change: the old preview, and the list
+// drawn from it, no longer say what Confirm would save.
 function copyPickerChanged() {
     if (!copyFlow || copyFlow.dialog !== dialogSeq) return;
     copyFlow.seq++;
+    clearTimeout(copyFlow.timer);
     copyFlow.preview = null;
     copyFlow.params = null;
+    copyFlow.base = null;
+    copyFlow.pick = null;
+    dialogConfirm = copyConfirm;
+    $("#dialogBody .staleNote").remove();
+    $("#dialogBody .copyPick").empty().removeData("drawn");
     $("#dialogBody .copyResult").empty();
-    $("#dialogConfirmBtn").prop("disabled", true);
+    updateCopyConfirm();
 }
 
-function copyRunPreview() {
+function copyRunPreview() { copyPreviewWhole(null); }
+
+// The preview of the whole copy. For the two copies it draws the list; keep
+// ({items, sel}, the list a Review again replaces) keeps the operator's
+// ticks, and a pick that is not the whole copy is previewed at once.
+function copyPreviewWhole(keep) {
     if (!copyFlow || copyFlow.dialog !== dialogSeq) return;
     const flow = copyFlow;
     const params = copyParams(flow.op, flow.rule, copyPicked());
@@ -1047,37 +1574,113 @@ function copyRunPreview() {
         // An answer to an older choice, or to a dialog since closed, is dropped.
         if (flow !== copyFlow || seq !== copyFlow.seq || flow.dialog !== dialogSeq) return;
         flow.params = params;
+        flow.base = params;
         flow.preview = preview;
+        if (copyPicks(flow.op) && preview.copy) {
+            // A manual copy lists the entries by stored form: two spellings
+            // of one address are picked apart.
+            const items = flow.op === "copy_manual" ? manualPickItems(preview) : pickItems(preview.copy, previewNames(flow.op));
+            flow.pick = { items: items, sel: pickDefault(items, keep && keep.items, keep && keep.sel) };
+            drawCopyPick();
+        }
         $("#dialogBody .copyResult").html(renderPreview(preview, previewNames(flow.op)));
-        $("#dialogConfirmBtn").prop("disabled", !copyConfirmable(preview));
+        updateCopyConfirm();
+        if (flow.pick && flow.pick.items.some(i => pickable(i) && !flow.pick.sel.keys.has(i.key))) copyPickChanged();
     }, "Preview failed", function (err) {
         if (flow !== copyFlow || seq !== copyFlow.seq || flow.dialog !== dialogSeq) return;
         $("#dialogBody .copyResult").html('<div class="ui warning message">' + esc(err) + "</div>");
+        // A Review again that failed: the button tries it again.
+        if (keep) {
+            dialogConfirm = function () { copyPreviewWhole(keep); };
+            $("#dialogConfirmBtn").text("Preview again").attr("title", null).prop("disabled", false);
+        }
     });
+}
+
+function drawCopyPick() {
+    const flow = copyFlow;
+    if (!flow || !flow.pick) return;
+    const $slot = $("#dialogBody .copyPick");
+    // Frozen while the confirmation is in flight: what is sent is what the
+    // boxes show.
+    drawKeepingFocus($slot, pickListHTML("pick", flow.pick.items, flow.pick.sel, !!flow.saving));
+    markIndeterminate($slot);
+}
+
+// A tick changed: the list is redrawn at once, and the pick previewed once
+// the ticks settle. Until its answer Confirm waits; an answer to an earlier
+// pick is dropped. With nothing ticked nothing is previewed.
+function copyPickChanged() {
+    const flow = copyFlow;
+    if (!flow || !flow.pick || flow.dialog !== dialogSeq) return;
+    drawCopyPick();
+    const seq = ++flow.seq;
+    clearTimeout(flow.timer);
+    flow.preview = null;
+    dialogConfirm = copyConfirm;
+    $("#dialogBody .staleNote").remove();
+    updateCopyConfirm();
+    if (!pickConfirm(flow.op, flow.pick.items, flow.pick.sel).enabled) {
+        $("#dialogBody .copyResult").empty();
+        return;
+    }
+    $("#dialogBody .copyResult").html('<div class="muted">Previewing the selection…</div>');
+    flow.timer = setTimeout(function () {
+        if (flow !== copyFlow || seq !== flow.seq || flow.dialog !== dialogSeq) return;
+        const params = $.extend({}, flow.base, pickParams(flow.op, flow.pick.items, flow.pick.sel));
+        apiPost("./api/preview", $.extend({ op: flow.op }, params), function (preview) {
+            if (flow !== copyFlow || seq !== flow.seq || flow.dialog !== dialogSeq) return;
+            flow.params = params;
+            flow.preview = preview;
+            $("#dialogBody .copyResult").html(renderPreview(preview, previewNames(flow.op)));
+            updateCopyConfirm();
+        }, "Preview failed", function (err) {
+            if (flow !== copyFlow || seq !== flow.seq || flow.dialog !== dialogSeq) return;
+            $("#dialogBody .copyResult").html('<div class="ui warning message">' + esc(err) + "</div>");
+            // Never a dead button: it previews the pick again.
+            dialogConfirm = copyPickChanged;
+            $("#dialogConfirmBtn").text("Preview again").attr("title", null).prop("disabled", false);
+        });
+    }, PICK_DEBOUNCE_MS);
 }
 
 function copyConfirm() {
     const flow = copyFlow;
-    if (!flow || !flow.preview || !copyConfirmable(flow.preview)) return;
+    if (!flow || flow.dialog !== dialogSeq || !flow.preview || !copyConfirmable(flow.preview)) return;
+    if (flow.pick && flow.pick.items.some(pickable) && !pickConfirm(flow.op, flow.pick.items, flow.pick.sel).enabled) return;
     const preview = flow.preview;
     const done = flow.op === "template_from_rule"
         // After the state that knows it, or the route would not resolve.
         ? function (resp) { if (resp && resp.id) loadState().done(() => navigateTo({ kind: "template", id: resp.id })); }
         : null;
-    confirmChange(COPY_OPS[flow.op].endpoint, copyConfirmParams(flow.params, preview), preview.revision, done);
+    flow.saving = true;
+    drawCopyPick();
+    confirmOrReview(COPY_OPS[flow.op].endpoint, copyConfirmParams(flow.params, preview), preview.revision, done, function () {
+        // Review again: the whole copy anew, the ticks kept.
+        if (flow !== copyFlow || flow.dialog !== dialogSeq) return;
+        copyPreviewWhole(flow.pick);
+    }, function (status) {
+        // Refused: the boxes thaw, and on any refusal but a 409 (which
+        // offers Review again) Confirm says what the pick now allows.
+        if (flow !== copyFlow || flow.dialog !== dialogSeq) return;
+        flow.saving = false;
+        drawCopyPick();
+        if (status !== 409) updateCopyConfirm();
+    });
 }
 
 // --- the Import / export page (io.js) ------------------------------------
 //
 // The poll only refreshes the export's rule picker, and only when its
-// choices change and it is not in use. The import's steps live in ioImport
-// and are drawn into #importBody on the operator's actions alone, so a poll
-// never resets a step or a pick.
+// choices change and it is not in use (open, or focused: selectBusy). The
+// import's steps live in ioImport and are drawn into #importBody on the
+// operator's actions alone, so a poll never resets a step or a pick.
 function renderIOPage() {
-    const $sel = $("#exportRuleSelect");
-    if ($sel.is(":focus")) return;
-    const html = ruleOptionsHTML(exportRuleChoices(cfgRules(), rulesCache), String($sel.val() || ""), "Choose a rule…");
-    drawIfChanged($sel, html);
+    const $slot = $("#exportRuleSlot");
+    if (selectBusy($slot)) return;
+    const html = exportRuleSelectHTML(exportRuleChoices(cfgRules(), rulesCache), String($("#exportRuleSelect").val() || ""));
+    drawIfChanged($slot, html);
+    initSelects($("#exportRuleSlot"));
 }
 
 function newImportState() {
@@ -1095,6 +1698,7 @@ function drawImport() {
     const ctx = $.extend({ targets: importTargets() }, previewNames("import"));
     drawKeepingFocus($("#importSteps"), renderImportSteps(ioImport));
     drawKeepingFocus($("#importBody"), renderImportBody(ioImport, ctx));
+    initSelects($("#importBody"));
 }
 
 // Back to step 1, with a message when there is one to say (a refusal, a 409).
@@ -1164,7 +1768,8 @@ function importRunPreview() {
     apiPost("./api/import/preview", importFormData(params, ioImport.text), function (preview) {
         if (seq !== ioImport.seq) return;
         ioImport = importPreviewAnswer(ioImport, seq, params, preview,
-            params.scope === "rule" ? fileRuleTemplates(ioImport.text, params.from_rule) : []);
+            params.scope === "rule" ? fileRuleTemplates(ioImport.text, params.from_rule) : [], importPickOf(params, preview, null));
+        ioImport.base = params;
         drawImport();
         const $go = $("#importBody .importConfirmBtn:enabled");
         ($go.length ? $go : $("#importBody .importBackBtn")).first().trigger("focus");
@@ -1176,13 +1781,89 @@ function importRunPreview() {
     });
 }
 
+// The review's list of the rule's sources, from the preview of the whole
+// rule; its templates are listed as coming with it, named as the report
+// names them (a copy's new name is not in the state yet). keep: the list a
+// Review again replaces, whose ticks are kept.
+function importPickOf(params, preview, keep) {
+    if (params.scope !== "rule" || !preview.import || !preview.import.rule) return null;
+    const named = {};
+    (preview.import.templates || []).forEach(t => { named[t.id] = t.new_name || t.name; });
+    const names = previewNames("import");
+    const items = pickItems(preview.import.rule, $.extend({}, names, {
+        fixed: ["template"], templateName: id => named[id] || names.templateName(id) || id,
+    }));
+    return { items: items, sel: pickDefault(items, keep && keep.items, keep && keep.sel) };
+}
+
+// Review again after a 409: the same file, still in memory, and the same
+// choices, previewed anew; the ticks are kept, and a pick that is not the
+// whole rule is previewed at once.
+function importReviewAgain() {
+    if (!ioImport.stale || ioImport.busy || !ioImport.base) return;
+    const base = ioImport.base, keep = ioImport.pick;
+    const seq = ++ioImport.seq;
+    ioImport.busy = true;
+    drawImport();
+    apiPost("./api/import/preview", importFormData(base, ioImport.text), function (preview) {
+        if (seq !== ioImport.seq) return;
+        ioImport = importPreviewAnswer(ioImport, seq, base, preview,
+            base.scope === "rule" ? fileRuleTemplates(ioImport.text, base.from_rule) : [], importPickOf(base, preview, keep));
+        ioImport.base = base;
+        ioImport.error = "";
+        const pick = ioImport.pick;
+        if (pick && pick.items.some(i => pickable(i) && !pick.sel.keys.has(i.key))) importPickToggled();
+        else drawImport();
+        $("#importBody .importConfirmBtn, #importBody .importBackBtn").filter(":enabled").first().trigger("focus");
+    }, "Preview failed", function (err) {
+        if (seq !== ioImport.seq) return;
+        ioImport.busy = false;
+        ioImport.error = err || "Preview failed";
+        drawImport();
+    });
+}
+
+// A tick changed in the review: drawn at once, previewed once the ticks
+// settle (importPickChanged makes Import wait; importPickAnswer drops an
+// answer to an earlier pick). With nothing ticked nothing is previewed.
+let importPickTimer = null;
+
+function importPickToggled() {
+    if (!ioImport.pick || ioImport.step !== 3 || ioImport.busy) return;
+    ioImport = importPickChanged(ioImport);
+    clearTimeout(importPickTimer);
+    const pick = ioImport.pick;
+    const enabled = pickConfirm("import", pick.items, pick.sel).enabled;
+    if (!enabled) ioImport.pickPending = false;
+    drawImport();
+    if (!enabled) return;
+    const seq = ioImport.seq;
+    importPickTimer = setTimeout(function () {
+        if (seq !== ioImport.seq) return;
+        const params = $.extend({}, ioImport.base, pickParams("import", pick.items, pick.sel));
+        apiPost("./api/import/preview", importFormData(params, ioImport.text), function (preview) {
+            if (seq !== ioImport.seq) return;
+            ioImport = importPickAnswer(ioImport, seq, params, preview);
+            drawImport();
+        }, "Preview failed", function (err) {
+            if (seq !== ioImport.seq) return;
+            ioImport = importPickFailed(ioImport, err);
+            drawImport();
+            $("#importBody .importPickRetryBtn").trigger("focus");
+        });
+    }, PICK_DEBOUNCE_MS);
+}
+
 // Step 3: Import, bound to the preview's revision and to the hash of the file
 // it analysed. A 409 (the configuration or the file changed since the
 // preview) goes back to step 1 with its words; any other refusal stays on
 // the review, and Import can be pressed again.
 function importConfirm() {
     const preview = ioImport.preview;
-    if (!preview || !importChanges(preview) || ioImport.busy) return;
+    if (!preview || !importChanges(preview) || ioImport.busy || ioImport.pickPending) return;
+    if (ioImport.pick && ioImport.pick.items.some(pickable) && !pickConfirm("import", ioImport.pick.items, ioImport.pick.sel).enabled) return;
+    if (ioImport.pickFailed) return;
+    clearTimeout(importPickTimer);
     const seq = ++ioImport.seq;
     ioImport.busy = true;
     drawImport();
@@ -1194,7 +1875,15 @@ function importConfirm() {
         loadState();
     }, "Import failed", function (err, status) {
         if (seq !== ioImport.seq) return;
-        if (status === 409) { importRestart(err); return; }
+        // The file itself changed: back to step 1. The configuration moved:
+        // Review again, with the same file and the same ticks.
+        if (status === 409 && importConflict(err) === "restart") { importRestart(err); return; }
+        if (status === 409) {
+            ioImport = importStale(ioImport, err);
+            drawImport();
+            $("#importBody .importReviewAgainBtn").trigger("focus");
+            return;
+        }
         ioImport.busy = false;
         ioImport.error = err || "Import failed";
         drawImport();
@@ -1210,6 +1899,9 @@ function importBack() {
     ioImport.step = 2;
     ioImport.preview = null;
     ioImport.params = null;
+    ioImport.pick = null;
+    ioImport.pickPending = false;
+    ioImport.stale = false;
     ioImport.busy = false;
     ioImport.error = "";
     drawImport();
@@ -1320,17 +2012,9 @@ $(function () {
 
     // --- templates ---
     // A template is opened from the sidebar, which links to its route.
-    $("#newTemplateBtn").on("click", function () {
-        const name = $("#newTemplateInput").val().trim();
-        if (!name) { notify("Enter a template name", false); return; }
-        // Creating an empty template changes no whitelist: no preview.
-        apiPost("./api/template/create", { name: name }, resp => {
-            $("#newTemplateInput").val("");
-            showNewTemplateForm(false);
-            notify("Template created", true);
-            // After the state that knows it, or the route would not resolve.
-            loadState().done(() => { if (resp && resp.id) navigateTo({ kind: "template", id: resp.id }); });
-        }, "Create failed");
+    $("#newTemplateToggle").on("click", function (ev) {
+        ev.preventDefault();
+        openNewTemplateDialog();
     });
 
     // The template's name, edited in its heading: the pencil (or Rename in
@@ -1355,6 +2039,20 @@ $(function () {
     $("#dialogBody").on("click", ".copyPreviewBtn", copyRunPreview);
     $("#dialogBody").on("keydown", ".copyName", function (ev) {
         if (ev.key === "Enter") { ev.preventDefault(); copyRunPreview(); }
+    });
+
+    // The sources dialogs (copy.js): a changed pick, name or box takes the
+    // preview back; Enter in a template name is the dialog's button (Create,
+    // Next or Confirm).
+    // The name on input alone: its change event fires again when the field
+    // loses the focus, and would take away the preview Next just drew.
+    $("#dialogBody").on("change", ".toTplPick", toTplChanged);
+    $("#dialogBody").on("input", ".newTemplateName", toTplChanged);
+    $("#dialogBody").on("change", ".absorbAll, .absorbNote", absorbChanged);
+    $("#dialogBody").on("keydown", ".newTemplateName", function (ev) {
+        if (ev.key !== "Enter") return;
+        ev.preventDefault();
+        if (!$("#dialogConfirmBtn").prop("disabled")) $("#dialogConfirmBtn").trigger("click");
     });
 
     // The rule's ⋯ in the header: drawn once, opened and answered like a
@@ -1400,23 +2098,40 @@ $(function () {
         if (ask) openDialog(title, ask, "Adopt", send); else send();
     });
 
-    // Adopt on a static candidate, and the boxes that pick candidates for
-    // Adopt selected (adoptManual).
-    $("#entriesBody").on("change", ".adoptPick", function () {
-        const ip = $(this).attr("data-ip");
-        if (this.checked) entriesSelection.add(ip); else entriesSelection.delete(ip);
-        drawEntries();
-    });
-    // Both are drawn disabled until the preview answers (adoptManual): a
-    // double click previews once, and a dialog cancelled leaves them usable.
+    // Adopt on a static candidate (adoptManual); it and the bar's Adopt are
+    // drawn disabled until the preview answers: a double click previews
+    // once, and a dialog cancelled leaves them usable.
     $("#entriesBody").on("click", ".adoptNewBtn", function () {
         adoptManual(entriesShownFor, [$(this).attr("data-ip")]);
     });
-    $("#entriesBody").on("click", ".adoptSelectedBtn", function () {
-        const ips = adoptSelection(entriesViewCache, entriesSelection);
-        if (ips.length === 0) return;
-        adoptManual(entriesShownFor, ips);
+
+    // The selection, on every table: one handler for every box. The click is
+    // cancelled whatever it landed on: on the label, its activation would
+    // click the input a second time; on the input, the native toggle would
+    // race the model. The model decides (Shift extends from the anchor), and
+    // the redraw paints it.
+    $(document).on("click", ".selHit", function (ev) {
+        ev.preventDefault();
+        const $hit = $(this);
+        if ($hit.find("input").prop("disabled")) return;
+        const table = $hit.attr("data-sel");
+        const ctx = selContext(table);
+        if (!ctx) return;
+        if ($hit.attr("data-all") === "true") {
+            selAllVisible(ctx.sel, ctx.rows, selHeaderState(ctx.sel, ctx.rows) !== "all");
+        } else {
+            selToggle(ctx.sel, $hit.attr("data-key"), ctx.rows, ev.shiftKey);
+        }
+        redrawSelection(table);
     });
+    $(document).on("click", ".selClear", function (ev) {
+        ev.preventDefault();
+        clearSelection($(this).attr("data-sel"), true);
+    });
+    $(document).on("click", ".selAct", function () {
+        selAction($(this).attr("data-sel"), $(this).attr("data-act"));
+    });
+    $(document).on("keydown", escClearsSelection);
 
     $("#prepareRollbackBtn").on("click", function () {
         openDialog("Prepare a rollback to v1.2.x", renderRollbackConfirm(), "Prepare rollback", function () {
@@ -1465,7 +2180,7 @@ $(function () {
         const open = !$("#exportRuleForm").is(":visible");
         $("#exportRuleForm").toggle(open);
         $(this).attr("aria-expanded", open ? "true" : "false");
-        if (open) { renderIOPage(); $("#exportRuleSelect").trigger("focus"); }
+        if (open) { renderIOPage(); $('[data-focus="io:export-rule-pick"]').trigger("focus"); }
     });
     $("#exportRuleBtn").on("click", function () {
         const id = String($("#exportRuleSelect").val() || "");
@@ -1482,6 +2197,8 @@ $(function () {
     $("#importBody").on("change", ".importScope, .importFromRule, .importTarget, .importWithSettings", importPicked);
     $("#importBody").on("click", ".importPreviewBtn", importRunPreview);
     $("#importBody").on("click", ".importConfirmBtn", importConfirm);
+    $("#importBody").on("click", ".importReviewAgainBtn", importReviewAgain);
+    $("#importBody").on("click", ".importPickRetryBtn", importPickToggled);
     $("#importBody").on("click", ".importBackBtn", importBack);
     drawImport();
 

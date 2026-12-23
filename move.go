@@ -1,0 +1,328 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// SourceRefs names some of an owner's own sources: FQDNs and provider ids by
+// value, statics by CIDR (any spelling of the stored one matches). It never
+// names a template: moving a source between an owner and a template it
+// reaches writes nothing in Zoraxy, whose markers name sources only.
+type SourceRefs struct {
+	FQDNs     []string `json:"fqdns"`
+	Providers []string `json:"providers"`
+	Statics   []string `json:"statics"`
+}
+
+func (r SourceRefs) empty() bool {
+	return len(r.FQDNs)+len(r.Providers)+len(r.Statics) == 0
+}
+
+// SourceRef is one source, for a listing: Kind is "fqdn", "provider" or
+// "static"; Value the FQDN, the provider id or the owner's stored CIDR.
+type SourceRef struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+}
+
+// NoteDiff is a static an owner shares with a template under another note.
+// TemplateNote is the one the template brings (the first on its walk).
+type NoteDiff struct {
+	CIDR         string `json:"cidr"`
+	OwnNote      string `json:"own_note"`
+	TemplateNote string `json:"template_note"`
+}
+
+// ownerLabel names t in messages as sourcesOf does, also for a rule the
+// config does not know.
+func ownerLabel(cfg *Config, t Target) string {
+	if t.Template != "" {
+		return fmt.Sprintf("template %q", templateName(cfg, t.Template))
+	}
+	return fmt.Sprintf("rule %q", t.Rule)
+}
+
+// pickOwn returns the owner's own sources that refs names, as stored (a
+// static with its note), each once. Every ref must be an own source of the
+// owner; one that is not, even if a template brings it, refuses the call.
+func pickOwn(cfg *Config, owner Target, refs SourceRefs) (SourceSet, error) {
+	if refs.empty() {
+		return SourceSet{}, errors.New("no source selected")
+	}
+	own, err := ownSources(cfg, owner)
+	if err != nil {
+		return SourceSet{}, err
+	}
+	notOwn := func(v string) error {
+		return fmt.Errorf("not a source of %s: %s", ownerLabel(cfg, owner), v)
+	}
+	var out SourceSet
+	for _, f := range refs.FQDNs {
+		if !containsString(own.FQDNs, f) {
+			return SourceSet{}, notOwn(f)
+		}
+		if !containsString(out.FQDNs, f) {
+			out.FQDNs = append(out.FQDNs, f)
+		}
+	}
+	for _, p := range refs.Providers {
+		if !containsString(own.Providers, p) {
+			return SourceSet{}, notOwn(p)
+		}
+		if !containsString(out.Providers, p) {
+			out.Providers = append(out.Providers, p)
+		}
+	}
+	picked := map[string]bool{}
+	for _, c := range refs.Statics {
+		key := staticKey(c)
+		found := false
+		for _, e := range own.Static {
+			if staticKey(e.CIDR) != key {
+				continue
+			}
+			found = true
+			if !picked[key] {
+				picked[key] = true
+				out.Static = append(out.Static, e)
+			}
+			break
+		}
+		if !found {
+			return SourceSet{}, notOwn(c)
+		}
+	}
+	return out, nil
+}
+
+// removeOwn drops set (picked by pickOwn) from the owner's own lists.
+func removeOwn(next *Config, owner Target, set SourceSet) error {
+	refs, err := sourcesOf(next, owner, false)
+	if err != nil {
+		return err
+	}
+	*refs.FQDNs, _ = without(*refs.FQDNs, func(v string) bool { return containsString(set.FQDNs, v) })
+	*refs.Providers, _ = without(*refs.Providers, func(v string) bool { return containsString(set.Providers, v) })
+	drop := map[string]bool{}
+	for _, e := range set.Static {
+		drop[staticKey(e.CIDR)] = true
+	}
+	kept := []StaticEntry{}
+	for _, e := range *refs.Static {
+		if !drop[staticKey(e.CIDR)] {
+			kept = append(kept, e)
+		}
+	}
+	*refs.Static = kept
+	return nil
+}
+
+// reaches reports whether owner uses template id, directly or through any
+// depth of nested templates.
+func reaches(cfg *Config, owner Target, id string) bool {
+	own, err := ownSources(cfg, owner)
+	if err != nil {
+		return false
+	}
+	seen := map[string]bool{}
+	queue := append([]string(nil), own.Templates...)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur == id {
+			return true
+		}
+		if seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		if i := templateIndex(cfg, cur); i >= 0 {
+			queue = append(queue, cfg.Templates[i].Templates...)
+		}
+	}
+	return false
+}
+
+// OpSourcesToTemplate copies the owner's own sources named by refs into a
+// template, as OpCopySources does: a source already there is reported
+// already present and left alone, and a static keeps its note. to is an
+// existing template; with to empty, newName creates one under
+// OpCreateTemplate's name rules, and its id is returned up front ("" for an
+// existing one).
+//
+// With move set the same Op then removes the refs from the owner. The target
+// must be one the owner reaches, so its effective sources do not change; a
+// new template is attached to the owner for the same reason. Statics move
+// verbatim, as an unpack moves them, so none is dropped or rewritten. The
+// report is reset when the Op runs.
+func OpSourcesToTemplate(owner Target, refs SourceRefs, to, newName string, move bool, report *CopyReport) (Op, string) {
+	id := ""
+	if to == "" {
+		id = newTemplateID()
+	}
+	return graphChecked(func(next *Config) error {
+		*report = CopyReport{}
+		target := to
+		switch {
+		case to != "" && strings.TrimSpace(newName) != "":
+			return errors.New("give to or new_name, not both")
+		case to != "":
+			if templateIndex(next, to) < 0 {
+				return fmt.Errorf("unknown template %q", to)
+			}
+			// A template's sources into itself would report every one
+			// already present and, on a move, remove them from it.
+			if owner.Template == to {
+				return fmt.Errorf("%s is the source's own template", templateName(next, to))
+			}
+		case strings.TrimSpace(newName) == "":
+			return errors.New("to or new_name is required")
+		}
+		src, err := pickOwn(next, owner, refs)
+		if err != nil {
+			return err
+		}
+		if to != "" && move && !reaches(next, owner, to) {
+			return fmt.Errorf("move needs a template %s uses: %s", ownerLabel(next, owner), templateName(next, to))
+		}
+		if to == "" {
+			if err := createTemplateAs(newName, id)(next); err != nil {
+				return err
+			}
+			target = id
+		}
+		if err := copySources(src, Target{Template: target}, report, move)(next); err != nil {
+			return err
+		}
+		if !move {
+			return nil
+		}
+		if to == "" {
+			if err := OpAttachTemplate(owner, id)(next); err != nil {
+				return err
+			}
+		}
+		return removeOwn(next, owner, src)
+	}), id
+}
+
+// OpRemoveSources removes every source refs names from the owner, in one
+// change. Each must be an own source of the owner, or nothing is removed.
+func OpRemoveSources(owner Target, refs SourceRefs) Op {
+	return touching(owner, func(next *Config) error {
+		src, err := pickOwn(next, owner, refs)
+		if err != nil {
+			return err
+		}
+		return removeOwn(next, owner, src)
+	})
+}
+
+// Duplicates lists the owner's own sources that template id already brings,
+// directly or through nested templates: the same FQDN, the same provider, the
+// same canonical static, in the owner's order. noteDiffers holds the statics
+// among them whose notes differ. Both are empty, never nil.
+func Duplicates(cfg *Config, owner Target, id string) (same []SourceRef, noteDiffers []NoteDiff) {
+	same, noteDiffers = []SourceRef{}, []NoteDiff{}
+	own, err := ownSources(cfg, owner)
+	if err != nil || templateIndex(cfg, id) < 0 {
+		return same, noteDiffers
+	}
+	brought, _, _ := Flatten(cfg, RuleConfig{Templates: []string{id}})
+	fqdns := map[string]bool{}
+	for _, f := range brought.FQDNs {
+		fqdns[f] = true
+	}
+	providers := map[string]bool{}
+	for _, p := range brought.Providers {
+		providers[p] = true
+	}
+	statics := map[string]string{} // origin key -> the note the template brings
+	for _, e := range brought.Static {
+		statics[staticOriginKey(e.CIDR)] = e.Note
+	}
+	for _, f := range own.FQDNs {
+		if fqdns[f] {
+			same = append(same, SourceRef{Kind: "fqdn", Value: f})
+		}
+	}
+	for _, p := range own.Providers {
+		if providers[p] {
+			same = append(same, SourceRef{Kind: "provider", Value: p})
+		}
+	}
+	for _, e := range own.Static {
+		note, ok := statics[staticOriginKey(e.CIDR)]
+		if !ok {
+			continue
+		}
+		same = append(same, SourceRef{Kind: "static", Value: e.CIDR})
+		if note != e.Note {
+			noteDiffers = append(noteDiffers, NoteDiff{CIDR: e.CIDR, OwnNote: e.Note, TemplateNote: note})
+		}
+	}
+	return same, noteDiffers
+}
+
+// OpAbsorb removes from the owner the own sources refs names that template id
+// already brings. The owner must use the template (directly or nested), and
+// every ref must be one the template brings, so the owner's effective sources
+// stay the same.
+func OpAbsorb(owner Target, id string, refs SourceRefs) Op {
+	return touching(owner, func(next *Config) error {
+		if templateIndex(next, id) < 0 {
+			return fmt.Errorf("template %q not found", id)
+		}
+		if !reaches(next, owner, id) {
+			return fmt.Errorf("absorb needs a template %s uses: %s", ownerLabel(next, owner), templateName(next, id))
+		}
+		src, err := pickOwn(next, owner, refs)
+		if err != nil {
+			return err
+		}
+		same, _ := Duplicates(next, owner, id)
+		brought := map[string]bool{}
+		for _, ref := range same {
+			if ref.Kind == "static" {
+				brought["static:"+staticKey(ref.Value)] = true
+			} else {
+				brought[ref.Kind+":"+ref.Value] = true
+			}
+		}
+		notBrought := func(v string) error {
+			return fmt.Errorf("not brought by %s: %s", templateName(next, id), v)
+		}
+		for _, f := range src.FQDNs {
+			if !brought["fqdn:"+f] {
+				return notBrought(f)
+			}
+		}
+		for _, p := range src.Providers {
+			if !brought["provider:"+p] {
+				return notBrought(p)
+			}
+		}
+		for _, e := range src.Static {
+			if !brought["static:"+staticKey(e.CIDR)] {
+				return notBrought(e.CIDR)
+			}
+		}
+		return removeOwn(next, owner, src)
+	})
+}
+
+// OpAttachAbsorb attaches template id to the owner and, in the same change,
+// absorbs refs (none is a plain attach).
+func OpAttachAbsorb(owner Target, id string, refs SourceRefs) Op {
+	return graphChecked(func(next *Config) error {
+		if err := OpAttachTemplate(owner, id)(next); err != nil {
+			return err
+		}
+		if refs.empty() {
+			return nil
+		}
+		return OpAbsorb(owner, id, refs)(next)
+	})
+}

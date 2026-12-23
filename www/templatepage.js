@@ -8,12 +8,15 @@
 // routeHref. Every focusable element carries a data-focus key, so app.js can
 // put the focus back after the poll redraws (drawKeepingFocus).
 //
-// In the browser html.js, nav.js, templates.js and sources.js are globals
-// loaded before this file; under node they are required.
+// In the browser html.js, selection.js, nav.js, templates.js and sources.js
+// are globals loaded before this file; under node they are required.
 
 const tpDeps = (typeof module !== "undefined" && module.exports)
-    ? Object.assign({}, require("./html.js"), require("./nav.js"), require("./templates.js"), require("./sources.js"))
+    ? Object.assign({}, require("./html.js"), require("./selection.js"), require("./nav.js"), require("./templates.js"), require("./sources.js"))
     : null;
+const tpSelCell = (t, k, sel, c, n) => (tpDeps ? tpDeps.selCellHTML : selCellHTML)(t, k, sel, c, n);
+const tpSelKey = (k, v) => (tpDeps ? tpDeps.sourceSelKey : sourceSelKey)(k, v);
+const tpSelName = (k, n) => (tpDeps ? tpDeps.sourceSelName : sourceSelName)(k, n);
 const tpEsc = s => (tpDeps ? tpDeps.esc : esc)(s);
 const tpHref = r => (tpDeps ? tpDeps.routeHref : routeHref)(r);
 const tpDot = l => (tpDeps ? tpDeps.dotHTML : dotHTML)(l);
@@ -29,6 +32,8 @@ const tpRowMenu = r => (tpDeps ? tpDeps.rowMenuHTML : rowMenuHTML)(r);
 const tpNoteEditor = (c, n) => (tpDeps ? tpDeps.noteEditorHTML : noteEditorHTML)(c, n);
 const tpIcon = k => (tpDeps ? tpDeps.SOURCE_ICON : SOURCE_ICON)[k];
 const tpNoun = k => (tpDeps ? tpDeps.SOURCE_NOUN : SOURCE_NOUN)[k];
+const tpDupCount = (o, id, t) => (tpDeps ? tpDeps.ownDuplicateCount : ownDuplicateCount)(o, id, t);
+const tpReachedBy = (o, t, self) => (tpDeps ? tpDeps.templatesReachedBy : templatesReachedBy)(o, t, self);
 
 function tpPlural(n, one, many) { return n + " " + (n === 1 ? one : many); }
 
@@ -141,19 +146,26 @@ function renderReaches(chips) {
 // each in config order, with the addresses they hold in results (the reached
 // rules' results, reachedResults). A nested template's addresses are those of
 // every source it reaches; a reference to one that no longer exists is
-// missing, and can only be detached.
+// missing, and can only be detached. As on a rule's table, a nested template
+// says whether it brings one of the template's own sources (absorbable), and
+// an own source whether there is a template to move it into (canMove).
 function templatePageModel(tpl, templates, available, results) {
     const t = tpl || {};
     const rows = (t.templates || []).map(id => {
         const nested = tpById(templates, id);
         if (!nested) return { kind: "template", value: id, name: "unknown template " + id, missing: true, sources: 0, addrs: [] };
         const srcs = tpReachable([id], templates);
-        return { kind: "template", value: id, name: nested.name, missing: false, sources: srcs.length, addrs: sourcesAddresses(srcs, results, available) };
+        return {
+            kind: "template", value: id, name: nested.name, missing: false, sources: srcs.length, addrs: sourcesAddresses(srcs, results, available),
+            absorbable: tpDupCount(t, id, templates) > 0,
+        };
     });
+    const canMove = tpReachedBy(t, templates, t.id).length > 0;
     const own = (kind, value, note) => rows.push({
         kind: kind, value: value, note: note || "",
         name: kind === "provider" ? tpProviderName(value, available) : value,
         addrs: sourcesAddresses([{ kind: kind, value: value, note: note }], results, available),
+        canMove: canMove,
     });
     (t.fqdns || []).forEach(f => own("fqdn", f, ""));
     (t.providers || []).forEach(p => own("provider", p, ""));
@@ -163,20 +175,24 @@ function templatePageModel(tpl, templates, available, results) {
 
 const TP_KIND = { fqdn: "FQDN", provider: "Provider", static: "Static" };
 
-// The tbody: Source / Kind / Addresses / ⋯. opts.expanded holds the open
-// address lists, keyed apart from the rule page's.
+// The tbody: the selection cell / Source / Kind / Addresses / ⋯.
+// opts.expanded holds the open address lists, keyed apart from the rule
+// page's; opts.selected the keys selected (a Set), a box on the template's own
+// sources and an empty cell on the templates it includes.
 function renderTemplateSourcesTable(model, opts) {
     const o = opts || {};
     const rows = (model && model.rows) || [];
+    const selected = o.selected || new Set();
     if (rows.length === 0) {
-        return '<tr><td colspan="4"><span class="muted">This template is empty. Add an FQDN, a static address, a provider or another template above.</span></td></tr>';
+        return '<tr><td colspan="5"><span class="muted">This template is empty. Add an FQDN, a static address, a provider or another template above.</span></td></tr>';
     }
     return rows.map(row => {
         if (row.kind === "template") {
             const name = row.missing
                 ? tpEsc(row.name) + '<div class="graceNote">No longer exists: detach it to repair the template.</div>'
                 : '<a href="' + tpEsc(tpHref({ kind: "template", id: row.value })) + '" data-focus="link:' + tpEsc(row.value) + '">' + tpEsc(row.name) + "</a>";
-            return '<tr class="srcRow tplRow"><td><i class="violet clone outline icon"></i> ' + name + "</td>" +
+            return '<tr class="srcRow tplRow">' + tpSelCell("template", "", false, false) +
+                '<td><i class="violet clone outline icon"></i> ' + name + "</td>" +
                 "<td>Template · " + (row.missing ? "not found" : tpPlural(row.sources, "source", "sources")) + "</td>" +
                 "<td>" + (row.addrs.length > 0 ? tpPlural(row.addrs.length, "address", "addresses") : '<span class="muted">—</span>') + "</td>" +
                 '<td class="rowActions">' + tpRowMenu(row) + "</td></tr>";
@@ -185,26 +201,23 @@ function renderTemplateSourcesTable(model, opts) {
         const editing = row.kind === "static" && o.noteEditing === row.value;
         const sub = editing ? '<div class="graceNote">' + tpNoteEditor(row.value, row.note) + "</div>"
             : row.note ? '<div class="graceNote">' + tpEsc(row.note) + "</div>" : "";
-        return '<tr class="srcRow"><td><i class="' + tpIcon(row.kind) + ' icon"></i> ' + tpEsc(row.name) + sub + "</td>" +
+        const key = tpSelKey(row.kind, row.value);
+        return '<tr class="srcRow">' + tpSelCell("template", key, true, selected.has(key), tpSelName(row.kind, row.name)) +
+            '<td><i class="' + tpIcon(row.kind) + ' icon"></i> ' + tpEsc(row.name) + sub + "</td>" +
             "<td>" + TP_KIND[row.kind] + "</td>" +
             "<td>" + tpAddressList("page:" + (model.id || "") + ":" + row.kind + ":" + row.value, row.addrs, tpNoun(row.kind), o.expanded) + "</td>" +
             '<td class="rowActions">' + tpRowMenu(row) + "</td></tr>";
     }).join("");
 }
 
-// The preview a row's Remove or Detach asks for: {op, params, endpoint,
-// title}. On a template every change is previewed first; its preview is the
-// confirmation.
-function templateRowRequest(kind, value, tpl, templates, available) {
-    if (kind === "template") {
-        return {
-            op: "detach", params: { template_id: tpl.id, id: value }, endpoint: "./api/template/detach",
-            title: "Detach " + tpTemplateName(value, templates) + " from " + tpl.name,
-        };
-    }
+// The preview a nested template row's Detach asks for: {op, params,
+// endpoint, title}; null for any other row. A source's Remove goes through
+// the multi-row removal (app.js openRemove), previewed too.
+function templateRowRequest(kind, value, tpl, templates) {
+    if (kind !== "template") return null;
     return {
-        op: "source_remove", params: { template_id: tpl.id, kind: kind, value: value }, endpoint: "./api/source/remove",
-        title: "Remove " + (kind === "provider" ? tpProviderName(value, available) : value) + " from " + tpl.name,
+        op: "detach", params: { template_id: tpl.id, id: value }, endpoint: "./api/template/detach",
+        title: "Detach " + tpTemplateName(value, templates) + " from " + tpl.name,
     };
 }
 

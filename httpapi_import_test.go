@@ -458,3 +458,77 @@ func TestARefusedImportLeavesTheRevision(t *testing.T) {
 		}
 	}
 }
+
+// --- picking what to import -------------------------------------------------
+
+type importRuleReport struct {
+	Rule *CopyReport `json:"rule"`
+	Kept *SourceSet  `json:"kept"`
+}
+
+func TestImportRuleBringsOnlyThePickedSources(t *testing.T) {
+	api, store := importAPI(t)
+	file := importText("")
+	pick := []string{"fqdns", `["new.example.com"]`, "providers", `[]`, "statics", `["198.51.100.4"]`}
+	form := importForm(file, append([]string{"scope", "rule", "from_rule", "src", "rule_id", "r2"}, pick...)...)
+	p := importPreviewOf(t, api, form)
+	var rep importRuleReport
+	if err := json.Unmarshal(p.Import, &rep); err != nil {
+		t.Fatal(err)
+	}
+	want := SourceSet{Templates: []string{"t_bbbbbbbbbb"}, FQDNs: []string{"new.example.com"},
+		Static: []StaticEntry{{CIDR: "198.51.100.4/32", Note: "lab"}}}
+	if rep.Rule == nil || string(mustJSON(t, rep.Rule.Added)) != string(mustJSON(t, want)) {
+		t.Errorf("added = %+v, want %+v", rep.Rule, want)
+	}
+	form.Set("revision", p.Revision)
+	form.Set("file_hash", p.FileHash)
+	rec, body := post(api.handleImport, form)
+	wantOK(t, rec, body, api)
+	r2 := store.Snapshot().Rules[1]
+	if !reflect.DeepEqual(r2.FQDNs, want.FQDNs) || len(r2.Providers) != 0 || !reflect.DeepEqual(r2.Static, want.Static) ||
+		!reflect.DeepEqual(r2.Templates, want.Templates) {
+		t.Errorf("r2 = %+v", r2)
+	}
+}
+
+func TestImportRuleRefusesAPickNotInTheFile(t *testing.T) {
+	api, store := importAPI(t)
+	file := importText("")
+	before := store.Snapshot()
+	for _, kv := range [][2]string{{"fqdns", "nope.example.com"}, {"providers", "fastly"}, {"statics", "198.51.100.5"},
+		// Sanitise dropped it: the never-authorise list holds it.
+		{"statics", "10.1.2.3/32"}} {
+		rec, body := post(api.handleImportPreview, importForm(file, "scope", "rule", "from_rule", "src", "rule_id", "r2",
+			kv[0], `["`+kv[1]+`"]`))
+		wantRefused(t, rec, http.StatusBadRequest, api)
+		if want := `not in the file's rule "src": ` + kv[1]; body["error"] != want {
+			t.Errorf("error = %v, want %q", body["error"], want)
+		}
+	}
+	rec, _ := post(api.handleImportPreview, importForm(file, "scope", "rule", "from_rule", "src", "rule_id", "r2", "fqdns", `[]`))
+	wantRefused(t, rec, http.StatusBadRequest, api)
+	// A pick names a rule's sources: never with scope templates.
+	rec, _ = post(api.handleImportPreview, importForm(file, "scope", "templates", "fqdns", `["new.example.com"]`))
+	wantRefused(t, rec, http.StatusBadRequest, api)
+	if !reflect.DeepEqual(store.Snapshot(), before) {
+		t.Error("a refused pick changed the config")
+	}
+}
+
+func TestImportRulePickRefusesAChangedFile(t *testing.T) {
+	api, store := importAPI(t)
+	fileA := importText("")
+	pick := []string{"scope", "rule", "from_rule", "src", "rule_id", "r2", "fqdns", `["new.example.com"]`}
+	p := importPreviewOf(t, api, importForm(fileA, pick...))
+	before := store.Snapshot()
+	fileB := importText("late.example.com")
+	rec, body := post(api.handleImport, importForm(fileB, append(pick, "revision", p.Revision, "file_hash", p.FileHash)...))
+	wantRefused(t, rec, http.StatusConflict, api)
+	if body["error"] != fileChanged {
+		t.Errorf("error = %v", body["error"])
+	}
+	if !reflect.DeepEqual(store.Snapshot(), before) {
+		t.Error("a refused import changed the config")
+	}
+}

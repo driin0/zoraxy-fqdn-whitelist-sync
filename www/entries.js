@@ -10,6 +10,10 @@
 const escapeHTML = (typeof module !== "undefined" && module.exports)
     ? require("./html.js").esc
     : esc;
+// selection.js: a global in the browser (loaded before this file), required
+// under node.
+const entSel = (typeof module !== "undefined" && module.exports) ? require("./selection.js") : null;
+const entSelFn = name => entSel ? entSel[name] : window[name];
 
 const FINDING_LABELS = {
     manual_duplicate: "also added by hand — removing it from the plugin will not revoke it",
@@ -143,8 +147,8 @@ function commentNote(e) {
 // form the job matches. adoptNew: a manual entry the server marks
 // static_candidate, adopted as a new static of the rule in the same confirmed
 // step (api/adopt-manual); it is named by its stored form, as the server
-// lists it. The two say Adopt alike; only adoptNew can be picked for Adopt
-// selected. They exclude each other: an entry already a static of the rule
+// lists it. The two say Adopt alike; only adoptNew can be selected for the
+// bar's Adopt. They exclude each other: an entry already a static of the rule
 // takes today's Adopt, whatever static_candidate says.
 function entryActions(e) {
     const canonical = !!(e && e.canonical);
@@ -177,9 +181,9 @@ function entryActionButtons(e, busy) {
     return "";
 }
 
-// --- the selection for Adopt selected -------------------------------------------
+// --- the selection for the bar's Adopt -------------------------------------------
 
-// The stored entries picked for Adopt selected that a view still offers to
+// The stored entries selected for the bar's Adopt that a view still offers to
 // adopt as statics, in the view's order: an entry gone from the listing, or
 // no longer a candidate (adopted, released, changed), drops out. selected is
 // a Set or an array of stored entries.
@@ -216,23 +220,16 @@ function adoptDuplicateSpellings(view, ips) {
         .map(e => ({ ip: e.ip, comment: e.comment || "" }));
 }
 
-// The box that picks a candidate, inside its label with the address, so a
-// click on the text toggles it with no Semantic JS.
-function adoptPickBox(e, picked) {
-    const ip = escapeHTML(e.ip);
-    return '<label class="adoptPickLabel"><input type="checkbox" class="adoptPick" data-ip="' + ip +
-        '" data-focus="pick:' + ip + '" aria-label="Pick ' + ip + ' for Adopt selected"' +
-        (picked ? " checked" : "") + "> " + ip + "</label>";
+// The rows the selection walks under a filter, in the table's order: keyed by
+// the stored entry, selectable when it is a candidate for adopt-as-static.
+function entriesSelRows(view, filter) {
+    return filterEntries(view, filter).map(e => ({ key: e.ip, selectable: entryActions(e).adoptNew }));
 }
 
-// Above the table while at least one candidate is picked; disabled while an
-// adopt-as-static preview is in flight (busy).
-function renderAdoptSelectedBar(count, busy) {
-    if (!count) return "";
-    return '<div class="adoptSelectedBar"><button type="button" class="ui basic small button adoptSelectedBtn" data-focus="adoptselected" ' +
-        (busy ? "disabled " : "") +
-        'title="Make the picked entries statics of this rule and the plugin\'s"><i class="hand paper outline icon"></i> Adopt selected (' +
-        escapeHTML(count) + ")</button></div>";
+// Every key that can be selected in a view, whatever the filter: what the
+// selection is pruned against on each load.
+function entriesSelKeys(view) {
+    return ((view && view.entries) || []).filter(e => entryActions(e).adoptNew).map(e => e.ip);
 }
 
 // --- to review and the filter ---------------------------------------------------
@@ -310,8 +307,9 @@ function comesFrom(e) {
     return html + relabelNote(e);
 }
 
-// picked is the set of stored entries ticked for Adopt selected; busy says an
-// adopt-as-static preview is in flight. A manual entry that cannot become a
+// picked is the set of stored entries selected; busy says an adopt-as-static
+// preview is in flight. The first cell is the selection's, a box only on a
+// candidate. A manual entry that cannot become a
 // static says why (not_candidate) in place of the generic line. On a row to
 // review it is drawn in the row's own ink: the secondary grey measures 3.82:1
 // on the dark theme's amber tint, under 4.5.
@@ -324,17 +322,18 @@ function entryRow(e, view, picked, busy) {
         findings = '<div class="muted">Not managed by the plugin, left untouched.</div>';
     }
     const notes = '<div class="entryNotes"><div>' + findings + "</div>" + entryActionButtons(e, busy) + "</div>";
-    const entry = entryActions(e).adoptNew ? adoptPickBox(e, picked.has(e.ip)) : escapeHTML(e.ip);
-    return "<tr" + (entryToReview(e) ? ' class="toReview"' : "") + '><td class="mono">' + entry +
+    const cell = entSelFn("selCellHTML")("entries", e.ip, entryActions(e).adoptNew, picked.has(e.ip), e.ip);
+    return "<tr" + (entryToReview(e) ? ' class="toReview"' : "") + ">" + cell + '<td class="mono">' + escapeHTML(e.ip) +
         "</td><td>" + comesFrom(e) + "</td><td>" + notes + "</td></tr>";
 }
 
 // The tab's content. opts.filter is the filter chosen (default all);
-// opts.selected the stored entries picked for Adopt selected (a Set or an
-// array), of which only those the view still offers count; opts.busy that an
-// adopt-as-static preview is in flight (its buttons drawn disabled). The state notes
-// and the incomplete header stay above the filter and the table, since they
-// qualify every row of it.
+// opts.selected the stored entries selected (a Set or an array), of which
+// only those the view still offers count; opts.busy that an adopt-as-static
+// preview is in flight (its buttons drawn disabled). The state notes and the
+// incomplete header stay above the filter and the table, since they qualify
+// every row of it. The selection's bar sits above the table, outside its
+// scroll box, and stays when the filter hides every row, to say so.
 function renderEntries(view, opts) {
     if (!view) return renderEntriesLoading();
     const filter = filterOf(opts && opts.filter).key;
@@ -357,15 +356,21 @@ function renderEntries(view, opts) {
         html += '<div class="muted">No IP entries on this rule.</div>';
     } else {
         html += '<div class="entriesBar"><span class="muted">Every entry Zoraxy holds on this rule.</span>' +
-            renderEntriesFilter(entriesFilterCounts(view), filter) + "</div>" +
-            renderAdoptSelectedBar(picked.size, busy);
+            renderEntriesFilter(entriesFilterCounts(view), filter) + "</div>";
         const shown = filterEntries(view, filter);
-        html += shown.length === 0
+        const rows = entriesSelRows(view, filter);
+        const sel = { keys: picked, anchor: null };
+        const noRows = entriesSelKeys(view).length === 0;
+        const bar = entSelFn("selBarHTML")("entries", picked.size, entSelFn("selHidden")(sel, rows),
+            [{ id: "adopt", label: "Adopt", enabled: !busy, reason: "Waiting for the preview of the adoption" }], noRows);
+        const header = entSelFn("selHeaderHTML")("entries", entSelFn("selHeaderState")(sel, rows), !rows.some(r => r.selectable));
+        // The table in its own box: a narrow frame scrolls the table, not
+        // the page. The bar stays outside it, so it stays in view.
+        html += bar + (shown.length === 0
             ? '<div class="muted">No entries match this filter.</div>'
-            // In its own box: a narrow frame scrolls the table, not the page.
             : '<div class="tableScroll"><table class="ui unstackable basic celled compact table entriesTable"><thead><tr>' +
-                "<th>Entry</th><th>Comes from</th><th>Notes</th></tr></thead><tbody>" +
-                shown.map(e => entryRow(e, view, picked, busy)).join("") + "</tbody></table></div>";
+                '<th class="selCell">' + header + "</th><th>Entry</th><th>Comes from</th><th>Notes</th></tr></thead><tbody>" +
+                shown.map(e => entryRow(e, view, picked, busy)).join("") + "</tbody></table></div>");
     }
     return html;
 }
@@ -441,7 +446,7 @@ function renderEntriesError(message) {
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-        renderEntries, renderEntriesError, renderEntriesLoading, entryActions, adoptSelection, adoptDuplicateSpellings,
+        renderEntries, renderEntriesError, renderEntriesLoading, entryActions, adoptSelection, adoptDuplicateSpellings, entriesSelRows, entriesSelKeys,
         entryToReview, entriesToReviewCount, entriesFilterCounts, filterEntries, entriesRuleFor, entriesFetchOnRender, entriesAnswerApplies,
     };
 }

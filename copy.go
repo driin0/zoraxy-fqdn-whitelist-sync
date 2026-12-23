@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/netip"
@@ -240,6 +241,23 @@ const bareIPv6CopyReason = "bare IPv6 authorises nobody on the source rule: add 
 // above all which note survives when one address is stored in two spellings,
 // is the same on every call, so a preview and its confirmation agree.
 func manualAsStatics(entries []WhitelistEntry, unroutable *UnroutableSet) (statics []StaticEntry, skipped []Skipped, shortened []string) {
+	statics, skipped, shortened, _ = manualConvert(entries, unroutable)
+	return statics, skipped, shortened
+}
+
+// ManualEntry is one manual entry a copy can convert, as the panel lists it
+// to pick from: the stored form (what a pick names), the static it becomes
+// and the note its comment gives. Two spellings of one address are two
+// entries with one CIDR.
+type ManualEntry struct {
+	Stored string `json:"stored"`
+	CIDR   string `json:"cidr"`
+	Note   string `json:"note"`
+}
+
+// manualConvert is manualAsStatics, also listing every entry that converts,
+// in the same order, each spelling of an address apart.
+func manualConvert(entries []WhitelistEntry, unroutable *UnroutableSet) (statics []StaticEntry, skipped []Skipped, shortened []string, accepted []ManualEntry) {
 	seen := map[string]bool{}
 	for _, e := range sortManualEntries(entries) {
 		if _, _, managed := parseMarker(e.Comment); managed {
@@ -271,17 +289,18 @@ func manualAsStatics(entries []WhitelistEntry, unroutable *UnroutableSet) (stati
 			skip("in the never-authorise list")
 			continue
 		}
+		note, cut := noteFromComment(e.Comment)
+		accepted = append(accepted, ManualEntry{Stored: entry, CIDR: canonical, Note: note})
 		if seen[canonical] {
 			continue
 		}
 		seen[canonical] = true
-		note, cut := noteFromComment(e.Comment)
 		statics = append(statics, StaticEntry{CIDR: canonical, Note: note})
 		if cut {
 			shortened = append(shortened, canonical)
 		}
 	}
-	return statics, skipped, shortened
+	return statics, skipped, shortened, accepted
 }
 
 // sortManualEntries returns a sorted copy of entries, leaving the caller's
@@ -472,4 +491,133 @@ func OpTemplateFromRule(ruleID, name string, manual []StaticEntry, report *CopyR
 		}
 		return nil
 	}), id
+}
+
+// SourcePick names some items of a copy's or an import's source: template
+// ids, FQDNs and provider ids by value, statics by CIDR (any spelling of the
+// stored one matches). A nil *SourcePick takes every item.
+type SourcePick struct {
+	Templates []string
+	FQDNs     []string
+	Providers []string
+	Statics   []string
+}
+
+func (p SourcePick) empty() bool {
+	return len(p.Templates)+len(p.FQDNs)+len(p.Providers)+len(p.Statics) == 0
+}
+
+// notInSource is the refusal of a picked item the source does not hold.
+func notInSource(label, value string) error {
+	return fmt.Errorf("not in %s: %s", label, value)
+}
+
+// pickFrom returns the items of src that pick names, in src's order, each
+// once. Every picked item must be in src, or the call is refused naming it;
+// label names src in that refusal. A nil pick returns src unchanged; an empty
+// one is refused.
+func pickFrom(src SourceSet, pick *SourcePick, label string) (SourceSet, error) {
+	if pick == nil {
+		return src, nil
+	}
+	if pick.empty() {
+		return SourceSet{}, errors.New("no source selected")
+	}
+	strs := func(have, asked []string) ([]string, error) {
+		for _, v := range asked {
+			if !containsString(have, v) {
+				return nil, notInSource(label, v)
+			}
+		}
+		var out []string
+		for _, v := range have {
+			if containsString(asked, v) && !containsString(out, v) {
+				out = append(out, v)
+			}
+		}
+		return out, nil
+	}
+	var out SourceSet
+	var err error
+	if out.Templates, err = strs(src.Templates, pick.Templates); err != nil {
+		return SourceSet{}, err
+	}
+	if out.FQDNs, err = strs(src.FQDNs, pick.FQDNs); err != nil {
+		return SourceSet{}, err
+	}
+	if out.Providers, err = strs(src.Providers, pick.Providers); err != nil {
+		return SourceSet{}, err
+	}
+	asked := map[string]bool{}
+	for _, c := range pick.Statics {
+		key := staticKey(c)
+		found := false
+		for _, e := range src.Static {
+			if staticKey(e.CIDR) == key {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return SourceSet{}, notInSource(label, c)
+		}
+		asked[key] = true
+	}
+	for _, e := range src.Static {
+		if key := staticKey(e.CIDR); asked[key] {
+			delete(asked, key)
+			out.Static = append(out.Static, e)
+		}
+	}
+	return out, nil
+}
+
+// pickManual returns the manual entries (those without the plugin's marker)
+// that cidrs names. A name equal to an entry's stored text takes the entries
+// stored that way alone, so two spellings of one address are picked apart;
+// any other name is matched by its canonical form and takes every entry
+// stored under it. Every name must match one, or the call is refused naming
+// it (label names the rule).
+func pickManual(entries []WhitelistEntry, cidrs []string, label string) ([]WhitelistEntry, error) {
+	key := func(s string) string {
+		s = strings.TrimSpace(s)
+		if p, ok := canonicalPrefix(s); ok {
+			return p.String()
+		}
+		return s
+	}
+	manual := func(e WhitelistEntry) bool { _, _, managed := parseMarker(e.Comment); return !managed }
+	stored := map[string]bool{}
+	for _, e := range entries {
+		if manual(e) {
+			stored[strings.TrimSpace(e.IP)] = true
+		}
+	}
+	byText, byKey := map[string]bool{}, map[string]bool{}
+	for _, c := range cidrs {
+		c = strings.TrimSpace(c)
+		if stored[c] {
+			byText[c] = true
+			continue
+		}
+		k := key(c)
+		found := false
+		for _, e := range entries {
+			if manual(e) && key(e.IP) == k {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, notInSource(label, c)
+		}
+		byKey[k] = true
+	}
+	var out []WhitelistEntry
+	for _, e := range entries {
+		if manual(e) && (byText[strings.TrimSpace(e.IP)] || byKey[key(e.IP)]) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }

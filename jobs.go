@@ -933,7 +933,13 @@ func (a *APIServer) handleAdopt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if tpl := r.FormValue("attach_template"); tpl != "" {
-		c := change{Op: OpAttachTemplate(Target{Rule: ruleID}, tpl), Revision: r.FormValue("revision"), Required: true}
+		// The sources the operator chose to absorb go in the same save.
+		absorb, err := absorbOf(r)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		c := change{Op: OpAttachAbsorb(Target{Rule: ruleID}, tpl, absorb), Revision: r.FormValue("revision"), Required: true}
 		if !a.saveChange(w, c) {
 			return
 		}

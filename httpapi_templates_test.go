@@ -319,10 +319,11 @@ func copyAPI(t *testing.T, ips []WhitelistEntry) (*APIServer, *ConfigStore, *fak
 }
 
 type previewBody struct {
-	Revision          string      `json:"revision"`
-	NoWhitelistChange bool        `json:"no_whitelist_change"`
-	Copy              *CopyReport `json:"copy"`
-	Entries           string      `json:"entries"`
+	Revision          string        `json:"revision"`
+	NoWhitelistChange bool          `json:"no_whitelist_change"`
+	Copy              *CopyReport   `json:"copy"`
+	Entries           string        `json:"entries"`
+	Manual            []ManualEntry `json:"manual"`
 }
 
 func previewOf(t *testing.T, api *APIServer, form url.Values) previewBody {
@@ -1040,5 +1041,218 @@ func TestAdoptManualRefusesAnInvalidNote(t *testing.T) {
 	}
 	if store.Revision() != rev {
 		t.Error("a refused note saved something")
+	}
+}
+
+// --- picking what to copy ---------------------------------------------------
+
+func TestCopySourcesCopiesOnlyThePickedSources(t *testing.T) {
+	api, store, _ := copyAPI(t, nil)
+	// The static named in another spelling of the stored one; no provider.
+	form := url.Values{"op": {"copy_sources"}, "from_rule": {"r2"}, "rule_id": {"r1"},
+		"templates": {`[]`}, "fqdns": {`["b.example.com"]`}, "providers": {`[]`}, "statics": {`["198.51.100.4"]`}}
+	p := previewOf(t, api, form)
+	if p.Copy == nil {
+		t.Fatal("no copy report")
+	}
+	want := SourceSet{FQDNs: []string{"b.example.com"}, Static: []StaticEntry{{CIDR: "198.51.100.4/32", Note: "lab"}}}
+	if got, _ := json.Marshal(p.Copy.Added); string(got) != string(mustJSON(t, want)) {
+		t.Errorf("added = %s, want %s", got, mustJSON(t, want))
+	}
+	form.Del("op")
+	form.Set("revision", p.Revision)
+	rec, body := post(api.handleCopy("copy_sources"), form)
+	wantOK(t, rec, body, api)
+	r1 := store.Snapshot().Rules[0]
+	if !reflect.DeepEqual(r1.FQDNs, []string{"b.example.com"}) || len(r1.Providers) != 0 ||
+		!reflect.DeepEqual(r1.Static, []StaticEntry{{CIDR: "198.51.100.4/32", Note: "lab"}}) ||
+		!reflect.DeepEqual(r1.Templates, []string{tplID}) {
+		t.Errorf("r1 after a picked copy = %+v", r1)
+	}
+}
+
+func TestCopySourcesPicksTemplatesToo(t *testing.T) {
+	api, store, _ := copyAPI(t, nil)
+	// r2 uses Branch: copied to r1 only when picked.
+	if err := store.Apply(OpAttachTemplate(Target{Rule: "r2"}, "t_bbbbbbbbbb"), store.Revision()); err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}, "fqdns": {`["b.example.com"]`}}
+	p := previewOf(t, api, url.Values{"op": {"copy_sources"}, "from_rule": {"r2"}, "rule_id": {"r1"}, "fqdns": {`["b.example.com"]`}})
+	if len(p.Copy.Added.Templates) != 0 || len(p.Copy.Added.Providers) != 0 || len(p.Copy.Added.Static) != 0 {
+		t.Errorf("a pick of one FQDN added %+v", p.Copy.Added)
+	}
+	form.Set("templates", `["t_bbbbbbbbbb"]`)
+	form.Set("revision", p.Revision)
+	rec, body := post(api.handleCopy("copy_sources"), form)
+	wantOK(t, rec, body, api)
+	if r1 := store.Snapshot().Rules[0]; !reflect.DeepEqual(r1.Templates, []string{tplID, "t_bbbbbbbbbb"}) {
+		t.Errorf("r1 templates = %v", r1.Templates)
+	}
+}
+
+func TestCopySourcesRefusesAPickNotInTheSource(t *testing.T) {
+	api, store, _ := copyAPI(t, nil)
+	rev := store.Revision()
+	for name, kv := range map[string][2]string{
+		"fqdn":     {"fqdns", `["x.example.com"]`},
+		"provider": {"providers", `["fastly"]`},
+		"static":   {"statics", `["198.51.100.5"]`},
+		"template": {"templates", `["t_aaaaaaaaaa"]`}, // r1's, not r2's
+	} {
+		val := strings.Trim(kv[1], `[]"`)
+		for _, h := range []http.HandlerFunc{api.handlePreview, api.handleCopy("copy_sources")} {
+			form := url.Values{"op": {"copy_sources"}, "from_rule": {"r2"}, "rule_id": {"r1"}, "revision": {rev}, kv[0]: {kv[1]}}
+			rec, body := post(h, form)
+			wantRefused(t, rec, http.StatusBadRequest, api)
+			if want := `not in rule "r2": ` + val; body["error"] != want {
+				t.Errorf("%s: error = %v, want %q", name, body["error"], want)
+			}
+		}
+	}
+	// A pick of nothing, and a blank value.
+	for _, form := range []url.Values{
+		{"op": {"copy_sources"}, "from_rule": {"r2"}, "rule_id": {"r1"}, "fqdns": {`[]`}},
+		{"op": {"copy_sources"}, "from_rule": {"r2"}, "rule_id": {"r1"}, "fqdns": {`[" "]`}},
+	} {
+		rec, _ := post(api.handlePreview, form)
+		wantRefused(t, rec, http.StatusBadRequest, api)
+	}
+	if store.Revision() != rev {
+		t.Error("a refused pick changed the store")
+	}
+}
+
+func TestCopyManualCopiesOnlyThePickedEntries(t *testing.T) {
+	ips := []WhitelistEntry{{IP: "203.0.113.7", Comment: "office"}, {IP: "198.51.100.9", Comment: "lab"}}
+	api, store, fe := copyAPI(t, ips)
+	full := previewOf(t, api, url.Values{"op": {"copy_manual"}, "from_rule": {"r2"}, "rule_id": {"r1"}})
+	// The stored form and the canonical one both name an entry.
+	var prints []string
+	for _, cidrs := range []string{"203.0.113.7", "203.0.113.7/32"} {
+		p := previewOf(t, api, url.Values{"op": {"copy_manual"}, "from_rule": {"r2"}, "rule_id": {"r1"}, "cidrs": {cidrs}})
+		if !reflect.DeepEqual(p.Copy.Added.Static, []StaticEntry{{CIDR: "203.0.113.7/32", Note: "office"}}) {
+			t.Errorf("cidrs %q: added = %+v", cidrs, p.Copy.Added.Static)
+		}
+		prints = append(prints, p.Entries)
+	}
+	if prints[0] != prints[1] || prints[0] == full.Entries || prints[0] == "" {
+		t.Errorf("the fingerprint does not bind the picked entries: %q", prints)
+	}
+	p := previewOf(t, api, url.Values{"op": {"copy_manual"}, "from_rule": {"r2"}, "rule_id": {"r1"}, "cidrs": {"203.0.113.7"}})
+	confirm := func(cidrs, entries string) (*httptest.ResponseRecorder, map[string]any) {
+		form := url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}, "revision": {p.Revision}, "entries": {entries}}
+		if cidrs != "-" {
+			form.Set("cidrs", cidrs)
+		}
+		return post(api.handleCopy("copy_manual"), form)
+	}
+	rev := store.Revision()
+	// The whole copy under the pick's fingerprint, and the pick under the
+	// whole copy's: neither is what was previewed.
+	for _, c := range [][2]string{{"-", p.Entries}, {"203.0.113.7", full.Entries}, {"198.51.100.9", p.Entries}} {
+		rec, body := confirm(c[0], c[1])
+		wantRefused(t, rec, http.StatusConflict, api)
+		if body["error"] != entriesChanged {
+			t.Errorf("cidrs %q: error = %v", c[0], body["error"])
+		}
+	}
+	// A picked entry gone from the source rule since the preview.
+	fe.ips = ips[1:]
+	rec, body := confirm("203.0.113.7", p.Entries)
+	wantRefused(t, rec, http.StatusConflict, api)
+	if body["error"] != entriesChanged {
+		t.Errorf("gone entry: error = %v", body["error"])
+	}
+	fe.ips = ips
+	if store.Revision() != rev {
+		t.Fatal("a refused confirmation saved")
+	}
+	rec, body = confirm("203.0.113.7", p.Entries)
+	wantOK(t, rec, body, api)
+	if got := store.Snapshot().Rules[0].Static; !reflect.DeepEqual(got, []StaticEntry{{CIDR: "203.0.113.7/32", Note: "office"}}) {
+		t.Errorf("r1 statics = %+v", got)
+	}
+}
+
+func TestCopyManualRefusesAPickNotInTheEntries(t *testing.T) {
+	api, store, _ := copyAPI(t, []WhitelistEntry{{IP: "203.0.113.7", Comment: "office"},
+		{IP: "203.0.113.50", Comment: MarkerPrefix + "b.example.com"}})
+	rev := store.Revision()
+	// Unknown, and managed by the plugin: neither is a manual entry.
+	for _, ip := range []string{"192.0.2.77", "203.0.113.50"} {
+		rec, body := post(api.handlePreview, url.Values{"op": {"copy_manual"}, "from_rule": {"r2"}, "rule_id": {"r1"}, "cidrs": {ip}})
+		wantRefused(t, rec, http.StatusBadRequest, api)
+		if want := `not in the manual entries of rule "r2": ` + ip; body["error"] != want {
+			t.Errorf("error = %v, want %q", body["error"], want)
+		}
+	}
+	rec, _ := post(api.handlePreview, url.Values{"op": {"copy_manual"}, "from_rule": {"r2"}, "rule_id": {"r1"}, "cidrs": {" , "}})
+	wantRefused(t, rec, http.StatusBadRequest, api)
+	if store.Revision() != rev {
+		t.Error("a refused pick changed the store")
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// The panel picks manual entries by their stored form: two spellings of one
+// address are two rows, and ticking one takes that entry alone, its comment
+// included, and binds the confirmation to it.
+func TestCopyManualPicksOneOfTwoSpellings(t *testing.T) {
+	ips := []WhitelistEntry{{IP: "198.51.100.9", Comment: "short"}, {IP: "198.51.100.9/32", Comment: "long"},
+		{IP: "2001:db8::1", Comment: "bare"}}
+	api, store, _ := copyAPI(t, ips)
+	full := previewOf(t, api, url.Values{"op": {"copy_manual"}, "from_rule": {"r2"}, "rule_id": {"r1"}})
+	want := []ManualEntry{{Stored: "198.51.100.9", CIDR: "198.51.100.9/32", Note: "short"},
+		{Stored: "198.51.100.9/32", CIDR: "198.51.100.9/32", Note: "long"}}
+	if !reflect.DeepEqual(full.Manual, want) {
+		t.Errorf("manual = %+v, want %+v (the bare IPv6 is skipped, not listed)", full.Manual, want)
+	}
+	pick := func(cidrs string) previewBody {
+		return previewOf(t, api, url.Values{"op": {"copy_manual"}, "from_rule": {"r2"}, "rule_id": {"r1"}, "cidrs": {cidrs}})
+	}
+	long, short := pick("198.51.100.9/32"), pick("198.51.100.9")
+	if !reflect.DeepEqual(long.Copy.Added.Static, []StaticEntry{{CIDR: "198.51.100.9/32", Note: "long"}}) ||
+		!reflect.DeepEqual(short.Copy.Added.Static, []StaticEntry{{CIDR: "198.51.100.9/32", Note: "short"}}) {
+		t.Errorf("added: long %+v, short %+v", long.Copy.Added.Static, short.Copy.Added.Static)
+	}
+	if long.Entries == short.Entries {
+		t.Error("two spellings picked apart share a fingerprint")
+	}
+	confirm := func(cidrs, entries string) (*httptest.ResponseRecorder, map[string]any) {
+		return post(api.handleCopy("copy_manual"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"},
+			"revision": {long.Revision}, "entries": {entries}, "cidrs": {cidrs}})
+	}
+	rev := store.Revision()
+	rec, body := confirm("198.51.100.9", long.Entries)
+	wantRefused(t, rec, http.StatusConflict, api)
+	if body["error"] != entriesChanged || store.Revision() != rev {
+		t.Errorf("the other spelling under this one's fingerprint: %v", body["error"])
+	}
+	rec, body = confirm("198.51.100.9/32", long.Entries)
+	wantOK(t, rec, body, api)
+	if got := store.Snapshot().Rules[0].Static; !reflect.DeepEqual(got, []StaticEntry{{CIDR: "198.51.100.9/32", Note: "long"}}) {
+		t.Errorf("r1 statics = %+v", got)
+	}
+}
+
+// A blank item in copy_manual's cidrs is refused like a blank in the JSON
+// lists, not dropped.
+func TestCopyManualRefusesABlankPick(t *testing.T) {
+	api, _, _ := copyAPI(t, []WhitelistEntry{{IP: "203.0.113.7", Comment: "office"}})
+	for _, cidrs := range []string{"203.0.113.7,", "203.0.113.7, ,", ",203.0.113.7"} {
+		rec, body := post(api.handlePreview, url.Values{"op": {"copy_manual"}, "from_rule": {"r2"}, "rule_id": {"r1"}, "cidrs": {cidrs}})
+		wantRefused(t, rec, http.StatusBadRequest, api)
+		if s, _ := body["error"].(string); !strings.Contains(s, "empty") {
+			t.Errorf("cidrs %q: error = %q", cidrs, s)
+		}
 	}
 }

@@ -90,6 +90,20 @@ function templateName(id, templates) {
     return t ? t.name : "unknown template " + id;
 }
 
+// The templates an owner (a rule's config or a template) reaches through any
+// depth of nesting, as [{id, name}] in the order of the walk: where a Move
+// can send its sources without changing what it applies. A reference to a
+// template that no longer exists is skipped, and so is selfId (a template
+// owner reached back through a cycle).
+function templatesReachedBy(owner, templates, selfId) {
+    const out = [];
+    reachableTemplates((owner && owner.templates) || [], templates).forEach(id => {
+        const t = templateById(templates, id);
+        if (t && id !== selfId) out.push({ id: t.id, name: t.name });
+    });
+    return out;
+}
+
 // What the attach control offers a target: the templates and providers it
 // does not have yet, never the template being edited itself. value is
 // "template:<id>" or "provider:<id>".
@@ -112,6 +126,6 @@ function renderAttachMenu(choices) {
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         attachChoices, reachableTemplates, reachableSources, templateReaches, templateById, providerName,
-        renderAttachMenu, templateName,
+        renderAttachMenu, templateName, templatesReachedBy,
     };
 }

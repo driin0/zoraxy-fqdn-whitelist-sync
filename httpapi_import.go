@@ -87,13 +87,17 @@ func (a *APIServer) importOf(r *http.Request) (Op, *ImportReport, error) {
 	default:
 		return nil, nil, errors.New("with_settings must be 1 or empty")
 	}
+	pick, err := pickOf(r, false)
+	if err != nil {
+		return nil, nil, err
+	}
 	u, err := NewUnroutableSet(a.Store.Snapshot().UnroutableCIDRs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("unroutable_cidrs: %w", err)
 	}
 	file, skipped, shortened := parsed.Sanitise(u)
 	report := &ImportReport{Skipped: skipped, ShortenedNotes: shortened}
-	return OpImport(file, scope, fromRule, target, withSettings, report), report, nil
+	return OpImportPicked(file, scope, fromRule, target, pick, withSettings, report), report, nil
 }
 
 // handleImportPreview answers what importing the file would do, with the

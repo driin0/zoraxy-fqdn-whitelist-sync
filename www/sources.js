@@ -9,20 +9,23 @@
 // and the server's error texts are drawn through esc(); nothing here touches
 // the DOM or jQuery. app.js draws the HTML and wires the menus.
 //
-// In the browser html.js, statics.js, templates.js and nav.js are globals
-// loaded before this file; under node they are required.
+// In the browser html.js, selection.js, statics.js, templates.js and nav.js
+// are globals loaded before this file; under node they are required.
 
 const srcDeps = (typeof module !== "undefined" && module.exports)
-    ? Object.assign({}, require("./html.js"), require("./statics.js"), require("./templates.js"), require("./nav.js"))
+    ? Object.assign({}, require("./html.js"), require("./selection.js"), require("./statics.js"), require("./templates.js"), require("./nav.js"))
     : null;
+const srcSelCell = (t, k, sel, c, n) => (srcDeps ? srcDeps.selCellHTML : selCellHTML)(t, k, sel, c, n);
 const srcEsc = s => (srcDeps ? srcDeps.esc : esc)(s);
 const srcStaticStatus = (c, r) => (srcDeps ? srcDeps.staticStatus : staticStatus)(c, r);
 const srcStaticCells = (s, r) => (srcDeps ? srcDeps.staticCells : staticCells)(s, r);
+const srcCanonical = c => (srcDeps ? srcDeps.canonicalStatic : canonicalStatic)(c);
 const srcReachable = (ids, t) => (srcDeps ? srcDeps.reachableSources : reachableSources)(ids, t);
 const srcTemplateById = (t, id) => (srcDeps ? srcDeps.templateById : templateById)(t, id);
 const srcProviderName = (id, a) => (srcDeps ? srcDeps.providerName : providerName)(id, a);
 const srcWorst = l => (srcDeps ? srcDeps.worstState : worstState)(l);
 const srcHref = r => (srcDeps ? srcDeps.routeHref : routeHref)(r);
+const srcReachedBy = (o, t, self) => (srcDeps ? srcDeps.templatesReachedBy : templatesReachedBy)(o, t, self);
 
 function srcPlural(n, one, many) { return n + " " + (n === 1 ? one : many); }
 
@@ -247,12 +250,20 @@ function templateRowModel(id, templates, res, available, now) {
 // The rows of the table, in order: attached templates, then the rule's own
 // FQDNs, providers and statics, each in config order. Every row has a state in
 // the fixed vocabulary (a template's is its aggregate).
+// A template row also says whether it brings one of the rule's own sources
+// (absorbable: its ⋯ offers to remove them here), and an own source whether
+// the rule reaches a template to move it into (canMove).
 function sourcesTableModel(cfg, res, templates, available, now) {
     const c = cfg || {};
-    const rows = (c.templates || []).map(id => templateRowModel(id, templates, res, available, now));
+    const rows = (c.templates || []).map(id => {
+        const row = templateRowModel(id, templates, res, available, now);
+        row.absorbable = !row.missing && ownDuplicateCount(c, id, templates) > 0;
+        return row;
+    });
+    const canMove = srcReachedBy(c, templates, null).length > 0;
     const own = (kind, value, note) => {
         const status = sourceStatus({ kind: kind, value: value, note: note }, res, available, now);
-        rows.push({ kind: kind, value: value, note: note || "", name: kind === "provider" ? status.name : value, status: status, state: status.state });
+        rows.push({ kind: kind, value: value, note: note || "", name: kind === "provider" ? status.name : value, status: status, state: status.state, canMove: canMove });
     };
     (c.fqdns || []).forEach(f => own("fqdn", f, ""));
     (c.providers || []).forEach(p => own("provider", p, ""));
@@ -262,67 +273,74 @@ function sourcesTableModel(cfg, res, templates, available, now) {
 
 // --- the row menu -----------------------------------------------------------------
 
-// What a row's ⋯ offers: Remove for a source, and Edit note first for a static
-// (the rule's own, or a template's on its page: a static a rule reaches through
-// a template has no ⋯ at all); Open, Detach and Unpack here
-// for a template (on a rule and on a parent template's page alike), Detach
-// only for one that no longer exists. "templatePage" is the template page's
-// own ⋯, next to its name: Rename, Export (the template and every template it
-// reaches, io.js), Unpack everywhere and Delete.
-function rowActions(kind, missing) {
+// What a row's ⋯ offers. An own source (the rule's, or a template's on its
+// page: a source a rule reaches through a template has no ⋯ at all): Add to
+// template and Move to template, then Edit note for a static, then Remove.
+// Move is disabled, saying why, when the owner reaches no template
+// (opts.canMove false). A template (on a rule and on a parent template's page
+// alike): Open, Detach and Unpack here, and Remove duplicates when it brings
+// one of the owner's own sources (opts.absorbable); Detach only for one that
+// no longer exists. "templatePage" is the template page's own ⋯, next to its
+// name: Rename, Export (the template and every template it reaches, io.js),
+// Unpack everywhere and Delete.
+function rowActions(kind, missing, opts) {
+    const o = opts || {};
     if (kind === "templatePage") {
         return [{ value: "rename", label: "Rename" }, { value: "export", label: "Export" },
             { value: "unpack_all", label: "Unpack everywhere and delete" },
             { value: "delete", label: "Delete" }];
     }
     if (kind === "template") {
-        return missing ? [{ value: "detach", label: "Detach" }]
-            : [{ value: "open", label: "Open" }, { value: "detach", label: "Detach" }, { value: "unpack", label: "Unpack here" }];
+        if (missing) return [{ value: "detach", label: "Detach" }];
+        const acts = [{ value: "open", label: "Open" }, { value: "detach", label: "Detach" }, { value: "unpack", label: "Unpack here" }];
+        if (o.absorbable) acts.push({ value: "absorb", label: "Remove duplicates of this template's sources" });
+        return acts;
     }
-    if (kind === "static") return [{ value: "edit_note", label: "Edit note" }, { value: "remove", label: "Remove" }];
-    return [{ value: "remove", label: "Remove" }];
+    const move = { value: "move_to_template", label: "Move to template…" };
+    if (o.canMove === false) { move.disabled = true; move.reason = NO_MOVE_TARGET; }
+    const acts = [{ value: "add_to_template", label: "Add to template…" }, move];
+    if (kind === "static") acts.push({ value: "edit_note", label: "Edit note" });
+    acts.push({ value: "remove", label: "Remove" });
+    return acts;
 }
 
+// Why Move is unavailable: the bar's reason and the row menu's.
+const NO_MOVE_TARGET = "no template to move into";
+
+// A disabled item cannot be picked (Semantic skips it) and says why in its
+// title.
 function rowMenuItemsHTML(actions) {
-    return (actions || []).map(a => '<div class="item" data-value="' + srcEsc(a.value) + '">' + srcEsc(a.label) + "</div>").join("");
+    return (actions || []).map(a => a.disabled
+        ? '<div class="disabled item" data-value="' + srcEsc(a.value) + '" title="' + srcEsc(a.reason || "") + '">' + srcEsc(a.label) + "</div>"
+        : '<div class="item" data-value="' + srcEsc(a.value) + '">' + srcEsc(a.label) + "</div>").join("");
 }
 
-// The menu's own confirmation, which replaces its items: "Remove
-// nb.example.net?" then the action and Cancel. No browser dialog (the sandbox
-// has no allow-modals).
-function rowConfirmItemsHTML(action, name) {
-    const verb = action === "detach" ? "Detach" : "Remove";
-    return '<div class="header">' + srcEsc(verb + " " + name + "?") + "</div>" +
-        '<div class="item" data-value="confirm"><span class="ui red text">' + verb + "</span></div>" +
-        '<div class="item" data-value="cancel">Cancel</div>';
-}
-
-// What picking value does, given the action awaiting confirmation (pending,
-// or null): {confirm: action} shows the menu's confirmation, {run: action}
-// does it, {close: true} closes the menu. Open, Rename and Delete need no
-// confirmation in the menu: Delete is previewed, and so is every change on a
-// template's page (previewed), where the preview is Remove's and Detach's
-// confirmation and a second one in the menu would ask twice. The unpacks
-// and the rule's ⋯ (copy.js) open their own dialog, which is the question.
-// The two exports only download a file: nothing to ask.
+// What picking value does: {dialog: action} for Remove and Detach, which close
+// the menu and ask in the panel's dialog (no confirmation inside
+// a menu); {run: action} for every other item, each of which
+// opens its own dialog or needs none; {close: true} for anything else.
 const ROW_RUN_AT_ONCE = ["open", "rename", "delete", "unpack", "unpack_all", "copy_sources", "copy_manual", "template_from_rule",
-    "export", "export_rule", "edit_note"];
+    "export", "export_rule", "edit_note", "add_to_template", "move_to_template", "absorb"];
 
-function rowMenuPick(value, pending, previewed) {
+function rowMenuPick(value) {
+    if (value === "remove" || value === "detach") return { dialog: value };
     if (ROW_RUN_AT_ONCE.indexOf(value) >= 0) return { run: value };
-    if (value === "remove" || value === "detach") return previewed ? { run: value } : { confirm: value };
-    if (value === "confirm" && pending) return { run: pending };
     return { close: true };
 }
 
-// The request a confirmed Remove sends for a source of the rule; null for a
-// template, which is detached through its preview instead.
-function rowRemoveRequest(kind, value, ruleId) {
-    if (kind === "fqdn") return { endpoint: "./api/fqdn/remove", params: { rule_id: ruleId, fqdn: value }, done: "FQDN removed" };
-    if (kind === "provider") return { endpoint: "./api/provider/remove", params: { rule_id: ruleId, provider: value }, done: "Provider removed" };
-    if (kind === "static") return { endpoint: "./api/static/remove", params: { rule_id: ruleId, cidr: value }, done: "Static address removed" };
-    return null;
+// The dialog Remove and Detach open: its title (plain text: openDialog sets it
+// with .text()), one line saying what happens (HTML, escaped), and the verb of
+// its red button. Remove's is the multi-row removal's with one row
+// (copy.js removeDialog); Detach's is followed by its preview.
+function rowDialog(action, name) {
+    if (action === "detach") {
+        return { title: "Detach " + name + "?", body: "<p>Its sources stop applying here.</p>", verb: "Detach" };
+    }
+    return { title: "Remove " + name + "?", body: "<p>" + srcEsc(REMOVE_LINE_ONE) + "</p>", verb: "Remove" };
 }
+
+const REMOVE_LINE_ONE = "Its addresses are revoked on the next cycle unless another source wants them.";
+const REMOVE_LINE_MANY = "Their addresses are revoked on the next cycle unless another source wants them.";
 
 // The ⋯ of a row: a Semantic dropdown, reachable with Tab and operated with
 // the arrow keys and Enter once app.js initialises it. Its label names the row.
@@ -335,7 +353,7 @@ function rowMenuHTML(row) {
         ' data-kind="' + srcEsc(row.kind) + '" data-value="' + srcEsc(row.value) + '" data-name="' + srcEsc(row.name) + '"' +
         (row.missing ? ' data-missing="true"' : "") + ">" +
         '<i class="ellipsis horizontal icon"></i>' +
-        '<div class="left menu">' + rowMenuItemsHTML(rowActions(row.kind, row.missing)) + "</div></div>";
+        '<div class="left menu">' + rowMenuItemsHTML(rowActions(row.kind, row.missing, { absorbable: row.absorbable, canMove: row.canMove })) + "</div></div>";
 }
 
 // --- rendering ----------------------------------------------------------------------
@@ -358,10 +376,11 @@ const STATE_CELL = {
 // One source row. sub is the secondary line under the name (HTML, escaped by
 // its builder); actions the ⋯ cell (empty for a template's own sources, which
 // are edited on the template's page); keyPrefix keeps a template's copy of a
-// source apart from the rule's own when its address list is opened.
+// source apart from the rule's own when its address list is opened; selCell
+// the row's first cell (selCellHTML), empty when not given.
 function sourceRowHTML(src, name, st, sub, actions, opts) {
     const o = opts || {};
-    return '<tr class="srcRow' + (o.child ? " srcChild" : "") + '">' +
+    return '<tr class="srcRow' + (o.child ? " srcChild" : "") + '">' + (o.selCell || srcSelCell("", "", false, false)) +
         '<td><i class="' + SOURCE_ICON[src.kind] + ' icon"></i> ' + srcEsc(name) +
         (sub ? '<div class="graceNote">' + sub + "</div>" : "") + st.note + "</td>" +
         "<td>" + addressListHTML((o.keyPrefix || "") + src.kind + ":" + src.value, st.addrs, SOURCE_NOUN[src.kind], o.expanded) + "</td>" +
@@ -426,7 +445,7 @@ function templateRowHTML(row, opts) {
         const c = STATE_CELL[row.state] || STATE_CELL.pending;
         status = '<td class="' + c[0] + '">' + statusLabel(c[1], c[2]) + "</td>";
     }
-    let html = '<tr class="srcRow tplRow">' +
+    let html = '<tr class="srcRow tplRow">' + srcSelCell("", "", false, false) +
         "<td>" + toggle + '<i class="violet clone outline icon"></i> ' + name +
         '<div class="graceNote">' + sub + "</div></td>" +
         "<td>" + (row.addresses > 0 ? srcPlural(row.addresses, "address", "addresses") : '<span class="muted">—</span>') + "</td>" +
@@ -445,30 +464,102 @@ function templateRowHTML(row, opts) {
     return html;
 }
 
+// --- the selection --------------------------------------------------------------
+
+// A source's key in a sources table's selection: kind and value, since an FQDN
+// and a provider id could be spelled alike.
+function sourceSelKey(kind, value) { return kind + ":" + value; }
+
+// What a source's box is read as: what its row shows, a provider said to be
+// one ("Cloudflare (provider)"), since its name alone could be anything.
+function sourceSelName(kind, name) { return kind === "provider" ? name + " (provider)" : String(name); }
+
+// The rows a sources table's selection walks, in the table's order: the
+// owner's templates first, never selectable, then its own FQDNs, providers
+// and statics. owner is a rule's config or a template; both tables draw
+// their rows in this order. The sources a template row expands into are not
+// the owner's and have no key.
+function sourceSelRows(owner) {
+    const o = owner || {};
+    return (o.templates || []).map(id => ({ key: sourceSelKey("template", id), selectable: false }))
+        .concat((o.fqdns || []).map(f => ({ key: sourceSelKey("fqdn", f), selectable: true })))
+        .concat((o.providers || []).map(p => ({ key: sourceSelKey("provider", p), selectable: true })))
+        .concat((o.static || []).map(st => ({ key: sourceSelKey("static", st.cidr), selectable: true })));
+}
+
+// What the bar of a sources table offers on the selected sources. Move needs
+// a template the owner reaches (canMove), and says so when there is none.
+function sourcesSelActions(canMove) {
+    const move = { id: "move_to_template", label: "Move to template", short: "Move…", icon: "share", enabled: !!canMove };
+    if (!canMove) move.reason = NO_MOVE_TARGET;
+    return [
+        { id: "add_to_template", label: "Add to template", short: "Add…", icon: "plus", enabled: true },
+        move,
+        { id: "remove", label: "Remove", short: "Remove", icon: "trash alternate outline", enabled: true },
+    ];
+}
+
+// The owner's own sources the keys select, in the table's order, as the
+// dialogs list them: [{kind, value, note, name}], a provider by its name. A
+// key the owner no longer has is dropped.
+function selectedSources(keys, owner, available) {
+    const o = owner || {};
+    const has = k => (keys && typeof keys.has === "function") ? keys.has(k) : (keys || []).indexOf(k) >= 0;
+    const out = [];
+    (o.fqdns || []).forEach(f => { if (has(sourceSelKey("fqdn", f))) out.push({ kind: "fqdn", value: f, note: "", name: f }); });
+    (o.providers || []).forEach(p => {
+        if (has(sourceSelKey("provider", p))) out.push({ kind: "provider", value: p, note: "", name: srcProviderName(p, available) });
+    });
+    (o.static || []).forEach(st => {
+        if (has(sourceSelKey("static", st.cidr))) out.push({ kind: "static", value: st.cidr, note: st.note || "", name: st.cidr });
+    });
+    return out;
+}
+
+// How many of the owner's own sources template id already brings, nested
+// templates included: the panel's own count, from the state, which decides
+// whether the template's ⋯ offers to remove them. Statics are compared by
+// canonical form, as the server compares them. The dialog asks the server
+// (api/template/duplicates) for the list it acts on.
+function ownDuplicateCount(owner, id, templates) {
+    const o = owner || {};
+    const key = (kind, value) => kind + "\u0000" + (kind === "static" ? srcCanonical(value) : value);
+    const brought = new Set(srcReachable([id], templates).map(s => key(s.kind, s.value)));
+    const own = (o.fqdns || []).map(f => key("fqdn", f))
+        .concat((o.providers || []).map(p => key("provider", p)))
+        .concat((o.static || []).map(st => key("static", st.cidr)));
+    return own.filter(k => brought.has(k)).length;
+}
+
 // The whole tbody. opts: expandedTemplates (ids of open template rows),
-// expanded (open address lists), unreachable (the plugin did not answer: an empty list is unknown, not empty).
+// expanded (open address lists), unreachable (the plugin did not answer: an
+// empty list is unknown, not empty), selected (the keys selected, a Set).
+// Every row starts with the selection cell, a box on the rule's own sources.
 function renderSourcesTable(model, opts) {
     const o = opts || {};
     const rows = (model && model.rows) || [];
+    const selected = o.selected || new Set();
     if (rows.length === 0) {
         // "Nothing configured" and "we cannot ask" look identical from here,
         // and only one of them is a green tick.
         return o.unreachable
-            ? '<tr><td colspan="4"><i class="exclamation triangle icon"></i> Cannot reach the plugin — this list is unknown, not empty.</td></tr>'
-            : '<tr><td colspan="4"><i class="green check circle icon"></i> Nothing synced for this rule yet. Add an FQDN, a provider, a static address or a template above.</td></tr>';
+            ? '<tr><td colspan="5"><i class="exclamation triangle icon"></i> Cannot reach the plugin — this list is unknown, not empty.</td></tr>'
+            : '<tr><td colspan="5"><i class="green check circle icon"></i> Nothing synced for this rule yet. Add an FQDN, a provider, a static address or a template above.</td></tr>';
     }
     return rows.map(row => {
         if (row.kind === "template") return templateRowHTML(row, o);
         const sub = row.kind === "static" ? staticSub(row.note, o.noteEditing === row.value, row.value) : "";
-        return sourceRowHTML(row, row.name, row.status, sub, rowMenuHTML(row), { expanded: o.expanded });
+        const key = sourceSelKey(row.kind, row.value);
+        return sourceRowHTML(row, row.name, row.status, sub, rowMenuHTML(row),
+            { expanded: o.expanded, selCell: srcSelCell("rule", key, true, selected.has(key), sourceSelName(row.kind, row.name)) });
     }).join("");
 }
 
-// A static address's own row, as the table draws it.
+// A static address's own row, as the table draws it, unselected.
 function renderStaticRow(s, res) {
     const st = staticRowStatus(s, res);
     return sourceRowHTML({ kind: "static", value: s.cidr }, s.cidr, st, staticSub(s.note),
-        rowMenuHTML({ kind: "static", value: s.cidr, name: s.cidr }), {});
+        rowMenuHTML({ kind: "static", value: s.cidr, name: s.cidr }), { selCell: srcSelCell("rule", sourceSelKey("static", s.cidr), true, false, s.cidr) });
 }
 
 if (typeof module !== "undefined" && module.exports) {
@@ -476,7 +567,9 @@ if (typeof module !== "undefined" && module.exports) {
         statusLabel, shortenAddress, addressListHTML, offlineNote,
         fqdnStatus, providerStatus, sourceStatus, effectiveSources,
         templateRowModel, sourcesTableModel, renderSourcesTable, renderStaticRow,
-        rowActions, noteEditorHTML, noteEditorKey, tableBusy, rowMenuItemsHTML, rowConfirmItemsHTML, rowMenuPick, rowRemoveRequest, rowMenuHTML,
+        sourceSelKey, sourceSelName, sourceSelRows, sourcesSelActions,
+        selectedSources, ownDuplicateCount, NO_MOVE_TARGET, REMOVE_LINE_ONE, REMOVE_LINE_MANY,
+        rowActions, noteEditorHTML, noteEditorKey, tableBusy, rowMenuItemsHTML, rowMenuPick, rowDialog, rowMenuHTML,
         SOURCE_ICON, SOURCE_NOUN,
     };
 }
