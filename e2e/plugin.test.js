@@ -290,6 +290,17 @@ test("a static deleted in Zoraxy is restored and reported", opts, async () => {
     assert.deepStrictEqual(find(await zx.whitelist(RULE), "10.50.0.9/32"), []);
 });
 
+// Zoraxy forwards /term to whoever opens the panel, and the SDK exits on it.
+// restartWith below is the other half: Zoraxy's own stop still ends it cleanly.
+test("a link to /term opened in the browser does not stop the plugin", opts, async () => {
+    const before = await state();
+    const resp = await zx.pluginGet(PLUGIN_ID, "/term", { raw: true });
+    assert.strictEqual(resp.status, 403);
+    await sleep(500);
+    assert.strictEqual((await state()).last_run >= before.last_run, true);
+    assert.doesNotMatch(zx.log, /Whitelist Sync terminating/);
+});
+
 // The instance started from a schema 1 config; the static writes above saved
 // it, and a save stamps the schema this binary writes.
 test("the saved config carries schema 4", opts, async () => {
@@ -311,6 +322,7 @@ test("the saved config carries schema 4", opts, async () => {
 async function restartWith(cfg) {
     await zx.post("/api/plugins/disable", { plugin_id: PLUGIN_ID });
     assert.strictEqual(await pluginEnabled(), false, "the plugin is still enabled after disable");
+    assert.match(zx.log, /Whitelist Sync terminating/, "Zoraxy's stop did not reach the plugin's handler");
     writeFileSync(join(zx.dir, "plugins", FOLDER, "config.json"), JSON.stringify(cfg, null, 2));
     await zx.post("/api/plugins/enable", { plugin_id: PLUGIN_ID });
     return firstCycle(st => st.schema_too_new === (cfg.schema > 4));
