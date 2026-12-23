@@ -9,7 +9,9 @@
  * name is NXDOMAIN, which the plugin treats as authoritative: no grace.
  *
  * `answers` is read on every query, never copied, so a test can change what a
- * name resolves to by assigning to the object it passed in.
+ * name resolves to by assigning to the object it passed in. A name mapped to
+ * SILENT gets no reply at all: the resolver times out, which the plugin reads
+ * as an unknown answer — the case its grace window is for.
  */
 
 const dgram = require("node:dgram");
@@ -17,6 +19,7 @@ const dgram = require("node:dgram");
 const TYPE_A = 1;
 const CLASS_IN = 1;
 const RCODE_NXDOMAIN = 3;
+const SILENT = Symbol("silent");
 
 // parseQuestion returns the queried name (lower case, no trailing dot), its
 // type, and the offset just past the question, or null for a packet that is
@@ -45,6 +48,7 @@ function respond(msg, answers) {
     const q = parseQuestion(msg);
     if (!q) return null;
     const known = Object.prototype.hasOwnProperty.call(answers, q.name);
+    if (known && answers[q.name] === SILENT) return null;
     const records = known && q.qtype === TYPE_A ? [].concat(answers[q.name]) : [];
 
     const header = Buffer.alloc(12);
@@ -88,4 +92,4 @@ function startFakeDNS(answers) {
     });
 }
 
-module.exports = { startFakeDNS };
+module.exports = { startFakeDNS, SILENT };

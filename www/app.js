@@ -10,6 +10,9 @@
 let rulesCache = [];   // Zoraxy access rules: [{id,name,whitelist_enabled}]
 let stateCache = null; // {interval_seconds,last_run,rules,results}
 let currentRule = "default";
+// The template being edited, or null for the rule view. While it is set the
+// right column is the template editor and every change is previewed first.
+let currentTemplate = null;
 // Two different failures, two flags. /api/state is served from the plugin's
 // own memory, so it failing means the plugin is gone; /api/rules proxies to
 // Zoraxy's access API and answers 502 when *that* is down (httpapi.go), with
@@ -19,9 +22,13 @@ let currentRule = "default";
 let unreachable = null;      // /api/state did not answer: the plugin is gone
 let rulesUnavailable = null; // /api/rules did not answer: Zoraxy's rule API is
 
+// Zoraxy's msgbox writes its message with .html() into the parent admin
+// page, which is not sandboxed. Server texts carry operator input (a refused
+// template name, an address), so the message is escaped here, once: every
+// caller passes plain text.
 function notify(msg, ok) {
     if (window.parent && window.parent.msgbox) {
-        window.parent.msgbox(msg, ok !== false);
+        window.parent.msgbox(esc(msg), ok !== false);
     }
 }
 
@@ -64,17 +71,21 @@ function apiGet(url, onOk, onFail) {
 // "parsererror", and reading xhr.responseJSON directly turns that into the
 // caller's generic failMsg. The operator was told "Save failed" and left to
 // wonder, when the fix is to reload the page.
-function apiPost(url, data, onOk, failMsg) {
+// onFail, when given, runs after the failure is reported: the confirmation
+// panel closes on it, so a refused or stale confirmation never stays on screen
+// looking as though it could still be confirmed.
+function apiPost(url, data, onOk, failMsg, onFail) {
     $.cjax({
         url: url, method: "POST", data: data,
         success: function (resp) {
             const err = apiError(resp);
-            if (err) { notify(err, false); return; }
+            if (err) { notify(err, false); if (onFail) onFail(err); return; }
             onOk(resp);
         },
         error: function (xhr, textStatus) {
             const err = apiErrorFromXHR(xhr, textStatus);
             notify(err === "no answer from the plugin" ? failMsg : err, false);
+            if (onFail) onFail(err);
         },
     });
 }
@@ -82,6 +93,11 @@ function apiPost(url, data, onOk, failMsg) {
 function ruleInfo(id) { return rulesCache.find(r => r.id === id); }
 function cfgRule(id) { return ((stateCache && stateCache.rules) || []).find(r => r.rule_id === id); }
 function resultFor(id) { return ((stateCache && stateCache.results) || []).find(r => r.RuleID === id); }
+function stateTemplates() { return (stateCache && stateCache.templates) || []; }
+function stateProviders() { return (stateCache && stateCache.available_providers) || []; }
+function editedTemplate() { return currentTemplate ? stateTemplates().find(t => t.id === currentTemplate) : null; }
+// What a change applies to: the template being edited, or the selected rule.
+function editTarget() { return currentTemplate ? { template_id: currentTemplate } : { rule_id: currentRule }; }
 
 // Match Zoraxy's native rule icons: yellow star = default, green filter = whitelist-only.
 function ruleIcon(r) {
@@ -97,7 +113,7 @@ function populateRuleDropdown() {
     });
     $("#ruleSelector").dropdown({
         onChange: function (val) {
-            if (val) { currentRule = val; renderCurrent(); }
+            if (val) { currentRule = val; currentTemplate = null; renderCurrent(); }
         }
     });
     const ids = rulesCache.map(r => r.id);
@@ -303,7 +319,14 @@ function renderProviderRow($t, id, status) {
 }
 
 function renderTable() {
+    const tpl = editedTemplate();
+    if (tpl) {
+        $("#templateTable").html(renderTemplateEditorRows(tpl, stateTemplates(), stateProviders()));
+        return;
+    }
     const cfg = cfgRule(currentRule);
+    $("#appliedSets").html(renderAppliedSets(cfg || {}, stateTemplates()));
+    const appliedTemplates = (cfg && cfg.templates) || [];
     const res = resultFor(currentRule) || {};
     const resolved = res.Resolved || {};
     const grace = res.Grace || {};
@@ -314,14 +337,17 @@ function renderTable() {
     const configuredProviders = (cfg && cfg.providers) || [];
     const statics = (cfg && cfg.static) || [];
 
-    applyHowtoDefault(currentRule, fqdns.length === 0 && configuredProviders.length === 0 && statics.length === 0);
+    const noOwnSources = fqdns.length === 0 && configuredProviders.length === 0 && statics.length === 0;
+    applyHowtoDefault(currentRule, noOwnSources && appliedTemplates.length === 0);
 
-    if (fqdns.length === 0 && configuredProviders.length === 0 && statics.length === 0) {
+    if (noOwnSources) {
         // "Nothing configured" and "we cannot ask" look identical from here,
         // and only one of them is a green tick.
         $t.append(unreachable
             ? '<tr><td colspan="4"><i class="exclamation triangle icon"></i> Cannot reach the plugin — this list is unknown, not empty.</td></tr>'
-            : '<tr><td colspan="4"><i class="green check circle icon"></i> Nothing synced for this rule yet. Add an FQDN, a provider or a static address above.</td></tr>');
+            : appliedTemplates.length > 0
+                ? '<tr><td colspan="4"><span class="muted">No sources of its own: this rule\'s whitelist comes from its applied templates — see All entries on this rule below.</span></td></tr>'
+                : '<tr><td colspan="4"><i class="green check circle icon"></i> Nothing synced for this rule yet. Add an FQDN, a provider, a static address or a template above.</td></tr>');
         return;
     }
 
@@ -366,9 +392,27 @@ function renderTable() {
     });
 }
 
+// The rule view or the template editor, the templates list and the attach
+// control: everything that depends on which of the two is selected.
+function renderMode() {
+    const tpl = editedTemplate();
+    $(".ruleOnly").toggle(!tpl);
+    $(".templateOnly").toggle(!!tpl);
+    if (tpl) {
+        $("#ruleTitle").text("Template: " + tpl.name);
+        if (!$("#templateNameInput").is(":focus")) $("#templateNameInput").val(tpl.name);
+    } else {
+        const info = ruleInfo(currentRule);
+        $("#ruleTitle").text(info ? info.name : currentRule);
+    }
+    const rules = (stateCache && stateCache.rules) || [];
+    $("#templateList").html(renderTemplateList(stateTemplates(), rules, tpl ? tpl.id : null));
+    const refs = tpl || cfgRule(currentRule) || {};
+    populateAttachDropdown(attachChoices(refs, stateTemplates(), stateProviders(), tpl ? tpl.id : null));
+}
+
 function renderCurrent() {
-    const info = ruleInfo(currentRule);
-    $("#ruleTitle").text(info ? info.name : currentRule);
+    renderMode();
     renderStatusMsg();
     renderTable();
     loadEntries();
@@ -422,60 +466,178 @@ function loadState() {
         if (!$("#providerIntervalInput").is(":focus")) {
             $("#providerIntervalInput").val(state.provider_interval_seconds);
         }
-        populateProviderDropdown(state.available_providers || []);
+        // A template deleted elsewhere (or by this panel) leaves the editor.
+        if (currentTemplate && !editedTemplate()) currentTemplate = null;
         $("#lastRun").text(state.last_run ? "Last sync: " + new Date(state.last_run).toLocaleString() : "No sync yet");
         // The first paint (loadRules) precedes this answer, so a message that
         // depends on the state — the schema-too-new banner — is drawn here.
+        renderMode();
         renderStatusMsg();
         renderTable();
     }, setUnreachable);
 }
 
-// The registry comes from /api/state, so the panel knows no provider by name
-// of its own and adding one never means editing this file.
+// The attach control lists the templates and providers the selected rule or
+// template does not have yet; the provider registry comes from /api/state, so
+// the panel knows no provider by name of its own.
 //
 // Unlike populateRuleDropdown, this runs on every 5s poll (loadState), not
 // once at startup, so it cannot unconditionally tear the control down and
-// rebuild it the way that one does: KnownProviders is a compile-time
-// constant, so in practice the id list never changes while the plugin is
-// running, and the guard below turns every poll after the first into a
-// no-op comparison instead of an init call that would fight the operator
-// for a menu they currently have open or a value they just picked.
-let providerDropdownIds = [];
-let providerDropdownReady = false;
+// rebuild it the way that one does: the guard below turns every poll whose
+// choices did not change into a no-op comparison instead of an init call that
+// would fight the operator for a menu they currently have open or a value
+// they just picked.
+let attachDropdownValues = [];
+let attachDropdownReady = false;
 
-function populateProviderDropdown(available) {
-    const ids = available.map(p => p.id);
-    if (providerDropdownReady && ids.length === providerDropdownIds.length &&
-        ids.every((id, i) => id === providerDropdownIds[i])) {
-        return; // the registry has not changed since the last draw
+function populateAttachDropdown(choices) {
+    const values = choices.map(c => c.value + "\u0000" + c.name);
+    if (attachDropdownReady && values.length === attachDropdownValues.length &&
+        values.every((v, i) => v === attachDropdownValues[i])) {
+        return; // nothing to offer has changed since the last draw
     }
-    providerDropdownIds = ids;
+    attachDropdownValues = values;
 
-    const current = providerDropdownReady ? $("#providerSelect").dropdown("get value") : null;
-    const $menu = $("#providerMenu").empty();
-    available.forEach(p => {
-        $menu.append(`<div class="item" data-value="${esc(p.id)}">${esc(p.name)}</div>`);
-    });
+    const current = attachDropdownReady ? $("#attachSelect").dropdown("get value") : null;
+    $("#attachMenu").html(renderAttachMenu(choices));
 
-    if (!providerDropdownReady) {
-        $("#providerSelect").dropdown();
-        providerDropdownReady = true;
+    if (!attachDropdownReady) {
+        $("#attachSelect").dropdown();
+        attachDropdownReady = true;
     } else {
         // The menu items changed under an already-initialised dropdown:
         // resync Semantic's internal item list instead of reinitialising,
         // which would reset any menu the operator has open right now.
-        $("#providerSelect").dropdown("refresh");
+        $("#attachSelect").dropdown("refresh");
     }
-    if (current && ids.includes(current)) {
-        $("#providerSelect").dropdown("set selected", current);
+    if (current && choices.some(c => c.value === current)) {
+        $("#attachSelect").dropdown("set selected", current);
+    } else {
+        $("#attachSelect").dropdown("clear");
     }
+}
+
+// --- confirmation panel and previews ------------------------------------
+//
+// Drawn in the page rather than as a modal: the frame is floored to the
+// panel's own height, so a fixed overlay centres itself in a box thousands of
+// pixels tall, and the sandbox (no allow-modals) silently answers confirm()
+// with false. The panel grows the content, and the existing floor follows.
+let dialogConfirm = null;
+let dialogSeq = 0; // which content the panel shows: a job's poll stops when it changes
+
+function openDialog(title, bodyHTML, confirmLabel, onConfirm) {
+    dialogSeq++;
+    $("#dialogTitle").text(title);
+    $("#dialogBody").html(bodyHTML);
+    dialogConfirm = onConfirm || null;
+    $("#dialogConfirmBtn").text(confirmLabel || "Confirm").toggle(!!onConfirm).prop("disabled", false);
+    $("#dialogCancelBtn").text(onConfirm ? "Cancel" : "Close");
+    $("#dialogPanel").show();
+    const el = document.getElementById("dialogPanel");
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: "start" });
+}
+
+function closeDialog() {
+    dialogSeq++;
+    dialogConfirm = null;
+    $("#dialogPanel").hide();
+    $("#dialogBody").empty();
+}
+
+// Every template-target change, attach, detach and template delete goes
+// through here: preview first, then confirm with the preview's revision, so
+// what is saved is what the operator read. A rule-target single source change
+// keeps the direct flow.
+function previewChange(op, params, endpoint, title, done) {
+    apiPost("./api/preview", $.extend({ op: op }, params), function (preview) {
+        openPreview(op, params, endpoint, title, preview, done);
+    }, "Preview failed");
+}
+
+function ruleNameOf(id) { const r = ruleInfo(id); return r ? r.name : null; }
+
+// An attach to a rule can adopt the manual entries equal to the template's
+// statics in the same confirmation: api/adopt saves the attach under the
+// preview's revision first, then queues the adoption. Any other change, or an
+// attach with nothing ticked, is saved as itself.
+function openPreview(op, params, endpoint, title, preview, done) {
+    const adoption = op === "attach" && params.rule_id ? { templateName: templateName(params.id, stateTemplates()) } : null;
+    openDialog(title, renderPreview(preview, { ruleName: ruleNameOf, adoption: adoption }), "Confirm", function () {
+        const cidrs = adoption
+            ? $("#dialogBody .adoptCidr:checked").map(function () { return $(this).attr("data-cidr"); }).get()
+            : [];
+        if (cidrs.length === 0) {
+            confirmChange(endpoint, params, preview.revision, done);
+            return;
+        }
+        apiPost("./api/adopt", { rule_id: params.rule_id, cidrs: cidrs.join(","), attach_template: params.id, revision: preview.revision },
+            function (resp) {
+                if (done) done();
+                loadState();
+                followJob(resp.job, "Attached and adopting on " + (ruleNameOf(params.rule_id) || params.rule_id),
+                    { ruleName: ruleNameOf, asked: cidrs });
+            }, "Save failed", closeDialog);
+    });
+}
+
+// A job runs on the sync loop between cycles; its outcomes are polled into
+// the panel until it is done. Outcomes name canonical forms, and so does
+// what the panel sends (the preview's and the rule view's canonical CIDRs),
+// so an asked CIDR missing from them is reported as such.
+const JOB_POLL_MS = 1000;
+const JOB_POLL_LIMIT = 120;
+// A failed read of api/job is retried this many times before the panel gives
+// up on it: one dropped request must not end the follow of a job that runs.
+const JOB_READ_RETRIES = 3;
+
+function followJob(id, title, opts) {
+    openDialog(title, renderJobOutcomes(null, opts), null, null);
+    const seq = dialogSeq;
+    let tries = 0;
+    let readFailures = 0;
+    const tick = function () {
+        if (seq !== dialogSeq) return; // the panel now shows something else
+        apiGet("./api/job?id=" + encodeURIComponent(id), function (st) {
+            if (seq !== dialogSeq) return;
+            readFailures = 0;
+            $("#dialogBody").html(renderJobOutcomes(st, opts));
+            if (st.state === "done") { loadState(); loadEntries(); return; }
+            if (++tries < JOB_POLL_LIMIT) {
+                setTimeout(tick, JOB_POLL_MS);
+            } else {
+                $("#dialogBody").append('<div class="muted">Still not run after two minutes: it runs before the next sync cycle; check the rule view then.</div>');
+            }
+        }, function (err) {
+            if (!err || seq !== dialogSeq) return;
+            if (++readFailures <= JOB_READ_RETRIES) {
+                setTimeout(tick, JOB_POLL_MS);
+            } else {
+                $("#dialogBody").html('<div class="muted"><i class="exclamation triangle icon"></i> Cannot read the job (' + esc(err) + ").</div>");
+            }
+        });
+    };
+    setTimeout(tick, 300);
+}
+
+function confirmChange(endpoint, params, revision, done) {
+    apiPost(endpoint, $.extend({}, params, { revision: revision }), function () {
+        closeDialog();
+        notify("Saved", true);
+        if (done) done();
+        loadState();
+    }, "Save failed", closeDialog);
 }
 
 $(function () {
     $("#addFqdnBtn").on("click", function () {
         const fqdn = $("#fqdnInput").val().trim();
         if (!currentRule || !fqdn) { notify("Enter a FQDN", false); return; }
+        if (currentTemplate) {
+            previewChange("source_add", { template_id: currentTemplate, kind: "fqdn", value: fqdn }, "./api/source/add",
+                "Add " + fqdn + " to " + editedTemplate().name, () => $("#fqdnInput").val(""));
+            return;
+        }
         apiPost("./api/fqdn/add", { rule_id: currentRule, fqdn: fqdn },
             () => { $("#fqdnInput").val(""); notify("FQDN added", true); loadState(); }, "Add failed");
     });
@@ -513,12 +675,18 @@ $(function () {
         // can turn off an access-control protection: it authorises every
         // resolved address, sentinels included. Only confirm the case that
         // actually changes something — clearing a list that was non-empty.
-        if (willBeEmpty && stored.length > 0 &&
-            !confirm("This clears the never-authorise list. Every address a name resolves to and every range a provider publishes, sentinel addresses like 192.0.2.1 included, will be authorised. Continue?")) {
+        // In the page, not with confirm(): the sandboxed frame has no
+        // allow-modals, so confirm() answered false and the list could never
+        // be cleared at all.
+        const save = () => apiPost("./api/unroutable", { cidrs: cidrs },
+            () => { closeDialog(); notify("Never-authorise list saved", true); loadState(); }, "Save failed", closeDialog);
+        if (willBeEmpty && stored.length > 0) {
+            openDialog("Clear the never-authorise list?",
+                "<p>This clears the never-authorise list. Every address a name resolves to and every range a provider publishes, " +
+                "sentinel addresses like 192.0.2.1 included, will be authorised.</p>", "Clear the list", save);
             return;
         }
-        apiPost("./api/unroutable", { cidrs: cidrs },
-            () => { notify("Never-authorise list saved", true); loadState(); }, "Save failed");
+        save();
     });
 
     // Fill the field with the built-in list, keeping any custom range the
@@ -539,19 +707,130 @@ $(function () {
             : "Built-in ranges filled in — review, then Save", true);
     });
 
-    $("#addProviderBtn").on("click", function () {
+    $("#attachBtn").on("click", function () {
         // A native <select> reads with .val(); this control is the same
         // selection-dropdown markup as #ruleSelector, so its value comes
         // from Semantic's own API instead.
-        const provider = $("#providerSelect").dropdown("get value");
-        if (!currentRule || !provider) { notify("Choose a provider", false); return; }
-        apiPost("./api/provider/add", { rule_id: currentRule, provider: provider },
-            () => { notify("Provider added", true); loadState(); }, "Add failed");
+        const value = $("#attachSelect").dropdown("get value");
+        if (!currentRule || !value) { notify("Choose a template or a provider", false); return; }
+        const sep = value.indexOf(":");
+        const kind = value.slice(0, sep), id = value.slice(sep + 1);
+        const clear = () => $("#attachSelect").dropdown("clear");
+        if (kind === "provider" && !currentTemplate) {
+            apiPost("./api/provider/add", { rule_id: currentRule, provider: id },
+                () => { clear(); notify("Provider added", true); loadState(); }, "Add failed");
+            return;
+        }
+        const target = editedTemplate() ? editedTemplate().name : (ruleInfo(currentRule) || { name: currentRule }).name;
+        if (kind === "provider") {
+            previewChange("source_add", { template_id: currentTemplate, kind: "provider", value: id }, "./api/source/add",
+                "Add " + id + " to " + target, clear);
+            return;
+        }
+        previewChange("attach", $.extend(editTarget(), { id: id }), "./api/template/attach",
+            "Attach " + templateName(id, stateTemplates()) + " to " + target, clear);
+    });
+
+    // Detaching a template from a rule is previewed. A provider is removed
+    // from its row in the sources table.
+    $("#appliedSets").on("click", ".detachSet", function () {
+        const id = $(this).attr("data-id");
+        previewChange("detach", { rule_id: currentRule, id: id }, "./api/template/detach",
+            "Detach " + templateName(id, stateTemplates()) + " from " + (ruleInfo(currentRule) || { name: currentRule }).name);
+    });
+
+    // --- templates ---
+    $("#templateList").on("click", ".templateItem", function () {
+        currentTemplate = $(this).attr("data-id");
+        renderCurrent();
+    });
+
+    $("#closeTemplateBtn").on("click", function () {
+        currentTemplate = null;
+        renderCurrent();
+    });
+
+    $("#newTemplateBtn").on("click", function () {
+        const name = $("#newTemplateInput").val().trim();
+        if (!name) { notify("Enter a template name", false); return; }
+        // Creating an empty template changes no whitelist: no preview.
+        apiPost("./api/template/create", { name: name }, resp => {
+            $("#newTemplateInput").val("");
+            notify("Template created", true);
+            loadState().done(() => { if (resp && resp.id) { currentTemplate = resp.id; renderCurrent(); } });
+        }, "Create failed");
+    });
+
+    $("#renameTemplateBtn").on("click", function () {
+        const name = $("#templateNameInput").val().trim();
+        if (!currentTemplate || !name) { notify("Enter a template name", false); return; }
+        // Rules reference a template by id: a rename moves no address.
+        apiPost("./api/template/rename", { id: currentTemplate, name: name },
+            () => { notify("Template renamed", true); loadState(); }, "Rename failed");
+    });
+
+    // A template still in use is refused by the preview itself, naming who
+    // uses it; that refusal is what the operator reads.
+    $("#deleteTemplateBtn").on("click", function () {
+        const tpl = editedTemplate();
+        if (!tpl) return;
+        previewChange("template_delete", { id: tpl.id }, "./api/template/delete", "Delete template " + tpl.name,
+            () => { currentTemplate = null; });
+    });
+
+    $("#templateTable").on("click", ".tplRemoveBtn", function () {
+        const tpl = editedTemplate();
+        if (!tpl) return;
+        const kind = $(this).attr("data-kind"), value = $(this).attr("data-value");
+        if (kind === "template") {
+            previewChange("detach", { template_id: tpl.id, id: value }, "./api/template/detach",
+                "Detach " + templateName(value, stateTemplates()) + " from " + tpl.name);
+            return;
+        }
+        previewChange("source_remove", { template_id: tpl.id, kind: kind, value: value }, "./api/source/remove",
+            "Remove " + value + " from " + tpl.name);
+    });
+
+    $("#dialogConfirmBtn").on("click", function () {
+        if (!dialogConfirm) return;
+        // One confirmation per preview: a double click must not send it twice.
+        $(this).prop("disabled", true);
+        dialogConfirm();
+    });
+    $("#dialogCancelBtn").on("click", closeDialog);
+
+    // Adopt and Release in the rule view: each queues a job on the sync loop.
+    $("#entriesBody").on("click", ".adoptBtn, .releaseBtn", function () {
+        const adopt = $(this).hasClass("adoptBtn");
+        const cidr = $(this).attr("data-cidr");
+        const rule = currentRule;
+        const $btn = $(this).prop("disabled", true);
+        // Re-enabled on a refusal, so the operator can try again; on success
+        // the next repaint of the view replaces the button anyway.
+        apiPost(adopt ? "./api/adopt" : "./api/release", { rule_id: rule, cidrs: cidr },
+            resp => followJob(resp.job, (adopt ? "Adopt " : "Release ") + cidr + " on " + (ruleNameOf(rule) || rule),
+                { ruleName: ruleNameOf, asked: [cidr] }),
+            adopt ? "Adopt failed" : "Release failed",
+            () => $btn.prop("disabled", false));
+    });
+
+    $("#prepareRollbackBtn").on("click", function () {
+        openDialog("Prepare a rollback to v1.2.x", renderRollbackConfirm(), "Prepare rollback", function () {
+            apiPost("./api/prepare-rollback", {},
+                resp => followJob(resp.job, "Prepare rollback to v1.2.x", { ruleName: ruleNameOf }),
+                "Prepare rollback failed", closeDialog);
+        });
     });
 
     $("#addStaticBtn").on("click", function () {
         const cidr = $("#staticCidrInput").val().trim();
         if (!currentRule || !cidr) { notify("Enter an address or a CIDR", false); return; }
+        if (currentTemplate) {
+            previewChange("source_add", { template_id: currentTemplate, kind: "static", value: cidr, note: $("#staticNoteInput").val().trim() },
+                "./api/source/add", "Add " + cidr + " to " + editedTemplate().name,
+                () => { $("#staticCidrInput").val(""); $("#staticNoteInput").val(""); });
+            return;
+        }
         apiPost("./api/static/add", { rule_id: currentRule, cidr: cidr, note: $("#staticNoteInput").val().trim() },
             resp => {
                 $("#staticCidrInput").val(""); $("#staticNoteInput").val("");

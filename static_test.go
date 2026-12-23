@@ -177,24 +177,6 @@ func TestRemoveStaticRemovesAnUnparseableValueWithSurroundingSpaces(t *testing.T
 	}
 }
 
-func TestSaveWritesSchemaTwo(t *testing.T) {
-	s := loadStore(t, noUnroutable)
-	if _, err := s.AddStatic("default", "10.0.0.1", ""); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(s.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var raw map[string]any
-	if err := json.Unmarshal(data, &raw); err != nil {
-		t.Fatal(err)
-	}
-	if raw["schema"] != float64(2) {
-		t.Errorf("saved schema = %v, want 2", raw["schema"])
-	}
-}
-
 func TestLoadCanonicalisesHandEditedStatics(t *testing.T) {
 	content := `{"unroutable_cidrs":[],"rules":[{"rule_id":"default","fqdns":[],"static":[` +
 		`{"cidr":"10.0.0.5/24","note":"lan"},{"cidr":"2001:DB8::/32"},{"cidr":" 1.2.3.4 "}]}]}`
@@ -239,7 +221,7 @@ func TestLoadKeepsAnUnparseableStaticAsWrittenThroughASave(t *testing.T) {
 	}
 }
 
-func TestV121ConfigLoadsAndGainsSchemaTwoOnSave(t *testing.T) {
+func TestV121ConfigLoadsAndGainsSchemaThreeOnSave(t *testing.T) {
 	s := loadStore(t, `{"interval_seconds":60,"rules":[{"rule_id":"default","fqdns":["a.example.com"],"providers":["cloudflare"]}]}`)
 	if snap := s.Snapshot(); snap.Schema != 1 || snap.TooNew() {
 		t.Fatalf("schema = %d, TooNew = %v; want 1, false", snap.Schema, snap.TooNew())
@@ -258,8 +240,8 @@ func TestV121ConfigLoadsAndGainsSchemaTwoOnSave(t *testing.T) {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		t.Fatal(err)
 	}
-	if raw.Schema != 2 {
-		t.Errorf("saved schema = %d, want 2", raw.Schema)
+	if raw.Schema != 3 {
+		t.Errorf("saved schema = %d, want 3", raw.Schema)
 	}
 	if len(raw.Rules) != 1 {
 		t.Fatalf("rules = %d, want 1", len(raw.Rules))

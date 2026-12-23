@@ -66,7 +66,8 @@ func validateNote(note string) (string, error) {
 	return note, nil
 }
 
-// canonicaliseStatics rewrites, in memory only, every static of cfg to its
+// canonicaliseStatics rewrites, in memory only, every static of cfg (rules
+// and templates) to its
 // canonical form, so a hand-edited spelling compares like a saved one. A value
 // that does not canonicalise is kept as written: the reconciler reports it and
 // treats the rule as incomplete, and the next save must not drop it. Width and
@@ -74,91 +75,35 @@ func validateNote(note string) (string, error) {
 // runtime, every cycle.
 func canonicaliseStatics(cfg *Config) {
 	for i := range cfg.Rules {
-		for j := range cfg.Rules[i].Static {
-			e := &cfg.Rules[i].Static[j]
-			if p, ok := canonicalPrefix(strings.TrimSpace(e.CIDR)); ok {
-				e.CIDR = p.String()
-			}
+		canonicaliseStaticList(cfg.Rules[i].Static)
+	}
+	for i := range cfg.Templates {
+		canonicaliseStaticList(cfg.Templates[i].Static)
+	}
+}
+
+func canonicaliseStaticList(statics []StaticEntry) {
+	for j := range statics {
+		e := &statics[j]
+		if p, ok := canonicalPrefix(strings.TrimSpace(e.CIDR)); ok {
+			e.CIDR = p.String()
 		}
 	}
 }
 
 // AddStatic adds a static to a rule, creating the rule entry if absent, and
-// returns the canonical form it stored. It refuses a static that overlaps the
-// current unroutable_cidrs, and one already present on the rule in any
-// spelling.
+// returns the canonical form it stored. See OpAddStatic.
 func (s *ConfigStore) AddStatic(ruleID, raw, note string) (string, error) {
-	canonical, err := normaliseStatic(raw)
-	if err != nil {
-		return "", err
-	}
-	note, err = validateNote(note)
-	if err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(ruleID) == "" {
-		return "", fmt.Errorf("rule_id is empty")
-	}
-	err = s.update(func(next *Config) error {
-		unroutable, err := NewUnroutableSet(next.UnroutableCIDRs)
-		if err != nil {
-			return err
-		}
-		if unroutable.Overlaps(canonical) {
-			return fmt.Errorf("static %s overlaps unroutable_cidrs: refused", canonical)
-		}
-		idx := -1
-		for i := range next.Rules {
-			if next.Rules[i].RuleID == ruleID {
-				idx = i
-				break
-			}
-		}
-		if idx == -1 {
-			next.Rules = append(next.Rules, RuleConfig{RuleID: ruleID, FQDNs: []string{}})
-			idx = len(next.Rules) - 1
-		}
-		for _, existing := range next.Rules[idx].Static {
-			if canonicalEntry(existing.CIDR) == canonical {
-				return fmt.Errorf("static %s already present in rule %q", canonical, ruleID)
-			}
-		}
-		next.Rules[idx].Static = append(next.Rules[idx].Static, StaticEntry{CIDR: canonical, Note: note})
-		return nil
-	})
-	if err != nil {
+	op, canonical := OpAddStatic(Target{Rule: ruleID}, raw, note)
+	if err := s.applyOp(op); err != nil {
 		return "", err
 	}
 	return canonical, nil
 }
 
-// RemoveStatic removes a static matched by canonical form, so any spelling of
-// it works. A value that does not canonicalise (kept as written at load)
-// matches by its exact text instead, so it can still be removed.
+// RemoveStatic removes a static from a rule. See OpRemoveStatic.
 func (s *ConfigStore) RemoveStatic(ruleID, cidr string) error {
-	key := canonicalEntry(strings.TrimSpace(cidr))
-	return s.update(func(next *Config) error {
-		for i := range next.Rules {
-			if next.Rules[i].RuleID != ruleID {
-				continue
-			}
-			kept := []StaticEntry{}
-			found := false
-			for _, e := range next.Rules[i].Static {
-				if canonicalEntry(strings.TrimSpace(e.CIDR)) == key {
-					found = true
-					continue
-				}
-				kept = append(kept, e)
-			}
-			if !found {
-				return fmt.Errorf("static %q not found in rule %q", cidr, ruleID)
-			}
-			next.Rules[i].Static = kept
-			return nil
-		}
-		return fmt.Errorf("rule %q not found", ruleID)
-	})
+	return s.applyOp(OpRemoveStatic(Target{Rule: ruleID}, cidr))
 }
 
 // hasUnparseableStatic reports whether a rule carries a static that does not

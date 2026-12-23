@@ -20,7 +20,7 @@
  */
 
 const { spawn } = require("node:child_process");
-const { mkdirSync, rmSync, readdirSync, existsSync, statSync, writeFileSync, copyFileSync, chmodSync } = require("node:fs");
+const { mkdirSync, rmSync, readdirSync, existsSync, statSync, writeFileSync, appendFileSync, copyFileSync, chmodSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const net = require("node:net");
@@ -166,6 +166,15 @@ class Instance {
         return this.post("/api/whitelist/ip/remove", { ip, id: ruleID });
     }
 
+    // createAccessRule adds an access rule and returns the id Zoraxy gave it:
+    // create answers no id, so it is read back from the list by name.
+    async createAccessRule(name) {
+        await this.post("/api/access/create", { name, desc: "" });
+        const rule = (await this.get("/api/access/list")).find(r => r.Name === name);
+        if (!rule) throw new Error(`access rule ${name} not in the list after create`);
+        return rule.ID;
+    }
+
     // ---- lifecycle ----------------------------------------------------------
 
     async refreshCsrf() {
@@ -213,7 +222,8 @@ class Instance {
             await this.exited;
             clearTimeout(timer);
         }
-        writeFileSync(join(this.dir, "zoraxy.log"), this.log);
+        // Appended: an instance started again in the same directory adds its own.
+        appendFileSync(join(this.dir, "zoraxy.log"), this.log);
     }
 }
 
@@ -223,14 +233,22 @@ class Instance {
 // named after its own folder, so plugins/<name>/<name> is all it takes.
 // `plugin.files` are written beside it — Zoraxy starts the plugin with its
 // folder as working directory, so a config.json there is the one it reads.
-async function start({ plugin = null } = {}) {
+//
+// `dir` starts Zoraxy again in the directory of an instance already stopped:
+// its database, whitelists, account and plugin state are all kept, so it only
+// logs in. A `plugin` given with it overwrites the installed binary — the
+// operator's upgrade or rollback of a plugin, Zoraxy stopped meanwhile.
+async function start({ plugin = null, dir = null } = {}) {
     const bin = process.env.ZORAXY_BIN;
     const reason = skipReason();
     if (reason) throw new Error(reason);
 
-    sweepOldRuns();
-    const dir = join(RUNS, `${process.pid}-${process.hrtime.bigint()}`);
-    mkdirSync(dir, { recursive: true });
+    const reuse = dir !== null;
+    if (!reuse) {
+        sweepOldRuns();
+        dir = join(RUNS, `${process.pid}-${process.hrtime.bigint()}`);
+        mkdirSync(dir, { recursive: true });
+    }
 
     if (plugin) {
         const pluginDir = join(dir, "plugins", plugin.name);
@@ -258,7 +276,7 @@ async function start({ plugin = null } = {}) {
     try {
         await inst.waitUntilUp();
         await inst.refreshCsrf();
-        await inst.post("/api/auth/register", { username: USERNAME, password: PASSWORD });
+        if (!reuse) await inst.post("/api/auth/register", { username: USERNAME, password: PASSWORD });
         await inst.post("/api/auth/login", { username: USERNAME, password: PASSWORD });
     } catch (err) {
         await inst.stop();

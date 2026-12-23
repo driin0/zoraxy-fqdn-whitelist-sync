@@ -210,6 +210,10 @@ func TestRegisterWrapsEveryMutatingHandlerInPostOnly(t *testing.T) {
 		"/api/grace", "/api/unroutable", "/api/refresh",
 		"/api/provider/add", "/api/provider/remove", "/api/provider-interval",
 		"/api/static/add", "/api/static/remove",
+		"/api/template/create", "/api/template/rename", "/api/template/delete",
+		"/api/template/attach", "/api/template/detach",
+		"/api/source/add", "/api/source/remove", "/api/static/note", "/api/preview",
+		"/api/adopt", "/api/release", "/api/prepare-rollback",
 	}
 	for _, path := range mutating {
 		rec := httptest.NewRecorder()
@@ -551,6 +555,57 @@ func TestEntriesServesTheRuleView(t *testing.T) {
 	}
 }
 
+// A static on the address an FQDN of the rule resolves to: Desired names the
+// FQDN (first provenance), yet the adopt job would adopt the manual entry,
+// and the view says so. Entries the job would not take are not adoptable: a
+// static below the floor, a bare IPv6, an address whose canonical key is
+// already marked, and an entry nothing static wants.
+func TestEntriesMarksAdoptableAsTheAdoptJobDecides(t *testing.T) {
+	api, _ := newAPIServer(t, `{"unroutable_cidrs":["10.99.0.0/16"],"rules":[{"rule_id":"r1","fqdns":["a.example.com"],
+		"static":[{"cidr":"203.0.113.7/32"},{"cidr":"203.0.113.8/32"},{"cidr":"2001:db8::1/128"},{"cidr":"10.99.0.1/32"}]}]}`, &fakeLister{})
+	api.Entries = &fakeEntries{ips: []WhitelistEntry{
+		{EntryType: 1, IP: "203.0.113.7", Comment: "office"},
+		{EntryType: 1, IP: "203.0.113.8", Comment: "old form"},
+		{EntryType: 1, IP: "203.0.113.8/32", Comment: "fqdn-sync:static"},
+		{EntryType: 1, IP: "2001:db8::1", Comment: "bare"},
+		{EntryType: 1, IP: "10.99.0.1/32", Comment: "unroutable"},
+		{EntryType: 1, IP: "203.0.113.9/32", Comment: "nobody's"},
+	}}
+	api.Status.Set([]ReconcileResult{{RuleID: "r1", Desired: map[string]string{
+		"203.0.113.7/32": "a.example.com", "203.0.113.8/32": ReservedOwner,
+	}}}, time.Unix(1700000000, 0))
+
+	rec := getEntries(api, http.MethodGet, "?rule_id=r1")
+	var v RuleView
+	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
+		t.Fatalf("decode: %v (%s)", err, rec.Body)
+	}
+	got := map[string]bool{}
+	for _, e := range v.Entries {
+		got[e.IP] = e.Adoptable
+	}
+	want := map[string]bool{
+		"203.0.113.7": true, "203.0.113.8": false, "203.0.113.8/32": false,
+		"2001:db8::1": false, "10.99.0.1/32": false, "203.0.113.9/32": false,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("adoptable = %v, want %v", got, want)
+	}
+	if !strings.Contains(rec.Body.String(), `"adoptable":true`) {
+		t.Errorf("the JSON does not carry adoptable: %s", rec.Body)
+	}
+
+	// The job agrees: it adopts exactly the entry the view offers.
+	c := newFakeClient()
+	c.entries["r1"] = api.Entries.(*fakeEntries).ips
+	out := RunAdopt(c, api.Store.Snapshot(), adoptJob("203.0.113.7/32", "203.0.113.8/32", "2001:db8::1/128", "10.99.0.1/32", "203.0.113.9/32"))
+	for _, o := range out {
+		if (o.Result == OutcomeDone) != (o.CIDR == "203.0.113.7/32") {
+			t.Errorf("job: %s %s (%s)", o.CIDR, o.Result, o.Detail)
+		}
+	}
+}
+
 func TestEntriesRequiresARuleID(t *testing.T) {
 	api, _ := newAPIServer(t, `{"rules":[]}`, &fakeLister{})
 	api.Entries = &fakeEntries{}
@@ -751,5 +806,31 @@ func TestEntriesMarksTheViewIncompleteWhenAStaticIsUnparseable(t *testing.T) {
 		if v.Incomplete != tc.want || v.IncompleteReason != tc.reason {
 			t.Errorf("%q: incomplete = %v (%q), want %v (%q)", tc.static, v.Incomplete, v.IncompleteReason, tc.want, tc.reason)
 		}
+	}
+}
+
+func TestEntriesTemplateOnlyRuleIsNotWithoutSources(t *testing.T) {
+	cfg := `{"templates":[{"id":"t_a","name":"A","fqdns":["a.example.com"]}],"rules":[{"rule_id":"r1","templates":["t_a"]}]}`
+	api, _ := newAPIServer(t, cfg, &fakeLister{})
+	api.Entries = &fakeEntries{}
+	api.Status.Set([]ReconcileResult{{RuleID: "other", Desired: map[string]string{}}}, time.Unix(1700000000, 0))
+	var v RuleView
+	if err := json.Unmarshal(getEntries(api, http.MethodGet, "?rule_id=r1").Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.State != StateBeforeFirstCycle {
+		t.Errorf("state = %q, want before_first_cycle", v.State)
+	}
+}
+
+func TestEntriesNamesAnUnknownTemplate(t *testing.T) {
+	api, _ := newAPIServer(t, `{"rules":[{"rule_id":"r1","templates":["t_gone"]}]}`, &fakeLister{})
+	api.Entries = &fakeEntries{}
+	var v RuleView
+	if err := json.Unmarshal(getEntries(api, http.MethodGet, "?rule_id=r1").Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	if !v.Incomplete || v.IncompleteReason != IncompleteUnknownTemplate {
+		t.Errorf("incomplete = %v (%q)", v.Incomplete, v.IncompleteReason)
 	}
 }

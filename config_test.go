@@ -704,10 +704,16 @@ func TestCloneConfigCopiesEveryField(t *testing.T) {
 		GraceSeconds:            600,
 		ProviderIntervalSeconds: 7200,
 		UnroutableCIDRs:         []string{"192.0.2.0/24"},
+		Templates: []TemplateConfig{
+			{ID: "t_aaaaaaaaaa", Name: "Lavoro", Templates: []string{"t_bbbbbbbbbb"}, FQDNs: []string{"ufficio.example.net"},
+				Providers: []string{"cloudflare"}, Static: []StaticEntry{{CIDR: "10.20.0.7/32", Note: "linea backup"}}},
+			{ID: "t_bbbbbbbbbb", Name: "Lavoro Amm", Templates: []string{"t_cccccccccc"}, FQDNs: []string{"amm.example.net"},
+				Providers: []string{"cloudflare"}, Static: []StaticEntry{{CIDR: "10.21.0.0/24", Note: "amm"}}},
+		},
 		Rules: []RuleConfig{
-			{RuleID: "default", FQDNs: []string{"a.example.com"}, Providers: []string{"cloudflare"},
+			{RuleID: "default", Templates: []string{"t_aaaaaaaaaa"}, FQDNs: []string{"a.example.com"}, Providers: []string{"cloudflare"},
 				Static: []StaticEntry{{CIDR: "10.0.0.0/24", Note: "lan"}}, Incomplete: true},
-			{RuleID: "admin", FQDNs: []string{"b.example.com", "c.example.com"}, Providers: []string{"cloudflare"},
+			{RuleID: "admin", Templates: []string{"t_aaaaaaaaaa", "t_bbbbbbbbbb"}, FQDNs: []string{"b.example.com", "c.example.com"}, Providers: []string{"cloudflare"},
 				Static: []StaticEntry{{CIDR: "10.1.0.7/32", Note: "backup"}, {CIDR: "2001:db8::/48", Note: "v6"}}, Incomplete: true},
 		},
 	}

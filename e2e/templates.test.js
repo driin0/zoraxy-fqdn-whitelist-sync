@@ -1,0 +1,248 @@
+"use strict";
+
+/* Templates, previews, adoption, release and the grace fix, with the plugin
+ * installed in a real Zoraxy. The writes go through the panel's routes in the
+ * order the panel sends them: preview first, then the change under the
+ * revision the preview answered.
+ *
+ * The tests share one instance and run in order: each starts from the
+ * whitelists and the config the previous one left.
+ */
+
+const { test, before, after } = require("node:test");
+const assert = require("node:assert");
+const { start, skipOpts } = require("./harness.js");
+const { startFakeDNS, SILENT } = require("./fakedns.js");
+const { FOLDER, STATIC_MARKER, buildPlugin, find, kit } = require("./pluginkit.js");
+
+const RULE = "default";
+const TPL_FQDN = "tpl.example.test";
+const OFFICE_FQDN = "office.example.test";
+
+const opts = skipOpts();
+const answers = { [TPL_FQDN]: "10.61.0.1" };
+let dns = null;
+let zx = null;
+let rule2 = null; // a second access rule, created in Zoraxy
+const k = kit(() => zx);
+
+before(async () => {
+    if (opts.skip) return;
+    const binary = buildPlugin("templates");
+    dns = await startFakeDNS(answers);
+    const config = {
+        schema: 3,
+        interval_seconds: 15,
+        dns_servers: [`127.0.0.1:${dns.port}`],
+        rules: [{ rule_id: RULE, fqdns: [] }],
+    };
+    zx = await start({
+        plugin: { name: FOLDER, binary, files: { "config.json": JSON.stringify(config, null, 2) } },
+    });
+    await k.ensureEnabled();
+    await k.firstCycle();
+    rule2 = await zx.createAccessRule("e2e-second");
+});
+
+after(async () => {
+    if (zx) await zx.stop();
+    if (dns) await dns.stop();
+});
+
+const ids = {}; // template name -> id
+
+async function createTemplate(name) {
+    const res = await k.post("/api/template/create", { name });
+    assert.strictEqual(res.ok, true);
+    ids[name] = res.id;
+    return res.id;
+}
+
+const templateSource = (op, id, kind, value) =>
+    k.previewAndApply(op === "add" ? "/api/source/add" : "/api/source/remove",
+        op === "add" ? "source_add" : "source_remove", { template_id: id, kind, value });
+
+const attach = (target, id) => k.previewAndApply("/api/template/attach", "attach", { ...target, id });
+const detach = (target, id) => k.previewAndApply("/api/template/detach", "detach", { ...target, id });
+
+const comments = async (ruleID, ip) => find(await zx.whitelist(ruleID), ip).map(e => e.Comment);
+
+function diffFor(p, ruleID) {
+    const d = p.rules.find(r => r.rule_id === ruleID);
+    assert.ok(d, `the preview says nothing about rule ${ruleID}: ` + JSON.stringify(p));
+    return d;
+}
+
+test("a template attached to two rules adds its static and FQDN entries to both", opts, async () => {
+    const office = await createTemplate("Office");
+    await templateSource("add", office, "static", "10.60.0.0/24");
+    await templateSource("add", office, "fqdn", TPL_FQDN);
+
+    const first = await attach({ rule_id: RULE }, office);
+    assert.deepStrictEqual(first.res, { ok: true });
+    assert.ok(diffFor(first.preview, RULE).added.includes("10.60.0.0/24"),
+        "the attach preview does not announce the static: " + JSON.stringify(first.preview));
+    await attach({ rule_id: rule2 }, office);
+    await k.cycle();
+
+    for (const r of [RULE, rule2]) {
+        assert.deepStrictEqual(await comments(r, "10.60.0.0/24"), [STATIC_MARKER], `static missing on ${r}`);
+        assert.deepStrictEqual(await comments(r, "10.61.0.1/32"), [`fqdn-sync:${TPL_FQDN}`], `fqdn missing on ${r}`);
+    }
+    const st = await k.state();
+    assert.deepStrictEqual(st.rules.find(r => r.rule_id === rule2).templates, [office]);
+});
+
+test("editing the template updates both rules", opts, async () => {
+    const office = ids.Office;
+    const added = await templateSource("add", office, "static", "10.60.1.5");
+    assert.deepStrictEqual(added.res, { ok: true, value: "10.60.1.5/32" });
+    for (const r of [RULE, rule2]) {
+        assert.deepStrictEqual(diffFor(added.preview, r).added, ["10.60.1.5/32"],
+            `the preview of the edit does not name rule ${r}`);
+    }
+    const removed = await templateSource("remove", office, "static", "10.60.0.0/24");
+    for (const r of [RULE, rule2]) {
+        assert.deepStrictEqual(diffFor(removed.preview, r).removed, ["10.60.0.0/24"]);
+    }
+    await k.cycle();
+
+    for (const r of [RULE, rule2]) {
+        assert.deepStrictEqual(await comments(r, "10.60.1.5/32"), [STATIC_MARKER], `new static missing on ${r}`);
+        assert.deepStrictEqual(await comments(r, "10.60.0.0/24"), [], `removed static still on ${r}`);
+        assert.deepStrictEqual(await comments(r, "10.61.0.1/32"), [`fqdn-sync:${TPL_FQDN}`]);
+    }
+});
+
+test("a nested template's static reaches the rule and the view shows the path", opts, async () => {
+    const inner = await createTemplate("Inner");
+    await templateSource("add", inner, "static", "10.62.0.7");
+    const nest = await attach({ template_id: ids.Office }, inner);
+    assert.deepStrictEqual(diffFor(nest.preview, RULE).added, ["10.62.0.7/32"]);
+    await k.cycle();
+
+    for (const r of [RULE, rule2]) {
+        assert.deepStrictEqual(await comments(r, "10.62.0.7/32"), [STATIC_MARKER], `nested static missing on ${r}`);
+    }
+    const entry = (await k.view(RULE)).entries.find(e => e.ip === "10.62.0.7/32");
+    assert.strictEqual(entry.managed, true);
+    assert.strictEqual(entry.wanted_by, "static");
+    assert.deepStrictEqual(entry.via, ["Office → Inner"]);
+});
+
+test("a stale revision answers 409 and nothing changes", opts, async () => {
+    const office = ids.Office;
+    const p = await k.preview({ op: "source_add", template_id: office, kind: "static", value: "10.63.0.1" });
+    // Any save moves the revision; a rename is one that touches no address.
+    await k.post("/api/template/rename", { id: ids.Inner, name: "Inner renamed" });
+    await assert.rejects(
+        k.post("/api/source/add", { template_id: office, kind: "static", value: "10.63.0.1", revision: p.revision }),
+        /HTTP 409: .*the configuration changed since the preview — review it again/);
+
+    const tpl = (await k.state()).templates.find(t => t.id === office);
+    assert.ok(!(tpl.static || []).some(s => s.cidr === "10.63.0.1/32"), "the stale change was saved: " + JSON.stringify(tpl));
+    await k.cycle();
+    for (const r of [RULE, rule2]) {
+        assert.deepStrictEqual(await comments(r, "10.63.0.1/32"), [], `the stale change reached ${r}`);
+    }
+    // The rename itself did land, and moved nothing on the whitelist.
+    const entry = (await k.view(RULE)).entries.find(e => e.ip === "10.62.0.7/32");
+    assert.deepStrictEqual(entry.via, ["Office → Inner renamed"]);
+});
+
+// ---- adoption and release -----------------------------------------------------
+
+test("attaching a template adopts a manual entry, and detaching it revokes the entry", opts, async () => {
+    await zx.addIP("10.40.0.1/32", "Mario & Co", RULE);
+    assert.deepStrictEqual(await comments(RULE, "10.40.0.1/32"), ["Mario &amp; Co"],
+        "Zoraxy no longer stores the comment escaped: the expectations below are wrong");
+
+    const desk = await createTemplate("Front desk");
+    await templateSource("add", desk, "static", "10.40.0.1");
+    const p = await k.preview({ op: "attach", rule_id: RULE, id: desk });
+    assert.deepStrictEqual(diffFor(p, RULE).adoptable.map(a => a.cidr), ["10.40.0.1/32"],
+        "the preview does not offer the manual entry for adoption: " + JSON.stringify(p));
+
+    const res = await k.post("/api/adopt", {
+        rule_id: RULE, cidrs: "10.40.0.1/32", attach_template: desk, revision: p.revision,
+    });
+    const job = await k.waitJob(res.job);
+    assert.deepStrictEqual(job.outcomes.map(o => [o.cidr, o.result]), [["10.40.0.1/32", "done"]], JSON.stringify(job));
+    assert.deepStrictEqual(await comments(RULE, "10.40.0.1/32"), [`${STATIC_MARKER} Mario &amp; Co`]);
+    assert.deepStrictEqual((await k.state()).rules.find(r => r.rule_id === RULE).templates, [ids.Office, desk]);
+
+    // No churn: the cycle after the adoption leaves the adopted entry as is.
+    await k.cycle();
+    assert.deepStrictEqual(await comments(RULE, "10.40.0.1/32"), [`${STATIC_MARKER} Mario &amp; Co`]);
+
+    const off = await detach({ rule_id: RULE }, desk);
+    assert.deepStrictEqual(diffFor(off.preview, RULE).removed, ["10.40.0.1/32"],
+        "the detach preview does not announce the revocation");
+    await k.cycle();
+    assert.deepStrictEqual(await comments(RULE, "10.40.0.1/32"), [],
+        "an adopted entry survived the detach of the template that wanted it");
+});
+
+test("release restores the original comment and the entry stays", opts, async () => {
+    await zx.addIP("10.40.0.1/32", "Mario & Co", RULE);
+    const desk = ids["Front desk"];
+    const p = await k.preview({ op: "attach", rule_id: RULE, id: desk });
+    const adopted = await k.post("/api/adopt", {
+        rule_id: RULE, cidrs: "10.40.0.1/32", attach_template: desk, revision: p.revision,
+    });
+    await k.waitJob(adopted.job);
+    assert.deepStrictEqual(await comments(RULE, "10.40.0.1/32"), [`${STATIC_MARKER} Mario &amp; Co`]);
+
+    const released = await k.post("/api/release", { rule_id: RULE, cidrs: "10.40.0.1/32" });
+    const job = await k.waitJob(released.job);
+    assert.deepStrictEqual(job.outcomes.map(o => [o.cidr, o.result]), [["10.40.0.1/32", "done"]], JSON.stringify(job));
+    assert.deepStrictEqual(await comments(RULE, "10.40.0.1/32"), ["Mario &amp; Co"]);
+
+    // The template still wants it, now as a manual duplicate: nothing added,
+    // nothing removed. Detaching the template no longer touches it either.
+    await k.cycle();
+    assert.deepStrictEqual(await comments(RULE, "10.40.0.1/32"), ["Mario &amp; Co"]);
+    const dup = (await k.view(RULE)).entries.find(e => e.ip === "10.40.0.1/32");
+    assert.strictEqual(dup.managed, false);
+    assert.deepStrictEqual(dup.findings.map(f => f.code), ["manual_duplicate"]);
+
+    await detach({ rule_id: RULE }, desk);
+    await k.cycle();
+    assert.deepStrictEqual(await comments(RULE, "10.40.0.1/32"), ["Mario &amp; Co"],
+        "a released entry was revoked with the template");
+});
+
+// ---- the grace fix ------------------------------------------------------------
+
+// The office IP was a static first, so its entry carries the static marker;
+// then the FQDN took it over and the static went. Markers are never
+// rewritten, so during a DNS outage the FQDN's grace must hold an entry whose
+// marker names someone else.
+test("an office IP moved from a static to an FQDN survives a DNS timeout within grace", opts, async () => {
+    await k.post("/api/source/add", { rule_id: RULE, kind: "static", value: "10.64.0.9" });
+    await k.cycle();
+    assert.deepStrictEqual(await comments(RULE, "10.64.0.9/32"), [STATIC_MARKER]);
+
+    answers[OFFICE_FQDN] = "10.64.0.9";
+    await k.post("/api/source/add", { rule_id: RULE, kind: "fqdn", value: OFFICE_FQDN });
+    await k.cycle();
+    await k.post("/api/source/remove", { rule_id: RULE, kind: "static", value: "10.64.0.9/32" });
+    let st = await k.cycle();
+    assert.deepStrictEqual(await comments(RULE, "10.64.0.9/32"), [STATIC_MARKER],
+        "the entry is no longer the static's: the case under test did not arise");
+    assert.strictEqual(st.results.find(r => r.RuleID === RULE).Desired["10.64.0.9/32"], OFFICE_FQDN);
+
+    answers[OFFICE_FQDN] = SILENT;
+    st = await k.cycle();
+    const res = st.results.find(r => r.RuleID === RULE);
+    assert.ok(res.Grace && res.Grace[OFFICE_FQDN], "the FQDN is not in grace: " + JSON.stringify(res));
+    assert.deepStrictEqual(await comments(RULE, "10.64.0.9/32"), [STATIC_MARKER],
+        "the office IP was revoked during the DNS outage, inside the grace window");
+
+    // The control: the same outage with no grace window revokes it, so the
+    // survival above is the grace and not a cycle that removes nothing.
+    await k.post("/api/grace", { seconds: "0" });
+    await k.cycle();
+    assert.deepStrictEqual(await comments(RULE, "10.64.0.9/32"), [],
+        "the entry survived the outage with grace off");
+});

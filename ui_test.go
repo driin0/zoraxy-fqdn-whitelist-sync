@@ -176,7 +176,7 @@ func TestPanelScriptsAreEmbedded(t *testing.T) {
 	// entries.js and app.js use esc from html.js at load time, so order matters.
 	html := string(b)
 	pos := func(name string) int { return strings.Index(html, `src="./`+name+`"`) }
-	for _, name := range []string{"html.js", "entries.js", "statics.js"} {
+	for _, name := range []string{"html.js", "entries.js", "statics.js", "templates.js", "preview.js"} {
 		if pos(name) < 0 {
 			t.Errorf("index.html does not load ./%s", name)
 		} else if pos(name) > pos("app.js") {
@@ -188,6 +188,12 @@ func TestPanelScriptsAreEmbedded(t *testing.T) {
 	}
 	if pos("html.js") > pos("statics.js") {
 		t.Error("./html.js must load before ./statics.js")
+	}
+	if pos("html.js") > pos("preview.js") {
+		t.Error("./html.js must load before ./preview.js")
+	}
+	if pos("html.js") > pos("templates.js") {
+		t.Error("./html.js must load before ./templates.js")
 	}
 }
 
@@ -826,4 +832,528 @@ console.log(renderStaticRow({cidr:'a"b onmouseover=x', note:""}, {Statics:[{cidr
 	if strings.Contains(out, `a"b`) {
 		t.Errorf("the raw quote reached the markup:\n%s", out)
 	}
+}
+
+func TestEntriesViewRendersWantedByAndVia(t *testing.T) {
+	out := runEntriesScript(t, `
+const mk = (owner, wanted, via) => ({ip:"203.0.113.7/32", canonical:"203.0.113.7/32", comment:"", managed:true,
+  owner:owner, owner_kind:"fqdn", wanted_by:wanted, via:via, findings:[]});
+const base = {rule_id:"r", analysed:true, incomplete:false, countries:[]};
+console.log("A:" + renderEntries({...base, entries:[mk("old.example.com", "home.example.com", ["rule", "Lavoro → Lavoro Amm"])]}));
+console.log("B:" + renderEntries({...base, entries:[mk("home.example.com", "home.example.com", ["rule"])]}));
+console.log("C:" + renderEntries({...base, entries:[mk("x<b>.example.com", "<i>y</i>", ["<u>t</u>"])]}));`)
+	parts := strings.Split(out, "A:")[1]
+	a, rest, _ := strings.Cut(parts, "B:")
+	b, c, _ := strings.Cut(rest, "C:")
+	for _, want := range []string{"old.example.com", "wanted by home.example.com", "Lavoro → Lavoro Amm", "rule", "not the one that now wants it"} {
+		if !strings.Contains(a, want) {
+			t.Errorf("differing owner lacks %q:\n%s", want, a)
+		}
+	}
+	if strings.Contains(b, "not the one that now wants it") {
+		t.Errorf("same owner must not say they differ:\n%s", b)
+	}
+	// Same owner, reached only as the rule's own source: the line says
+	// nothing the Owner column does not, and is left out.
+	if strings.Contains(b, "wanted by") {
+		t.Errorf("same owner via the rule itself must not repeat who wants it:\n%s", b)
+	}
+	for _, bad := range []string{"<i>", "<u>", "<b>"} {
+		if strings.Contains(c, bad) {
+			t.Errorf("unescaped %q:\n%s", bad, c)
+		}
+	}
+}
+
+func TestEntriesViewRendersUnknownTemplateReason(t *testing.T) {
+	out := runEntriesScript(t, `
+const view = {rule_id:"r", analysed:true, incomplete:true, incomplete_reason:"unknown_template",
+  entries:[{ip:"1.2.3.4", canonical:"1.2.3.4", comment:"", managed:true, owner:"a.example.com", owner_kind:"fqdn",
+            findings:[{code:"pending_removal", detail:""}]}], countries:[]};
+console.log(renderEntries(view));`)
+	if n := strings.Count(out, "a template this rule uses no longer exists"); n != 2 {
+		t.Errorf("reason text appears %d times, want 2 (header and pending note):\n%s", n, out)
+	}
+	if strings.Contains(out, "newer version") {
+		t.Errorf("fell back to the schema text:\n%s", out)
+	}
+}
+
+func TestABlockedStaticSaysNotAuthorisedOnce(t *testing.T) {
+	for _, errText := range []string{"static 10.0.0.1/32 overlaps unroutable_cidrs: not authorised", "", "static is wider than the floor"} {
+		out := runStaticsScript(t, `console.log(renderStaticRow({cidr:"10.0.0.1/32", note:""}, {Statics:[{cidr:"10.0.0.1/32", blocked:true, error:"`+errText+`"}]}));`)
+		if n := strings.Count(out, "not authorised"); n != 1 {
+			t.Errorf("%q: \"not authorised\" appears %d times, want 1:\n%s", errText, n, out)
+		}
+		if !strings.Contains(out, "revoked if it was") {
+			t.Errorf("%q: lost the revocation note:\n%s", errText, out)
+		}
+	}
+}
+
+// runNodeScript runs body under node from the repository root and returns its
+// stdout; the www/ files it requires are the ones embedded in the binary.
+func runNodeScript(t *testing.T, body string) string {
+	t.Helper()
+	if _, err := exec.LookPath("node"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("node not found in CI: %v", err)
+		}
+		t.Skipf("node not installed: %v", err)
+	}
+	cmd := exec.Command("node", "-e", body)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("running node: %v\n%s", err, stderr.String())
+	}
+	return string(out)
+}
+
+func runTemplatesScript(t *testing.T, body string) string {
+	t.Helper()
+	return runNodeScript(t, `const T = require("./www/templates.js");
+`+body)
+}
+
+// A rule's Applied sets: its templates, as neutral labels (a basic label is
+// the theme's highlight blue on the dark theme). Its providers are not drawn
+// there: each has its row in the sources table, with the one remove control.
+// Template names are the operator's text.
+func TestRendersAppliedSetsChips(t *testing.T) {
+	out := runTemplatesScript(t, `
+const templates = [{id:"t_1", name:"<b>Lavoro</b>"}, {id:'t"2', name:"Casa"}];
+console.log(T.renderAppliedSets({templates:["t_1", 't"2', "t_gone"], providers:["cloudflare"]}, templates));`)
+	for _, want := range []string{
+		"&lt;b&gt;Lavoro&lt;/b&gt;", "Casa", `data-id="t_1"`, `data-id="t&quot;2"`,
+		"unknown template t_gone", `class="ui label appliedSet"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("chips lack %q:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"<b>", `t"2`, "cloudflare", "basic label", `class="detail`} {
+		if strings.Contains(out, bad) {
+			t.Errorf("chips carry %q:\n%s", bad, out)
+		}
+	}
+	if n := strings.Count(out, "detachSet"); n != 3 {
+		t.Errorf("%d detach controls, want one per template:\n%s", n, out)
+	}
+	if out := runTemplatesScript(t, `console.log(T.renderAppliedSets({templates:[], providers:["cloudflare"]}, []));`); !strings.Contains(out, "No templates applied") {
+		t.Errorf("empty applied sets:\n%s", out)
+	}
+}
+
+// The template list is a secondary vertical menu: Zoraxy styles it in both
+// themes, the active item as its sidebar draws the current page. A selection
+// list's active background and icon colour vanish on the dark theme.
+func TestTemplateListIsAMenuZoraxyStyles(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatalf("reading embedded index.html: %v", err)
+	}
+	if !strings.Contains(string(b), `<div class="ui secondary vertical fluid menu" id="templateList">`) {
+		t.Error("#templateList is no longer a secondary vertical menu")
+	}
+}
+
+// The attach control offers what is not attached yet: templates (never the
+// one being edited) and providers, from one list.
+func TestAttachChoicesOfferTemplatesAndProviders(t *testing.T) {
+	out := runTemplatesScript(t, `
+const templates = [{id:"a", name:"A"}, {id:"b", name:"B"}, {id:"c", name:"C"}];
+const available = [{id:"cloudflare", name:"Cloudflare"}, {id:"aws", name:"AWS"}];
+console.log(JSON.stringify(T.attachChoices({templates:["a"], providers:["aws"]}, templates, available, "c").map(c => c.value)));`)
+	if strings.TrimSpace(out) != `["template:b","provider:cloudflare"]` {
+		t.Errorf("choices = %s", out)
+	}
+}
+
+// Usage counts rules, through any depth of nesting, each rule once.
+func TestRendersTemplateListWithUsage(t *testing.T) {
+	out := runTemplatesScript(t, `
+const templates = [{id:"a", name:"<i>A</i>"}, {id:"b", name:"B", templates:["a"]}, {id:"c", name:"C"}, {id:"loop", name:"L", templates:["loop"]}];
+const rules = [{rule_id:"r1", templates:["a"]}, {rule_id:"r2", templates:["b", "a"]}, {rule_id:"r3"}];
+console.log(JSON.stringify(T.templateUsage(templates, rules)));
+console.log(T.renderTemplateList(templates, rules, "b"));`)
+	lines := strings.SplitN(out, "\n", 2)
+	if strings.TrimSpace(lines[0]) != `{"a":2,"b":1,"c":0,"loop":0}` {
+		t.Errorf("usage = %s", lines[0])
+	}
+	list := lines[1]
+	for _, want := range []string{"&lt;i&gt;A&lt;/i&gt;", "used by 2 rules", "used by 1 rule", "not used by any rule",
+		`<a class="item templateItem active" data-id="b">`} {
+		if !strings.Contains(list, want) {
+			t.Errorf("list lacks %q:\n%s", want, list)
+		}
+	}
+	// Secondary text everywhere but on the highlight, where it would vanish.
+	if strings.Count(list, `class="muted"`) != 3 || strings.Contains(list, `<div class="muted">used by 1 rule`) {
+		t.Errorf("usage colouring wrong:\n%s", list)
+	}
+	if strings.Contains(list, "<i>A") {
+		t.Errorf("unescaped name:\n%s", list)
+	}
+	if out := runTemplatesScript(t, `console.log(T.renderTemplateList([], [], null));`); !strings.Contains(out, "No templates yet") {
+		t.Errorf("empty list:\n%s", out)
+	}
+}
+
+func TestTemplateEditorRowsEscaped(t *testing.T) {
+	out := runTemplatesScript(t, `
+const templates = [{id:"inner", name:"<u>Inner</u>"}];
+const available = [{id:"cloudflare", name:"Cloudflare"}];
+const tpl = {id:"t", name:"T", templates:["inner"], providers:["cloudflare"],
+  fqdns:["x<b>.example.com"], static:[{cidr:'10.0.0.1/32" onclick=x', note:"<img src=x>"}]};
+console.log(T.renderTemplateEditorRows(tpl, templates, available));`)
+	for _, want := range []string{
+		"&lt;u&gt;Inner&lt;/u&gt;", `data-kind="template" data-value="inner"`,
+		"Cloudflare", "built-in, auto-updated", `data-kind="provider" data-value="cloudflare"`,
+		"x&lt;b&gt;.example.com", `data-kind="fqdn"`,
+		`data-kind="static" data-value="10.0.0.1/32&quot; onclick=x"`, "&lt;img src=x&gt;",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("editor rows lack %q:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"<u>", "<b>", "<img", `/32" onclick`} {
+		if strings.Contains(out, bad) {
+			t.Errorf("unescaped %q:\n%s", bad, out)
+		}
+	}
+	if out := runTemplatesScript(t, `console.log(T.renderTemplateEditorRows({id:"t", name:"T"}, [], []));`); !strings.Contains(out, "This template is empty") {
+		t.Errorf("empty template:\n%s", out)
+	}
+}
+
+// A previewed change is confirmed with the revision of that preview, so what
+// is saved is what the operator read; a save without it is refused, and a
+// save on a newer config answers 409.
+func TestPanelConfirmsWithThePreviewRevision(t *testing.T) {
+	b, err := content.ReadFile("www/app.js")
+	if err != nil {
+		t.Fatalf("reading embedded app.js: %v", err)
+	}
+	src := string(b)
+	if !strings.Contains(funcBody(t, src, "previewChange"), `"./api/preview"`) {
+		t.Error("previewChange does not ask api/preview")
+	}
+	if !strings.Contains(funcBody(t, src, "confirmChange"), "revision: revision") {
+		t.Error("confirmChange does not send the preview's revision")
+	}
+	// The sandbox has no allow-modals: confirm() answers false without asking.
+	if regexp.MustCompile(`[^.\w]confirm\(`).MatchString(funcBody(t, src, "openDialog")) {
+		t.Error("openDialog uses window.confirm, which the sandboxed frame blocks")
+	}
+}
+
+// The wanted-by line is drawn when it says something: the owner differs, or
+// the source arrives through a template.
+func TestEntriesViewShowsWantedByThroughATemplate(t *testing.T) {
+	out := runEntriesScript(t, `
+console.log(renderEntries({rule_id:"r", analysed:true, incomplete:false, countries:[],
+  entries:[{ip:"203.0.113.7/32", canonical:"203.0.113.7/32", comment:"", managed:true, owner:"static", owner_kind:"static",
+            wanted_by:"static", via:["Lavoro → Lavoro Amm"], findings:[]}]}));`)
+	if !strings.Contains(out, "wanted by static address via Lavoro → Lavoro Amm") {
+		t.Errorf("template path not shown:\n%s", out)
+	}
+}
+
+func runPreviewScript(t *testing.T, body string) string {
+	t.Helper()
+	return runNodeScript(t, `const P = require("./www/preview.js");
+const names = {r1:"Rule <one>", r2:"Two"};
+const ruleName = id => names[id];
+`+body)
+}
+
+func TestPreviewRendersEveryRuleAndTheAdoptionGroup(t *testing.T) {
+	out := runPreviewScript(t, `
+const p = {revision:"x-3", no_whitelist_change:false, rules:[
+  {rule_id:"r1", added:["10.0.0.1/32","10.0.0.2/32"], removed:["192.0.2.9"], entries_after:7, removals_suspended:false,
+   unresolved_fqdns:["new.example.com"], unpredictable:["provider:cloudflare","fqdn:dyn.example.com"], pending_removals:["198.51.100.1/32"],
+   held_by_grace:["198.51.100.2/32"], adoptable:[{cidr:"10.40.0.1/32", stored:"10.40.0.1", comment:"Mario & Co"}]},
+  {rule_id:"r_unknown", added:[], removed:[], entries_after:0, removals_suspended:true, unresolved_fqdns:[], unpredictable:[],
+   pending_removals:[], held_by_grace:[], adoptable:[]}]};
+console.log(P.renderPreview(p, {ruleName, adoption:{templateName:"Whitelist Lavoro"}}));`)
+	for _, want := range []string{
+		"Rule &lt;one&gt;", "r_unknown",
+		"10.0.0.1/32", "10.0.0.2/32", "192.0.2.9", "7 entries after",
+		"removals suspended",
+		"new.example.com", "resolved on first cycle",
+		"cloudflare", "dyn.example.com",
+		"198.51.100.1/32", "already due, not caused by this change",
+		"198.51.100.2/32", "grace",
+		"Already present as manual entries (1)", "once adopted they belong to the plugin",
+		"if you remove them from Whitelist Lavoro or detach it, they are revoked",
+		`class="adoptCidr" data-cidr="10.40.0.1/32" checked`, "Mario &amp; Co",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("preview lacks %q:\n%s", want, out)
+		}
+	}
+	// Without an adoption context (a template-target change), no group.
+	out = runPreviewScript(t, `
+console.log(P.renderPreview({revision:"x", no_whitelist_change:false, rules:[{rule_id:"r1", added:["10.0.0.1/32"], removed:[], entries_after:1,
+  adoptable:[{cidr:"10.40.0.1/32", stored:"10.40.0.1", comment:""}]}]}, {ruleName}));`)
+	if strings.Contains(out, "adoptCidr") {
+		t.Errorf("adoption offered without an attach to a rule:\n%s", out)
+	}
+}
+
+// No whitelist changes, but removals already due on an affected rule: they
+// are shown beside that sentence, so it does not read as "nothing will go".
+func TestPreviewSaysNoWhitelistChanges(t *testing.T) {
+	out := runPreviewScript(t, `
+console.log(P.renderPreview({revision:"x", no_whitelist_change:true, rules:[
+  {rule_id:"r1", added:[], removed:[], entries_after:3, pending_removals:["203.0.113.9/32"], held_by_grace:[], unpredictable:[], unresolved_fqdns:[], adoptable:[]}]},
+  {ruleName}));`)
+	low := strings.ToLower(out)
+	no := strings.Index(low, "no whitelist changes")
+	pend := strings.Index(out, "203.0.113.9/32")
+	if no < 0 || pend < 0 {
+		t.Fatalf("sentence or pending removal missing:\n%s", out)
+	}
+	if !strings.Contains(out, "already due, not caused by this change") {
+		t.Errorf("pending removal not qualified:\n%s", out)
+	}
+	if pend < no || strings.Count(out, "203.0.113.9/32") != 1 {
+		t.Errorf("pending removal must follow the sentence, once:\n%s", out)
+	}
+	out = runPreviewScript(t, `console.log(P.renderPreview({revision:"x", no_whitelist_change:true, rules:[]}, {ruleName}));`)
+	if !strings.Contains(strings.ToLower(out), "no whitelist changes") {
+		t.Errorf("empty preview:\n%s", out)
+	}
+}
+
+func TestPreviewEscapesEverything(t *testing.T) {
+	out := runPreviewScript(t, `
+const x = "<i>x</i>";
+console.log(P.renderPreview({revision:"r", no_whitelist_change:false, rules:[{rule_id:"<b>r</b>", added:[x], removed:[x], entries_after:1,
+  removals_suspended:true, unresolved_fqdns:[x], unpredictable:["fqdn:"+x], pending_removals:[x], held_by_grace:[x],
+  adoptable:[{cidr:'1.1.1.1/32" onclick="y', stored:"1.1.1.1", comment:x}]}]}, {ruleName:()=>undefined, adoption:{templateName:x}}));`)
+	for _, bad := range []string{"<i>x", "<b>r", `/32" onclick`} {
+		if strings.Contains(out, bad) {
+			t.Errorf("unescaped %q:\n%s", bad, out)
+		}
+	}
+	if !strings.Contains(out, "&lt;b&gt;r&lt;/b&gt;") || !strings.Contains(out, `data-cidr="1.1.1.1/32&quot; onclick=&quot;y"`) {
+		t.Errorf("escaped values missing:\n%s", out)
+	}
+}
+
+func TestJobOutcomesRender(t *testing.T) {
+	out := runPreviewScript(t, `
+console.log(P.renderJobOutcomes({id:"j", kind:"prepare_rollback", state:"done", outcomes:[
+  {rule_id:"r1", cidr:"10.40.0.1/32", result:"done", detail:"released"},
+  {rule_id:"r2", cidr:"", result:"failed", detail:"rule is incomplete (unknown_template): fix it before preparing a rollback"},
+  {rule_id:"r1", cidr:"10.0.0.9/32", result:"skipped", detail:"<not> wanted"}]}, {ruleName}));
+console.log("---");
+console.log(P.renderJobOutcomes({id:"j", kind:"adopt", state:"running", outcomes:[]}, {ruleName}));
+console.log("---");
+console.log(P.renderJobOutcomes({id:"j", kind:"adopt", state:"done", outcomes:[{cidr:"10.40.0.1/32", result:"done", detail:"adopted"}]},
+  {ruleName, asked:["10.40.0.1/32", "10.40.0.2/32"]}));`)
+	parts := strings.Split(out, "---")
+	for _, want := range []string{"Rule &lt;one&gt;", "Two", "10.40.0.1/32", "released",
+		"rule is incomplete (unknown_template): fix it before preparing a rollback", "the whole rule",
+		"&lt;not&gt; wanted", "1 done, 1 skipped, 1 failed"} {
+		if !strings.Contains(parts[0], want) {
+			t.Errorf("outcomes lack %q:\n%s", want, parts[0])
+		}
+	}
+	if !strings.Contains(parts[1], "Waiting for the sync loop") {
+		t.Errorf("running job:\n%s", parts[1])
+	}
+	// Outcomes name canonical forms, and so does what the panel asked for: an
+	// asked CIDR with no outcome is said, not dropped.
+	if !strings.Contains(parts[2], "10.40.0.2/32") || !strings.Contains(parts[2], "no outcome reported") {
+		t.Errorf("missing outcome not reported:\n%s", parts[2])
+	}
+	if strings.Count(parts[2], "10.40.0.1/32") != 1 {
+		t.Errorf("an answered CIDR is reported as missing too:\n%s", parts[2])
+	}
+}
+
+// The rollback confirmation states the cost and what to do first.
+func TestPrepareRollbackConfirmationStatesTheCost(t *testing.T) {
+	out := runPreviewScript(t, `console.log(P.renderRollbackConfirm());`)
+	for _, want := range []string{"frozen at their current value", "no longer synced", "config.json", "v1.2.x"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("confirmation lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// Adopt only what the server marks adoptable, whoever Desired names (an FQDN
+// on the same address hides the static); Release only a managed static.
+func TestAdoptAndReleaseOfferedOnlyWhereAllowed(t *testing.T) {
+	out := runNodeScript(t, `const { entryActions, renderEntries } = require("./www/entries.js");
+const dup = (wanted) => ({findings:[{code:"manual_duplicate", detail:wanted}]});
+const cases = [
+  {ip:"10.0.0.1", canonical:"10.0.0.1/32", managed:false, wanted_by:"static", adoptable:true, ...dup("static")},
+  {ip:"10.0.0.2", canonical:"10.0.0.2/32", managed:false, wanted_by:"home.example.com", adoptable:false, ...dup("home.example.com")},
+  {ip:"10.0.0.3/32", canonical:"10.0.0.3/32", managed:true, owner:"static", owner_kind:"static", findings:[]},
+  {ip:"10.0.0.4/32", canonical:"10.0.0.4/32", managed:true, owner:"a.example.com", owner_kind:"fqdn", findings:[]},
+  {ip:"10.0.0.5", canonical:"10.0.0.5/32", managed:false, wanted_by:"", findings:[]},
+  {ip:"10.0.*", canonical:"", managed:false, wanted_by:"static", adoptable:true, findings:[{code:"not_analysed", detail:""}]},
+  {ip:"10.0.0.6", canonical:"10.0.0.6/32", managed:false, wanted_by:"home.example.com", adoptable:true, ...dup("home.example.com")},
+  {ip:"10.0.0.7", canonical:"10.0.0.7/32", managed:false, wanted_by:"static", ...dup("static")},
+];
+console.log(JSON.stringify(cases.map(entryActions)));
+console.log(renderEntries({rule_id:"r", state:"analysed", analysed:true, incomplete:false, countries:[], entries:cases.map(e => ({comment:"", owner:"", owner_kind:"", ...e}))}));`)
+	lines := strings.SplitN(out, "\n", 2)
+	want := `[{"adopt":true,"release":false},{"adopt":false,"release":false},{"adopt":false,"release":true},{"adopt":false,"release":false},{"adopt":false,"release":false},{"adopt":false,"release":false},{"adopt":true,"release":false},{"adopt":false,"release":false}]`
+	if strings.TrimSpace(lines[0]) != want {
+		t.Errorf("actions = %s\nwant     %s", lines[0], want)
+	}
+	view := lines[1]
+	if strings.Count(view, "adoptBtn") != 2 || !strings.Contains(view, `adoptBtn" data-cidr="10.0.0.1/32"`) ||
+		!strings.Contains(view, `adoptBtn" data-cidr="10.0.0.6/32"`) {
+		t.Errorf("adopt button wrong:\n%s", view)
+	}
+	if strings.Count(view, "releaseBtn") != 1 || !strings.Contains(view, `releaseBtn" data-cidr="10.0.0.3/32"`) {
+		t.Errorf("release button wrong:\n%s", view)
+	}
+}
+
+func appJS(t *testing.T) string {
+	t.Helper()
+	b, err := content.ReadFile("www/app.js")
+	if err != nil {
+		t.Fatalf("reading embedded app.js: %v", err)
+	}
+	return string(b)
+}
+
+// Zoraxy's msgbox writes its message with .html() into the parent admin page,
+// which is not sandboxed. A refused template name reaches notify inside the
+// server's error text, so notify itself must escape it. Run for real: the
+// function is lifted out of app.js and called with a fake parent.
+func TestNotifyEscapesWhatReachesTheParentPage(t *testing.T) {
+	out := runNodeScript(t, `const { esc } = require("./www/html.js");
+let got = null;
+const window = { parent: { msgbox: (m, ok) => { got = [m, ok]; } } };
+`+funcBody(t, appJS(t), "notify")+`
+notify('template "<img src=x onerror=alert(1)>" is still used by r1: detach it first', false);
+console.log(JSON.stringify(got));`)
+	if strings.Contains(out, "<img") || !strings.Contains(out, "&lt;img src=x onerror=alert(1)&gt;") {
+		t.Errorf("msgbox received unescaped text: %s", out)
+	}
+	if !strings.Contains(out, ",false]") {
+		t.Errorf("the ok flag was lost: %s", out)
+	}
+}
+
+// One failed read of api/job must not end the follow of a running job: it is
+// retried JOB_READ_RETRIES times, and only then reported. followJob is lifted
+// out of app.js and driven with stubs for the DOM, the timer and the API.
+func TestFollowJobRetriesAFailedRead(t *testing.T) {
+	src := appJS(t)
+	consts := regexp.MustCompile(`(?m)^const JOB_(POLL_MS|POLL_LIMIT|READ_RETRIES) = \d+;$`).FindAllString(src, -1)
+	if len(consts) != 3 {
+		t.Fatalf("job constants not found: %v", consts)
+	}
+	run := func(answers string) string {
+		return runNodeScript(t, `const { esc } = require("./www/html.js");
+let dialogSeq = 0, shown = "";
+const $ = () => ({ html: h => { shown = h; }, append: h => { shown += h; } });
+function openDialog() { dialogSeq++; }
+function renderJobOutcomes(st) { return "STATE:" + (st ? st.state : "none"); }
+function loadState() {} function loadEntries() {}
+const answers = `+answers+`; let calls = 0;
+function apiGet(url, ok, fail) { const a = answers[calls++]; if (a === "fail") { fail("boom"); } else { fail(null); ok(a); } }
+const queue = []; const setTimeout = f => queue.push(f);
+`+strings.Join(consts, "\n")+"\n"+funcBody(t, src, "followJob")+`
+followJob("j", "t", {});
+while (queue.length) queue.shift()();
+console.log(JSON.stringify({ shown, calls }));`)
+	}
+	out := run(`["fail", "fail", "fail", {state:"done", outcomes:[]}]`)
+	if !strings.Contains(out, `"shown":"STATE:done"`) || !strings.Contains(out, `"calls":4`) {
+		t.Errorf("three failed reads then done: %s", out)
+	}
+	out = run(`["fail", "fail", "fail", "fail", {state:"done"}]`)
+	if !strings.Contains(out, "Cannot read the job (boom)") || !strings.Contains(out, `"calls":4`) {
+		t.Errorf("a fourth failure must be reported and end the follow: %s", out)
+	}
+	// A success in between resets the count.
+	out = run(`["fail", "fail", {state:"running"}, "fail", "fail", "fail", {state:"done"}]`)
+	if !strings.Contains(out, `"shown":"STATE:done"`) {
+		t.Errorf("failures were not reset by a successful read: %s", out)
+	}
+}
+
+// A refused adopt or release must leave its button usable.
+func TestAdoptAndReleaseButtonsComeBackAfterAFailure(t *testing.T) {
+	src := appJS(t)
+	start := strings.Index(src, `".adoptBtn, .releaseBtn"`)
+	if start < 0 {
+		t.Fatal("the adopt/release handler was renamed; this guard no longer guards anything")
+	}
+	end := strings.Index(src[start:], "\n    });")
+	handler := src[start : start+end]
+	if !regexp.MustCompile(`"Release failed",\s*\(\) => \$btn\.prop\("disabled", false\)\)`).MatchString(handler) {
+		t.Errorf("the failure path does not re-enable the button:\n%s", handler)
+	}
+}
+
+// Clicking the text of an adoption choice toggles its box: the box sits
+// inside its label, with no Semantic checkbox (which needs JS to toggle).
+func TestAdoptionChoicesToggleFromTheirLabel(t *testing.T) {
+	out := runPreviewScript(t, `
+console.log(P.renderPreview({revision:"x", no_whitelist_change:false, rules:[{rule_id:"r1", added:[], removed:[], entries_after:1,
+  adoptable:[{cidr:"10.40.0.1/32", stored:"10.40.0.1", comment:"Mario"}]}]}, {ruleName, adoption:{templateName:"T"}}));`)
+	if !regexp.MustCompile(`<label[^>]*><input type="checkbox" class="adoptCidr"[^>]*> 10\.40\.0\.1/32 <span class="muted">Mario</span></label>`).MatchString(out) {
+		t.Errorf("the checkbox is not inside its label:\n%s", out)
+	}
+	if strings.Contains(out, "ui checkbox") {
+		t.Errorf("a Semantic checkbox needs its JS to toggle from the label:\n%s", out)
+	}
+}
+
+// Zoraxy's iframe is sandboxed without allow-modals: confirm() answers false
+// without asking, and alert()/prompt() do nothing. The never-authorise list
+// could not be cleared for that reason. Comments may name them; code may not.
+func TestPanelUsesNoBrowserDialogs(t *testing.T) {
+	entries, err := content.ReadDir("www")
+	if err != nil {
+		t.Fatalf("reading www/: %v", err)
+	}
+	call := regexp.MustCompile(`(^|[^.\w$])(window\.)?(confirm|alert|prompt)\s*\(`)
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".js") && !strings.HasSuffix(e.Name(), ".html") {
+			continue
+		}
+		b, err := content.ReadFile("www/" + e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "//") {
+				continue
+			}
+			if call.MatchString(line) || strings.Contains(line, "window.confirm") {
+				t.Errorf("%s:%d calls a browser dialog the sandbox blocks: %s", e.Name(), i+1, strings.TrimSpace(line))
+			}
+		}
+	}
+	if !strings.Contains(funcBodyOfHandler(t, appJS(t), `"#saveUnroutableBtn"`), "openDialog(") {
+		t.Error("clearing the never-authorise list is no longer confirmed in the page")
+	}
+}
+
+// funcBodyOfHandler returns the source of the jQuery handler registered on sel.
+func funcBodyOfHandler(t *testing.T, src, sel string) string {
+	t.Helper()
+	start := strings.Index(src, "$("+sel+")")
+	if start < 0 {
+		t.Fatalf("no handler on %s", sel)
+	}
+	end := strings.Index(src[start:], "\n    });")
+	if end < 0 {
+		t.Fatalf("handler on %s does not end", sel)
+	}
+	return src[start : start+end]
 }

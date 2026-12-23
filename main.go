@@ -42,7 +42,7 @@ func main() {
 		PermittedAPIEndpoints: []plugin.PermittedAPIEndpoint{
 			{Method: http.MethodGet, Endpoint: "/plugin/api/access/list", Reason: "List access rules for the UI dropdown and whitelist-mode warning"},
 			{Method: http.MethodGet, Endpoint: "/plugin/api/whitelist/list", Reason: "Read the current whitelist to reconcile, to recover the last authorised addresses and ranges after a restart, and to show every entry of a rule, country entries included, in the rule view"},
-			{Method: http.MethodPost, Endpoint: "/plugin/api/whitelist/ip/add", Reason: "Add resolved FQDN addresses, published CDN provider ranges, and static addresses configured in the plugin to the whitelist"},
+			{Method: http.MethodPost, Endpoint: "/plugin/api/whitelist/ip/add", Reason: "Add resolved FQDN addresses, published CDN provider ranges, and static addresses configured in the plugin to the whitelist, and, when an administrator asks in the panel, rewrite the comment of an existing entry to adopt it as a plugin static or hand it back"},
 			{Method: http.MethodPost, Endpoint: "/plugin/api/whitelist/ip/remove", Reason: "Remove addresses and ranges that are no longer authorised, including statics removed in the plugin, and entries left in a legacy format"},
 		},
 	})
@@ -62,8 +62,9 @@ func main() {
 	status := &StatusStore{}
 	trigger := make(chan struct{}, 1)
 	force := &atomic.Bool{}
+	jobs := NewJobQueue()
 
-	api := &APIServer{Store: store, Status: status, Rules: client, Entries: client, Trigger: trigger, ForceProviders: force}
+	api := &APIServer{Store: store, Status: status, Rules: client, Entries: client, Trigger: trigger, ForceProviders: force, Jobs: jobs}
 	api.Register(UI_PATH)
 
 	RegisterLicenceRoutes(UI_PATH)
@@ -136,7 +137,7 @@ func main() {
 		os.Exit(0)
 	}()
 
-	go runReconcileLoop(client, NewResolver, NewHTTPProviderFetcher(), store, status, trigger, force)
+	go runReconcileLoop(client, NewResolver, NewHTTPProviderFetcher(), store, status, trigger, force, jobs)
 
 	addr := fmt.Sprintf("127.0.0.1:%d", runtimeCfg.Port)
 	fmt.Printf("FQDN Whitelist Sync running on %s\n", addr)
@@ -174,7 +175,11 @@ func waitForZoraxyAPI(client ZoraxyClient, timeout time.Duration) {
 // One Reconciler is kept for the whole run and updated in place: rebuilding it
 // each cycle would reset the per-FQDN failure clocks and the grace window
 // would never expire.
-func runReconcileLoop(client ZoraxyClient, newResolver func(servers []string) Resolver, fetcher ProviderFetcher, store *ConfigStore, status *StatusStore, trigger <-chan struct{}, force *atomic.Bool) {
+//
+// Queued jobs (adopt, release) run at the start of each cycle, before the
+// reconcile and each on its own fresh snapshot, so they never overlap a cycle
+// and the loop stays the only goroutine that writes to Zoraxy. jobs may be nil.
+func runReconcileLoop(client ZoraxyClient, newResolver func(servers []string) Resolver, fetcher ProviderFetcher, store *ConfigStore, status *StatusStore, trigger <-chan struct{}, force *atomic.Bool, jobs *JobQueue) {
 	// Zoraxy launches its plugins while it is still starting up, before its own
 	// API port is listening, so reconciling immediately fails with "connection
 	// refused" — and that error then sits in the UI until the next tick, which
@@ -186,6 +191,14 @@ func runReconcileLoop(client ZoraxyClient, newResolver func(servers []string) Re
 	reconciler := NewReconciler(client, nil, 0)
 	reconciler.Fetcher = fetcher
 	runOnce := func() {
+		if jobs != nil {
+			jobs.drain(func(job Job) []JobOutcome {
+				// The last results are this goroutine's own: Set is only
+				// called below, so reading them here races no cycle.
+				_, last := status.Snapshot()
+				return runQueuedJob(client, store, last, job)
+			})
+		}
 		cfg := store.Snapshot()
 		reconciler.Resolver = newResolver(cfg.DNSServers)
 		reconciler.Grace = time.Duration(cfg.GraceSeconds) * time.Second

@@ -4,6 +4,7 @@ import (
 	"html"
 	"net/netip"
 	"sort"
+	"strings"
 )
 
 // EntryView is one IP entry of a rule as the panel shows it: what Zoraxy
@@ -16,6 +17,16 @@ type EntryView struct {
 	Owner     string    `json:"owner"`      // marker owner token, "" if manual
 	OwnerKind string    `json:"owner_kind"` // "fqdn" | "provider" | "static" | "unknown" | ""
 	Findings  []Finding `json:"findings"`
+	// WantedBy is who wants the entry now (the reconciler's Desired owner),
+	// "" when nobody does; Owner is only what the marker says. Via names the
+	// ways the wanting source reaches the rule: "rule" for one of its own,
+	// "Lavoro → Lavoro Amm" for a template chain.
+	WantedBy string   `json:"wanted_by"`
+	Via      []string `json:"via"`
+	// Adoptable says an adopt job would take this manual entry (see
+	// MarkAdoptable). Not WantedBy == "static": Desired keeps the first
+	// provenance, so a static on an FQDN's address reads as the FQDN's.
+	Adoptable bool `json:"adoptable"`
 }
 
 // Finding is one observation about an entry. Code is one of manual_duplicate,
@@ -68,6 +79,13 @@ type RuleView struct {
 // before_first_cycle; the handler, which knows whether any cycle has run,
 // turns the first into the second before one has.
 func AnalyseRule(ruleID string, ips, countries []WhitelistEntry, res *ReconcileResult, rule RuleConfig) RuleView {
+	return AnalyseRuleVia(ruleID, ips, countries, res, rule, nil)
+}
+
+// AnalyseRuleVia is AnalyseRule with the origins of the rule's sources (from
+// Flatten), so each entry can say through which template its source arrives.
+// rule must be the effective rule: the no_sources state is decided on it.
+func AnalyseRuleVia(ruleID string, ips, countries []WhitelistEntry, res *ReconcileResult, rule RuleConfig, origins map[string]Origin) RuleView {
 	state := StateAnalysed
 	switch {
 	case res != nil && res.ListFailed:
@@ -100,7 +118,7 @@ func AnalyseRule(ruleID string, ips, countries []WhitelistEntry, res *ReconcileR
 	}
 	all := make([]parsed, 0, len(ips))
 	for _, e := range ips {
-		pv := parsed{view: EntryView{IP: e.IP, Comment: html.UnescapeString(e.Comment), Findings: []Finding{}}}
+		pv := parsed{view: EntryView{IP: e.IP, Comment: html.UnescapeString(e.Comment), Findings: []Finding{}, Via: []string{}}}
 		pv.prefix, pv.ok = canonicalPrefix(e.IP)
 		if pv.ok {
 			pv.view.Canonical = pv.prefix.String()
@@ -138,6 +156,10 @@ func AnalyseRule(ruleID string, ips, countries []WhitelistEntry, res *ReconcileR
 		}
 		if res != nil {
 			want, wanted := res.Desired[pv.view.Canonical]
+			if wanted {
+				pv.view.WantedBy = want
+				pv.view.Via = viaPaths(origins, want, pv.view.Canonical)
+			}
 			if !pv.view.Managed && matchable && wanted {
 				add("manual_duplicate", want)
 			}
@@ -178,4 +200,49 @@ func AnalyseRule(ruleID string, ips, countries []WhitelistEntry, res *ReconcileR
 	}
 	sort.SliceStable(view.Countries, func(i, j int) bool { return view.Countries[i].CC < view.Countries[j].CC })
 	return view
+}
+
+// MarkAdoptable sets Adoptable on the entries RunAdopt would adopt, given
+// the rule's adoptable statics: a manual entry Zoraxy can match whose
+// canonical form is one of them, while no marked entry holds that canonical
+// key (RunAdopt skips it as already managed).
+func MarkAdoptable(view *RuleView, statics map[string]bool) {
+	markedKey := map[string]bool{}
+	for _, e := range view.Entries {
+		if e.Managed {
+			markedKey[e.IP] = true
+		}
+	}
+	for i := range view.Entries {
+		e := &view.Entries[i]
+		e.Adoptable = !e.Managed && e.Canonical != "" && statics[e.Canonical] &&
+			zoraxyCanMatch(e.IP) && !markedKey[e.Canonical]
+	}
+}
+
+// viaPaths lists how the source that wants canonical reaches the rule. The
+// Desired owner is a FQDN, a provider id or ReservedOwner (a static address);
+// the origin key is derived from it, and a source Flatten knows nothing about
+// has no paths.
+func viaPaths(origins map[string]Origin, owner, canonical string) []string {
+	keys := []string{"fqdn:" + owner}
+	if owner == ReservedOwner {
+		keys = []string{"static:" + canonical}
+	} else if _, isProv := LookupProvider(owner); isProv {
+		keys = []string{"provider:" + owner}
+	}
+	via := []string{}
+	for _, key := range keys {
+		o, ok := origins[key]
+		if !ok {
+			continue
+		}
+		if o.Own {
+			via = append(via, "rule")
+		}
+		for _, p := range o.Paths {
+			via = append(via, strings.Join(p, " → "))
+		}
+	}
+	return via
 }

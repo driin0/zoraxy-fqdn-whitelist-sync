@@ -34,7 +34,7 @@ func TestReconcileLoopRebuildsResolverOnDNSServerChange(t *testing.T) {
 	}
 
 	trigger := make(chan struct{}, 1)
-	go runReconcileLoop(newFakeClient(), newResolver, nil, store, &StatusStore{}, trigger, &atomic.Bool{})
+	go runReconcileLoop(newFakeClient(), newResolver, nil, store, &StatusStore{}, trigger, &atomic.Bool{}, nil)
 
 	if got := recvWithin(t, built); got != "1.1.1.1" {
 		t.Errorf("first cycle used %q, want 1.1.1.1", got)
@@ -88,7 +88,7 @@ func TestReconcileLoopPreservesGraceStateAcrossCycles(t *testing.T) {
 	}
 	trigger := make(chan struct{}, 1)
 	status := &StatusStore{}
-	go runReconcileLoop(client, func([]string) Resolver { return &failingResolver{err: networkErr()} }, nil, store, status, trigger, &atomic.Bool{})
+	go runReconcileLoop(client, func([]string) Resolver { return &failingResolver{err: networkErr()} }, nil, store, status, trigger, &atomic.Bool{}, nil)
 
 	// Cycle 1 is the loop's synchronous first run: it starts the 1s grace
 	// window and must remove nothing yet.
@@ -149,7 +149,7 @@ func TestReconcileLoopAppliesTheConfiguredUnroutableCIDRs(t *testing.T) {
 		}}
 	}
 
-	go runReconcileLoop(client, newResolver, nil, store, &StatusStore{}, make(chan struct{}, 1), &atomic.Bool{})
+	go runReconcileLoop(client, newResolver, nil, store, &StatusStore{}, make(chan struct{}, 1), &atomic.Bool{}, nil)
 
 	// Wait for the routable address to land. Without this the assertion below
 	// would also hold if the loop never ran at all, and the test would pass
@@ -184,7 +184,7 @@ func TestReconcileLoopWaitsForTheZoraxyAPIBeforeTheFirstCycle(t *testing.T) {
 		return &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.4"}}}
 	}
 
-	go runReconcileLoop(client, newResolver, nil, store, status, make(chan struct{}, 1), &atomic.Bool{})
+	go runReconcileLoop(client, newResolver, nil, store, status, make(chan struct{}, 1), &atomic.Bool{}, nil)
 
 	// Zoraxy finishes starting up shortly after the plugin does.
 	time.Sleep(300 * time.Millisecond)
@@ -259,7 +259,7 @@ func TestReconcileLoopPublishesProviderStatus(t *testing.T) {
 	trigger := make(chan struct{}, 1)
 	var force atomic.Bool
 
-	go runReconcileLoop(newFakeClient(), NewResolver, fetcher, store, status, trigger, &force)
+	go runReconcileLoop(newFakeClient(), NewResolver, fetcher, store, status, trigger, &force, nil)
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -291,7 +291,7 @@ func TestReconcileLoopConsumesTheForceFlag(t *testing.T) {
 	var force atomic.Bool
 	force.Store(true)
 
-	go runReconcileLoop(newFakeClient(), NewResolver, &fakeFetcher{}, store, &StatusStore{}, trigger, &force)
+	go runReconcileLoop(newFakeClient(), NewResolver, &fakeFetcher{}, store, &StatusStore{}, trigger, &force, nil)
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {

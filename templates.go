@@ -1,0 +1,621 @@
+package main
+
+import (
+	"crypto/rand"
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// TemplateConfig is a named, reusable set of sources. Rules and other
+// templates reference it by ID, so a rename breaks nothing; Name is only a
+// label. The reconciler flattens templates away before a cycle, and a template
+// never appears in a marker: entries are still owned by the FQDN, provider or
+// "static" that wants them.
+type TemplateConfig struct {
+	ID        string        `json:"id"`
+	Name      string        `json:"name"`
+	Templates []string      `json:"templates,omitempty"`
+	FQDNs     []string      `json:"fqdns,omitempty"`
+	Providers []string      `json:"providers,omitempty"`
+	Static    []StaticEntry `json:"static,omitempty"`
+}
+
+// Op is one config change, applied to the deep copy update hands it. Ops
+// validate their own input and are pure on next, so the same Op can be saved
+// through the store or applied to a clone for a preview.
+type Op func(next *Config) error
+
+// MaxTemplateDepth bounds the templates on any path from a rule: rule → T1 →
+// T2 → T3 → T4 is the deepest accepted.
+const MaxTemplateDepth = 4
+
+// MaxTemplateNameChars bounds a template name, counted in characters.
+const MaxTemplateNameChars = 60
+
+// templateIDAlphabet is base32's: 32 symbols, so a random byte masked to five
+// bits picks one without bias.
+const templateIDAlphabet = "abcdefghijklmnopqrstuvwxyz234567"
+
+func newTemplateID() string {
+	b := make([]byte, 10)
+	if _, err := rand.Read(b); err != nil {
+		// crypto/rand does not fail on the platforms Zoraxy runs on; if it
+		// ever does, no id is better than a guessable or repeated one.
+		panic(fmt.Sprintf("crypto/rand: %v", err))
+	}
+	for i := range b {
+		b[i] = templateIDAlphabet[b[i]&31]
+	}
+	return "t_" + string(b)
+}
+
+// Target names what a source edit applies to: exactly one of a rule or a
+// template.
+type Target struct {
+	Rule, Template string
+}
+
+// SourceRefs points into next at the four source lists of one rule or
+// template, so an Op edits either the same way. Label names it in errors
+// (`rule "x"`, `template "Name"`).
+type SourceRefs struct {
+	Templates *[]string
+	FQDNs     *[]string
+	Providers *[]string
+	Static    *[]StaticEntry
+	Label     string
+}
+
+// sourcesOf finds t in next. A missing rule is created when create is set, as
+// adding a source to a rule Zoraxy has but the config does not yet know
+// always did; a missing template is always an error.
+func sourcesOf(next *Config, t Target, create bool) (*SourceRefs, error) {
+	if t.Rule != "" && t.Template != "" {
+		return nil, fmt.Errorf("target names both a rule and a template")
+	}
+	if t.Template != "" {
+		i := templateIndex(next, t.Template)
+		if i < 0 {
+			return nil, fmt.Errorf("template %q not found", t.Template)
+		}
+		tpl := &next.Templates[i]
+		return &SourceRefs{&tpl.Templates, &tpl.FQDNs, &tpl.Providers, &tpl.Static, fmt.Sprintf("template %q", tpl.Name)}, nil
+	}
+	if create && strings.TrimSpace(t.Rule) == "" {
+		return nil, fmt.Errorf("rule_id is empty")
+	}
+	idx := -1
+	for i := range next.Rules {
+		if next.Rules[i].RuleID == t.Rule {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		if !create {
+			return nil, fmt.Errorf("rule %q not found", t.Rule)
+		}
+		next.Rules = append(next.Rules, RuleConfig{RuleID: t.Rule, FQDNs: []string{}})
+		idx = len(next.Rules) - 1
+	}
+	r := &next.Rules[idx]
+	return &SourceRefs{&r.Templates, &r.FQDNs, &r.Providers, &r.Static, fmt.Sprintf("rule %q", t.Rule)}, nil
+}
+
+func templateIndex(cfg *Config, id string) int {
+	for i := range cfg.Templates {
+		if cfg.Templates[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// templateName is the label for id: its name, or the id itself when no
+// template has it (a hand-edited dangling reference).
+func templateName(cfg *Config, id string) string {
+	if i := templateIndex(cfg, id); i >= 0 {
+		return cfg.Templates[i].Name
+	}
+	return id
+}
+
+// validateTemplateName trims name and refuses one empty, too long, carrying
+// control characters, or already used by another template in any case.
+func validateTemplateName(cfg *Config, name, selfID string) (string, error) {
+	name = strings.TrimSpace(name)
+	if !utf8.ValidString(name) {
+		return "", fmt.Errorf("template name is not valid UTF-8")
+	}
+	if name == "" {
+		return "", fmt.Errorf("template name is empty")
+	}
+	if n := utf8.RuneCountInString(name); n > MaxTemplateNameChars {
+		return "", fmt.Errorf("template name is %d characters, the limit is %d", n, MaxTemplateNameChars)
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return "", fmt.Errorf("template name contains a control character (%U)", r)
+		}
+	}
+	for _, t := range cfg.Templates {
+		if t.ID != selfID && strings.EqualFold(t.Name, name) {
+			return "", fmt.Errorf("a template named %q already exists", t.Name)
+		}
+	}
+	return name, nil
+}
+
+// graphChecked runs op, then refuses it if the template graph has a problem it
+// did not have before. Problems already present (a hand edit loaded as is)
+// are left to the runtime, so an edit that repairs one of several is not
+// blocked by the others.
+func graphChecked(op Op) Op {
+	return func(next *Config) error {
+		before := map[string]bool{}
+		for _, p := range templateGraphProblems(next) {
+			before[p.key] = true
+		}
+		if err := op(next); err != nil {
+			return err
+		}
+		for _, p := range templateGraphProblems(next) {
+			if !before[p.key] {
+				return p.err
+			}
+		}
+		return nil
+	}
+}
+
+// touching wraps op in graphChecked when it edits a template.
+func touching(t Target, op Op) Op {
+	if t.Template == "" {
+		return op
+	}
+	return graphChecked(op)
+}
+
+// OpCreateTemplate adds an empty template and returns its id up front, so the
+// caller can name it in the response.
+func OpCreateTemplate(name string) (Op, string) {
+	id := newTemplateID()
+	return graphChecked(func(next *Config) error {
+		clean, err := validateTemplateName(next, name, "")
+		if err != nil {
+			return err
+		}
+		if templateIndex(next, id) >= 0 {
+			return fmt.Errorf("template id %q already in use: try again", id)
+		}
+		next.Templates = append(next.Templates, TemplateConfig{ID: id, Name: clean})
+		return nil
+	}), id
+}
+
+func OpRenameTemplate(id, name string) Op {
+	return graphChecked(func(next *Config) error {
+		i := templateIndex(next, id)
+		if i < 0 {
+			return fmt.Errorf("template %q not found", id)
+		}
+		clean, err := validateTemplateName(next, name, id)
+		if err != nil {
+			return err
+		}
+		next.Templates[i].Name = clean
+		return nil
+	})
+}
+
+// OpDeleteTemplate refuses while any rule or template references id, listing
+// them: deleting would silently drop sources from every one of them.
+func OpDeleteTemplate(id string) Op {
+	return graphChecked(func(next *Config) error {
+		i := templateIndex(next, id)
+		if i < 0 {
+			return fmt.Errorf("template %q not found", id)
+		}
+		var users []string
+		for _, r := range next.Rules {
+			if containsString(r.Templates, id) {
+				users = append(users, fmt.Sprintf("rule %q", r.RuleID))
+			}
+		}
+		for _, t := range next.Templates {
+			if t.ID != id && containsString(t.Templates, id) {
+				users = append(users, fmt.Sprintf("template %q", t.Name))
+			}
+		}
+		if len(users) > 0 {
+			return fmt.Errorf("template %q is still used by %s: detach it first", next.Templates[i].Name, strings.Join(users, ", "))
+		}
+		next.Templates = append(next.Templates[:i:i], next.Templates[i+1:]...)
+		return nil
+	})
+}
+
+func OpAttachTemplate(t Target, id string) Op {
+	return graphChecked(func(next *Config) error {
+		if templateIndex(next, id) < 0 {
+			return fmt.Errorf("unknown template %q", id)
+		}
+		refs, err := sourcesOf(next, t, true)
+		if err != nil {
+			return err
+		}
+		if containsString(*refs.Templates, id) {
+			return fmt.Errorf("template %q already attached to %s", templateName(next, id), refs.Label)
+		}
+		*refs.Templates = append(*refs.Templates, id)
+		return nil
+	})
+}
+
+// OpDetachTemplate also removes a reference to an id no template has, which
+// is how a hand-edited dangling reference is repaired.
+func OpDetachTemplate(t Target, id string) Op {
+	return graphChecked(func(next *Config) error {
+		refs, err := sourcesOf(next, t, false)
+		if err != nil {
+			return err
+		}
+		kept, found := without(*refs.Templates, func(v string) bool { return v == id })
+		if !found {
+			return fmt.Errorf("template %q not attached to %s", templateName(next, id), refs.Label)
+		}
+		*refs.Templates = kept
+		return nil
+	})
+}
+
+func OpAddFQDN(t Target, fqdn string) Op {
+	fqdn = strings.TrimSpace(fqdn)
+	return touching(t, func(next *Config) error {
+		if err := validateFQDN(fqdn); err != nil {
+			return err
+		}
+		refs, err := sourcesOf(next, t, true)
+		if err != nil {
+			return err
+		}
+		if containsString(*refs.FQDNs, fqdn) {
+			return fmt.Errorf("fqdn %q already present in %s", fqdn, refs.Label)
+		}
+		*refs.FQDNs = append(*refs.FQDNs, fqdn)
+		return nil
+	})
+}
+
+func OpRemoveFQDN(t Target, fqdn string) Op {
+	return touching(t, func(next *Config) error {
+		refs, err := sourcesOf(next, t, false)
+		if err != nil {
+			return err
+		}
+		kept, found := without(*refs.FQDNs, func(v string) bool { return v == fqdn })
+		if !found {
+			return fmt.Errorf("fqdn %q not found in %s", fqdn, refs.Label)
+		}
+		*refs.FQDNs = kept
+		return nil
+	})
+}
+
+// OpAddProvider validates against the registry rather than accepting free
+// text. An unknown id would be harmless at runtime — it is reported like a
+// failed fetch — but refusing it here means the operator learns immediately.
+func OpAddProvider(t Target, provider string) Op {
+	provider = strings.TrimSpace(provider)
+	return touching(t, func(next *Config) error {
+		if _, known := LookupProvider(provider); !known {
+			return fmt.Errorf("unknown provider %q", provider)
+		}
+		refs, err := sourcesOf(next, t, true)
+		if err != nil {
+			return err
+		}
+		if containsString(*refs.Providers, provider) {
+			return fmt.Errorf("provider %q already present in %s", provider, refs.Label)
+		}
+		*refs.Providers = append(*refs.Providers, provider)
+		return nil
+	})
+}
+
+func OpRemoveProvider(t Target, provider string) Op {
+	return touching(t, func(next *Config) error {
+		refs, err := sourcesOf(next, t, false)
+		if err != nil {
+			return err
+		}
+		kept, found := without(*refs.Providers, func(v string) bool { return v == provider })
+		if !found {
+			return fmt.Errorf("provider %q not found in %s", provider, refs.Label)
+		}
+		*refs.Providers = kept
+		return nil
+	})
+}
+
+// OpAddStatic adds a static and returns the canonical form it will store
+// ("" when raw does not normalise, and the Op then refuses). It refuses a
+// static that overlaps the current unroutable_cidrs, and one already present
+// on the target in any spelling.
+func OpAddStatic(t Target, raw, note string) (Op, string) {
+	canonical, normErr := normaliseStatic(raw)
+	return touching(t, func(next *Config) error {
+		if normErr != nil {
+			return normErr
+		}
+		note, err := validateNote(note)
+		if err != nil {
+			return err
+		}
+		refs, err := sourcesOf(next, t, true)
+		if err != nil {
+			return err
+		}
+		unroutable, err := NewUnroutableSet(next.UnroutableCIDRs)
+		if err != nil {
+			return err
+		}
+		if unroutable.Overlaps(canonical) {
+			return fmt.Errorf("static %s overlaps unroutable_cidrs: refused", canonical)
+		}
+		for _, existing := range *refs.Static {
+			if canonicalEntry(existing.CIDR) == canonical {
+				return fmt.Errorf("static %s already present in %s", canonical, refs.Label)
+			}
+		}
+		*refs.Static = append(*refs.Static, StaticEntry{CIDR: canonical, Note: note})
+		return nil
+	}), canonical
+}
+
+// staticKey matches a static by canonical form, so any spelling of it works.
+// A value that does not canonicalise (kept as written at load) matches by its
+// exact trimmed text instead, so it can still be removed.
+func staticKey(cidr string) string {
+	return canonicalEntry(strings.TrimSpace(cidr))
+}
+
+func OpRemoveStatic(t Target, cidr string) Op {
+	key := staticKey(cidr)
+	return touching(t, func(next *Config) error {
+		refs, err := sourcesOf(next, t, false)
+		if err != nil {
+			return err
+		}
+		kept := []StaticEntry{}
+		found := false
+		for _, e := range *refs.Static {
+			if staticKey(e.CIDR) == key {
+				found = true
+				continue
+			}
+			kept = append(kept, e)
+		}
+		if !found {
+			return fmt.Errorf("static %q not found in %s", cidr, refs.Label)
+		}
+		*refs.Static = kept
+		return nil
+	})
+}
+
+// OpSetStaticNote replaces the note of one static, matched like
+// OpRemoveStatic. The address is untouched, so the whitelist does not change.
+func OpSetStaticNote(t Target, cidr, note string) Op {
+	key := staticKey(cidr)
+	return touching(t, func(next *Config) error {
+		note, err := validateNote(note)
+		if err != nil {
+			return err
+		}
+		refs, err := sourcesOf(next, t, false)
+		if err != nil {
+			return err
+		}
+		for i := range *refs.Static {
+			if staticKey((*refs.Static)[i].CIDR) == key {
+				(*refs.Static)[i].Note = note
+				return nil
+			}
+		}
+		return fmt.Errorf("static %q not found in %s", cidr, refs.Label)
+	})
+}
+
+func containsString(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// without returns list minus the values drop matches (never nil, so a rule
+// emptied of its last FQDN still saves "fqdns": []), and whether any matched.
+func without(list []string, drop func(string) bool) ([]string, bool) {
+	kept := []string{}
+	found := false
+	for _, v := range list {
+		if drop(v) {
+			found = true
+			continue
+		}
+		kept = append(kept, v)
+	}
+	return kept, found
+}
+
+// graphProblem is one defect of the template graph. key identifies it by ids,
+// so a rename does not make an old problem look new; err names it for the
+// operator.
+type graphProblem struct {
+	key string
+	err error
+}
+
+// validateTemplateGraph returns the first problem of the template graph:
+// a reference to an unknown id, a cycle (named as a path, Lavoro → Lavoro Amm
+// → Lavoro), or a rule reaching more than MaxTemplateDepth templates down one
+// path.
+func validateTemplateGraph(cfg *Config) error {
+	if problems := templateGraphProblems(cfg); len(problems) > 0 {
+		return problems[0].err
+	}
+	return nil
+}
+
+// templateGraphProblems lists every problem in a deterministic order: config
+// order of rules and templates, then reference order.
+func templateGraphProblems(cfg *Config) []graphProblem {
+	var problems []graphProblem
+	known := map[string]bool{}
+	for _, t := range cfg.Templates {
+		known[t.ID] = true
+	}
+	name := func(id string) string { return templateName(cfg, id) }
+
+	for _, r := range cfg.Rules {
+		for _, id := range r.Templates {
+			if !known[id] {
+				problems = append(problems, graphProblem{"unknown:rule:" + r.RuleID + ">" + id,
+					fmt.Errorf("rule %q references unknown template %q", r.RuleID, id)})
+			}
+		}
+	}
+	for _, t := range cfg.Templates {
+		for _, id := range t.Templates {
+			if !known[id] {
+				problems = append(problems, graphProblem{"unknown:template:" + t.ID + ">" + id,
+					fmt.Errorf("template %q references unknown template %q", t.Name, id)})
+			}
+		}
+	}
+
+	// An edge u → v lies on a cycle exactly when v reaches u. Naming every
+	// such edge, rather than whichever cycle a walk happens to hit, keeps the
+	// set stable when an unrelated edge changes.
+	children := func(id string) []string {
+		if i := templateIndex(cfg, id); i >= 0 {
+			return cfg.Templates[i].Templates
+		}
+		return nil
+	}
+	onCycle := map[[2]string]bool{}
+	for _, t := range cfg.Templates {
+		for _, v := range t.Templates {
+			if !known[v] {
+				continue
+			}
+			if path := shortestPath(v, t.ID, children); path != nil {
+				onCycle[[2]string{t.ID, v}] = true
+				names := []string{name(t.ID)}
+				for _, id := range path {
+					names = append(names, name(id))
+				}
+				problems = append(problems, graphProblem{"cycle:" + t.ID + ">" + v,
+					fmt.Errorf("templates would form a cycle: %s", strings.Join(names, " → "))})
+			}
+		}
+	}
+
+	// Depth over the graph minus its cycle edges, which is acyclic. Each
+	// template a rule reaches beyond MaxTemplateDepth is its own problem, so a
+	// new branch under an already over-deep chain is a new problem, not the
+	// old one again.
+	edges := func(id string) []string {
+		var out []string
+		for _, v := range children(id) {
+			if known[v] && !onCycle[[2]string{id, v}] {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	var order []string // reverse postorder: parents before children
+	visited := map[string]bool{}
+	var visit func(id string)
+	visit = func(id string) {
+		visited[id] = true
+		for _, v := range edges(id) {
+			if !visited[v] {
+				visit(v)
+			}
+		}
+		order = append([]string{id}, order...)
+	}
+	for _, t := range cfg.Templates {
+		if !visited[t.ID] {
+			visit(t.ID)
+		}
+	}
+	for _, r := range cfg.Rules {
+		// dist is the most templates on any path from the rule to id,
+		// id included; pred rebuilds that path for the message.
+		dist := map[string]int{}
+		pred := map[string]string{}
+		for _, id := range r.Templates {
+			if known[id] {
+				dist[id] = 1
+			}
+		}
+		for _, u := range order {
+			if dist[u] == 0 {
+				continue
+			}
+			for _, v := range edges(u) {
+				if dist[u]+1 > dist[v] {
+					dist[v] = dist[u] + 1
+					pred[v] = u
+				}
+			}
+		}
+		for _, id := range order {
+			if dist[id] <= MaxTemplateDepth {
+				continue
+			}
+			var names []string
+			for n := id; n != ""; n = pred[n] {
+				names = append([]string{name(n)}, names...)
+			}
+			problems = append(problems, graphProblem{"depth:" + r.RuleID + ">" + id,
+				fmt.Errorf("rule %q: templates nested deeper than %d: %s", r.RuleID, MaxTemplateDepth, strings.Join(names, " → "))})
+		}
+	}
+	return problems
+}
+
+// shortestPath returns the ids from "from" to "to" (both included) along the
+// fewest edges, or nil when "to" is unreachable.
+func shortestPath(from, to string, children func(string) []string) []string {
+	prev := map[string]string{from: ""}
+	queue := []string{from}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur == to {
+			var path []string
+			for n := to; n != ""; n = prev[n] {
+				path = append([]string{n}, path...)
+				if n == from {
+					break
+				}
+			}
+			return path
+		}
+		for _, v := range children(cur) {
+			if _, seen := prev[v]; !seen {
+				prev[v] = cur
+				queue = append(queue, v)
+			}
+		}
+	}
+	return nil
+}

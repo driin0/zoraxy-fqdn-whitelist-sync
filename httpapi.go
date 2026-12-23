@@ -28,6 +28,7 @@ type APIServer struct {
 	// ForceProviders is raised by the Refresh button and lowered by the
 	// reconcile loop, which is the only reader.
 	ForceProviders *atomic.Bool
+	Jobs           *JobQueue
 }
 
 func (a *APIServer) trigger() {
@@ -48,6 +49,10 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 }
 
 func (a *APIServer) handleState(w http.ResponseWriter, r *http.Request) {
+	// Revision first: a save between the two reads then leaves the revision
+	// older than the data, which a confirmation answers with a 409, never the
+	// other way round.
+	revision := a.Store.Revision()
 	cfg := a.Store.Snapshot()
 	lastRun, results := a.Status.Snapshot()
 	var lr *string
@@ -67,6 +72,8 @@ func (a *APIServer) handleState(w http.ResponseWriter, r *http.Request) {
 		"unroutable_defaults":       append([]string(nil), DefaultUnroutableCIDRs...),
 		"last_run":                  lr,
 		"rules":                     cfg.Rules,
+		"templates":                 templatesOrEmpty(cfg.Templates),
+		"revision":                  revision,
 		"results":                   results,
 		"provider_interval_seconds": cfg.ProviderIntervalSeconds,
 		"available_providers":       availableProviders(),
@@ -131,8 +138,16 @@ func (a *APIServer) handleEntries(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	view := AnalyseRule(ruleID, ips, countries, res, rule)
+	// The view reads the effective rule: sources that come from templates
+	// count, both for "no sources" and for who wants an entry.
+	eff, origins, _ := Flatten(cfg, rule)
+	view := AnalyseRuleVia(ruleID, ips, countries, res, eff, origins)
 	view.IncompleteReason = reason
+	// The adopt button follows the job's own test; with an invalid
+	// unroutable_cidrs the job adopts nothing, and nothing is offered.
+	if statics, err := adoptableStatics(cfg, ruleID); err == nil {
+		MarkAdoptable(&view, statics)
+	}
 	// Before any cycle a rule without sources is not yet "never analysed": an
 	// empty rule in the config is reconciled like any other.
 	if lastRun.IsZero() && view.State == StateNoSources {
@@ -317,4 +332,17 @@ func (a *APIServer) Register(uiPath string) {
 	http.HandleFunc(uiPath+"/api/static/add", postOnly(a.handleStaticAdd))
 	http.HandleFunc(uiPath+"/api/static/remove", postOnly(a.handleStaticRemove))
 	http.HandleFunc(uiPath+"/api/provider-interval", postOnly(a.handleProviderInterval))
+	http.HandleFunc(uiPath+"/api/adopt", postOnly(a.handleAdopt))
+	http.HandleFunc(uiPath+"/api/release", postOnly(a.handleRelease))
+	http.HandleFunc(uiPath+"/api/prepare-rollback", postOnly(a.handlePrepareRollback))
+	http.HandleFunc(uiPath+"/api/job", getOnly(a.handleJob))
+	a.registerTemplates(uiPath)
+}
+
+// templatesOrEmpty keeps "templates" an array for the panel when none exist.
+func templatesOrEmpty(t []TemplateConfig) []TemplateConfig {
+	if t == nil {
+		return []TemplateConfig{}
+	}
+	return t
 }

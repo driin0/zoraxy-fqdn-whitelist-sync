@@ -292,9 +292,9 @@ test("a static deleted in Zoraxy is restored and reported", opts, async () => {
 
 // The instance started from a schema 1 config; the static writes above saved
 // it, and a save stamps the schema this binary writes.
-test("the saved config carries schema 2", opts, async () => {
+test("the saved config carries schema 3", opts, async () => {
     const saved = JSON.parse(readFileSync(join(zx.dir, "plugins", FOLDER, "config.json"), "utf8"));
-    assert.strictEqual(saved.schema, 2);
+    assert.strictEqual(saved.schema, 3);
     const rule = saved.rules.find(r => r.rule_id === RULE);
     assert.deepStrictEqual(rule.static || [], [], "a removed static is still in the saved config");
 });
@@ -313,7 +313,7 @@ async function restartWith(cfg) {
     assert.strictEqual(await pluginEnabled(), false, "the plugin is still enabled after disable");
     writeFileSync(join(zx.dir, "plugins", FOLDER, "config.json"), JSON.stringify(cfg, null, 2));
     await zx.post("/api/plugins/enable", { plugin_id: PLUGIN_ID });
-    return firstCycle(st => st.schema_too_new === (cfg.schema > 2));
+    return firstCycle(st => st.schema_too_new === (cfg.schema > 3));
 }
 
 function ruleResult(st) {
@@ -322,12 +322,12 @@ function ruleResult(st) {
     return res;
 }
 
-// The FQDN is gone from both configs below; only the schema differs (3 is one
-// past what this binary reads, 2 is what it reads and writes; neither carries
-// a static). Run in
-// this order, the second is the control for the first: the same cycle that
-// keeps 10.9.8.7/32 under a config too new to read removes it once the config
-// is readable, so the survival is the freeze and not a cycle that did nothing.
+// The FQDN is gone from both configs below; only the schema differs (4 is one
+// past what this binary reads, 3 is what it reads and writes; neither carries
+// a static or a template). Run in this order, the second is the control for
+// the first: the same cycle that keeps 10.9.8.7/32 under a config too new to
+// read removes it once the config is readable, so the survival is the freeze
+// and not a cycle that did nothing.
 const WITHOUT_FQDN = schema => ({
     schema,
     interval_seconds: 15,
@@ -336,7 +336,7 @@ const WITHOUT_FQDN = schema => ({
 });
 
 test("a config too new freezes removals", opts, async () => {
-    const first = await restartWith(WITHOUT_FQDN(3));
+    const first = await restartWith(WITHOUT_FQDN(4));
     assert.strictEqual(first.schema_too_new, true);
     const st = await cycle();
     assert.strictEqual(st.schema_too_new, true);
@@ -356,7 +356,7 @@ test("a config too new freezes removals", opts, async () => {
 });
 
 test("the same config, readable, removes the entry", opts, async () => {
-    await restartWith(WITHOUT_FQDN(2));
+    await restartWith(WITHOUT_FQDN(3));
     const st = await cycle();
     assert.strictEqual(st.schema_too_new, false);
     const res = ruleResult(st);

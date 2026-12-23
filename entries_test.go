@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -264,5 +266,85 @@ func TestAnalyseARuleWithOnlyStaticsHasSources(t *testing.T) {
 	v := AnalyseRule("r", nil, nil, nil, RuleConfig{Static: []StaticEntry{{CIDR: "10.0.0.1"}}})
 	if v.State != StateBeforeFirstCycle {
 		t.Errorf("state = %q, want %q", v.State, StateBeforeFirstCycle)
+	}
+}
+
+func viewOf(t *testing.T, cfg *Config, rule RuleConfig, ips []WhitelistEntry, res *ReconcileResult) RuleView {
+	t.Helper()
+	eff, origins, _ := Flatten(cfg, rule)
+	return AnalyseRuleVia("r", ips, nil, res, eff, origins)
+}
+
+func TestAnalyseNamesWhoWantsAnEntryNow(t *testing.T) {
+	cfg := &Config{}
+	rule := RuleConfig{FQDNs: []string{"home.example.com"}, Providers: []string{"cloudflare"}, Static: []StaticEntry{{CIDR: "10.0.0.1"}}}
+	res := &ReconcileResult{Desired: map[string]string{
+		"203.0.113.7/32":  "home.example.com",
+		"173.245.48.0/20": "cloudflare",
+		"10.0.0.1/32":     ReservedOwner,
+	}}
+	ips := []WhitelistEntry{
+		// Marked as the old owner, now wanted by home.example.com.
+		ipEntry("203.0.113.7/32", MarkerPrefix+"old.example.com"),
+		ipEntry("173.245.48.0/20", MarkerPrefix+"cloudflare"),
+		ipEntry("10.0.0.1/32", MarkerPrefix+ReservedOwner),
+		ipEntry("192.0.2.9/32", MarkerPrefix+"gone.example.com"),
+	}
+	v := viewOf(t, cfg, rule, ips, res)
+	for ip, want := range map[string]string{
+		"203.0.113.7/32": "home.example.com", "173.245.48.0/20": "cloudflare",
+		"10.0.0.1/32": ReservedOwner, "192.0.2.9/32": "",
+	} {
+		e := entryByIP(t, v, ip)
+		if e.WantedBy != want {
+			t.Errorf("%s wanted_by = %q, want %q", ip, e.WantedBy, want)
+		}
+		if want != "" && !reflect.DeepEqual(e.Via, []string{"rule"}) {
+			t.Errorf("%s via = %v, want [rule]", ip, e.Via)
+		}
+		if want == "" && len(e.Via) != 0 {
+			t.Errorf("%s via = %v, want none", ip, e.Via)
+		}
+	}
+	if e := entryByIP(t, v, "203.0.113.7/32"); e.Owner != "old.example.com" {
+		t.Errorf("owner = %q: the marker owner must stay apart from wanted_by", e.Owner)
+	}
+	if b, _ := json.Marshal(entryByIP(t, v, "192.0.2.9/32")); !strings.Contains(string(b), `"via":[]`) {
+		t.Errorf("via must be an array: %s", b)
+	}
+}
+
+func TestAnalyseShowsTemplatePaths(t *testing.T) {
+	cfg := &Config{Templates: []TemplateConfig{
+		{ID: "t_l", Name: "Lavoro", Templates: []string{"t_a"}, FQDNs: []string{"l.example.com"}},
+		{ID: "t_a", Name: "Lavoro Amm", FQDNs: []string{"amm.example.com", "both.example.com"}},
+	}}
+	rule := RuleConfig{Templates: []string{"t_l"}, FQDNs: []string{"both.example.com"}}
+	res := &ReconcileResult{Desired: map[string]string{
+		"203.0.113.1/32": "amm.example.com", "203.0.113.2/32": "both.example.com", "203.0.113.3/32": "l.example.com",
+	}}
+	ips := []WhitelistEntry{
+		ipEntry("203.0.113.1/32", ""), ipEntry("203.0.113.2/32", ""), ipEntry("203.0.113.3/32", ""),
+	}
+	v := viewOf(t, cfg, rule, ips, res)
+	for ip, want := range map[string][]string{
+		"203.0.113.1/32": {"Lavoro → Lavoro Amm"},
+		"203.0.113.2/32": {"rule", "Lavoro → Lavoro Amm"},
+		"203.0.113.3/32": {"Lavoro"},
+	} {
+		if got := entryByIP(t, v, ip).Via; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s via = %v, want %v", ip, got, want)
+		}
+	}
+}
+
+// A rule whose sources all come from templates is not "without sources".
+func TestAnalyseDecidesNoSourcesOnTheEffectiveRule(t *testing.T) {
+	cfg := &Config{Templates: []TemplateConfig{{ID: "t_a", Name: "A", FQDNs: []string{"a.example.com"}}}}
+	if v := viewOf(t, cfg, RuleConfig{Templates: []string{"t_a"}}, nil, nil); v.State != StateBeforeFirstCycle {
+		t.Errorf("state = %q, want before_first_cycle", v.State)
+	}
+	if v := viewOf(t, cfg, RuleConfig{}, nil, nil); v.State != StateNoSources {
+		t.Errorf("state = %q, want no_sources", v.State)
 	}
 }

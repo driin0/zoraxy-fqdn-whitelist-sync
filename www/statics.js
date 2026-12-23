@@ -39,10 +39,10 @@ function renderStaticRow(s, res) {
         cls = "status-ok"; label = staticLabel("check circle", "ok");
     } else if (st.state === "blocked") {
         cls = "status-blocked"; label = staticLabel("ban", "blocked");
-        note = '<div class="graceNote">' + (st.error
-            ? escapeStatic(st.error)
-            : "Overlaps the never-authorise list or is wider than the floor") +
-            " — not authorised, and revoked if it was.</div>";
+        // The server's text usually says "not authorised" already; say it once.
+        const text = st.error || "Overlaps the never-authorise list or is wider than the floor";
+        note = '<div class="graceNote">' + escapeStatic(text) +
+            (text.indexOf("not authorised") >= 0 ? " — revoked if it was." : " — not authorised, and revoked if it was.") + "</div>";
     } else if (st.state === "error") {
         // The server's text already says the rule's removals are suspended;
         // repeating it around the message said everything twice.

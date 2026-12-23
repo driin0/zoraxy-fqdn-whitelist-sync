@@ -172,14 +172,20 @@
         #restoreUnroutableBtn:focus,
         #refreshBtn:focus,
         #addFqdnBtn:focus,
-        #addProviderBtn:focus {
+        #attachBtn:focus,
+        #addStaticBtn:focus,
+        #newTemplateBtn:focus,
+        #renameTemplateBtn:focus,
+        #closeTemplateBtn:focus,
+        #dialogCancelBtn:focus,
+        #prepareRollbackBtn:focus {
             border: 1px solid var(--button_border_color, #dedede) !important;
         }
         /* Zoraxy's dark theme sets .ui.selection.dropdown { border-color:transparent },
            so a selection dropdown blends into the background. Restore a visible
            border on both of this panel's selection dropdowns. */
         body.darkTheme #ruleSelector,
-        body.darkTheme #providerSelect {
+        body.darkTheme #attachSelect {
             border-color: var(--button_border_color, #555555) !important;
         }
         /* Input + Save on one row, both full-bordered siblings.
@@ -194,6 +200,15 @@
             margin-right: 0 !important;
             white-space: nowrap;
         }
+        /* Applied sets: Semantic labels, wrapping, with room between them. */
+        #appliedSets { display: flex; flex-wrap: wrap; gap: 0.4em; margin-bottom: 1.2em; }
+        #appliedSets > .ui.label { margin: 0; }
+        /* The confirmation panel is drawn in the page, not as a modal: the frame
+           is as tall as the panel, so a fixed overlay would centre itself far
+           from where the operator is looking, and the sandbox blocks the browser's own confirm dialog. */
+        #dialogPanel ul { margin: 0.3em 0 0.6em; padding-left: 1.4em; }
+        #dialogPanel .previewRule { margin-top: 0.8em; }
+        #templateList .item { cursor: pointer; }
         /* Crisper dividers in dark (native plain .ui.divider falls back to a faint line) */
         body.darkTheme .ui.divider { border-top-color: var(--divider_color, #3e3e42) !important; }
     </style>
@@ -211,6 +226,15 @@
             <small id="bannerSub">&mdash; keeps a rule's whitelist in sync with resolved FQDN IPs, published CDN ranges and static addresses</small>
         </div>
 
+        <div class="ui segment" id="dialogPanel" style="display:none;">
+            <h4 class="ui header" id="dialogTitle"></h4>
+            <div id="dialogBody"></div>
+            <div style="margin-top:1em;">
+                <button class="ui basic green button" id="dialogConfirmBtn">Confirm</button>
+                <button class="ui basic button" id="dialogCancelBtn">Cancel</button>
+            </div>
+        </div>
+
         <div class="ui stackable grid">
             <!-- Left: rule selector + global controls -->
             <div class="five wide column">
@@ -225,6 +249,21 @@
                 </div>
 
                 <div class="ui message" id="syncStatusMsg" style="display:none;"></div>
+
+                <div class="ui divider"></div>
+                <h4 class="ui header">Templates</h4>
+                <p class="muted">Named sets of FQDNs, providers, static addresses and other templates, applied to any number of rules. Select one to edit it.</p>
+                <div class="ui secondary vertical fluid menu" id="templateList"></div>
+                <div class="ui form">
+                    <div class="field">
+                        <div class="intervalRow">
+                            <input type="text" id="newTemplateInput" placeholder="template name">
+                            <button class="ui basic button" id="newTemplateBtn">
+                                <i class="add icon"></i> New template
+                            </button>
+                        </div>
+                    </div>
+                </div>
 
                 <div class="ui divider"></div>
 
@@ -313,6 +352,15 @@
                     <i class="green refresh icon"></i> Refresh now
                 </button>
                 <p class="muted" id="lastRun" style="margin-top:1em;"></p>
+
+                <div class="ui divider"></div>
+                <button class="ui basic fluid button" id="prepareRollbackBtn">
+                    <i class="undo icon"></i> Prepare rollback to v1.2.x
+                </button>
+                <p class="muted" style="margin-top:0.4em;">
+                    Required before installing v1.2.x, which knows neither templates nor
+                    static addresses. Shows what it costs before doing anything.
+                </p>
             </div>
 
             <!-- Right: selected rule's FQDNs -->
@@ -321,8 +369,33 @@
                 <!-- "on their own timers", plural, because they genuinely differ — thirty
                      seconds for a name, twelve hours for a published range list — and this
                      is the one line where that can be said in passing rather than explained. -->
-                <p>FQDNs are re-resolved and provider ranges refetched on their own timers, and static addresses checked every cycle; all three feed this rule's whitelist.</p>
+                <p class="ruleOnly">FQDNs are re-resolved and provider ranges refetched on their own timers, and static addresses checked every cycle; all three feed this rule's whitelist.</p>
+                <div class="templateOnly" style="display:none;">
+                    <p>A template's sources reach every rule it is applied to, directly or through another template. Every change here is previewed before it is saved.</p>
+                    <div class="ui form">
+                        <div class="field">
+                            <label>Name</label>
+                            <div class="intervalRow">
+                                <input type="text" id="templateNameInput">
+                                <button class="ui basic button" id="renameTemplateBtn">
+                                    <i class="save icon"></i> Rename
+                                </button>
+                                <button class="ui basic red button" id="deleteTemplateBtn">
+                                    <i class="trash alternate icon"></i> Delete
+                                </button>
+                                <button class="ui basic button" id="closeTemplateBtn">
+                                    <i class="arrow left icon"></i> Back to the rule
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
                 <div class="ui divider"></div>
+
+                <div class="ruleOnly">
+                    <h5 class="ui header">Applied sets</h5>
+                    <div id="appliedSets"></div>
+                </div>
 
                 <!-- Both add-forms on one row, above the table. The table is what an
                      operator opens this panel to read; stacking two labelled forms and the
@@ -343,7 +416,7 @@
                         </div>
                     </div>
                     <div class="field">
-                        <label>Add provider ranges</label>
+                        <label>Attach a template or provider</label>
                         <div class="addLine">
                             <!-- A plain <select class="ui dropdown"> here does not self-style or
                                  respond to clicks: Semantic UI never initialises a control on its
@@ -351,14 +424,14 @@
                                  (menu div of data-value items, driven by app.js) so this panel
                                  stays visually one thing instead of one native control sitting in
                                  an otherwise Semantic UI. -->
-                            <div class="ui selection dropdown" id="providerSelect">
-                                <input type="hidden" name="provider">
+                            <div class="ui selection dropdown" id="attachSelect">
+                                <input type="hidden" name="attach">
                                 <i class="dropdown icon"></i>
-                                <div class="default text">Select a provider</div>
-                                <div class="menu" id="providerMenu"></div>
+                                <div class="default text">Select a template or provider</div>
+                                <div class="menu" id="attachMenu"></div>
                             </div>
-                            <button class="ui basic green button" id="addProviderBtn">
-                                <i class="green add icon"></i> Add provider
+                            <button class="ui basic green button" id="attachBtn">
+                                <i class="green add icon"></i> Attach
                             </button>
                         </div>
                     </div>
@@ -374,14 +447,21 @@
                     </div>
                 </div>
 
-                <table class="ui unstackable basic celled table fqdnTableWrap">
+                <table class="ui unstackable basic celled table templateOnly" style="display:none;">
+                    <thead>
+                        <tr><th>Source</th><th>Kind</th><th>Remove</th></tr>
+                    </thead>
+                    <tbody id="templateTable"></tbody>
+                </table>
+
+                <table class="ui unstackable basic celled table fqdnTableWrap ruleOnly">
                     <thead>
                         <tr><th>Source</th><th>Addresses</th><th>Status</th><th>Remove</th></tr>
                     </thead>
                     <tbody id="fqdnTable"></tbody>
                 </table>
 
-                <details id="entriesView" class="howto">
+                <details id="entriesView" class="howto ruleOnly">
                     <summary><i class="list icon"></i>All entries on this rule<i class="chevron down icon"></i></summary>
                     <div id="entriesBody"></div>
                 </details>
@@ -389,7 +469,7 @@
                 <!-- Read once, then never again — so it sits below the table and closed,
                      rather than costing 250px of the first screen forever. The class is
                      styling shared with #entriesView; app.js finds this one by its id. -->
-                <details id="howto" class="howto">
+                <details id="howto" class="howto ruleOnly">
                     <summary><i class="info circle icon"></i>How the sync works<i class="chevron down icon"></i></summary>
                     <div class="ui message">
                     <div class="ui bulleted list">
@@ -411,6 +491,8 @@
     <script src="./html.js"></script>
     <script src="./entries.js"></script>
     <script src="./statics.js"></script>
+    <script src="./templates.js"></script>
+    <script src="./preview.js"></script>
     <script src="./app.js"></script>
 </body>
 </html>

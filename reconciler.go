@@ -46,6 +46,11 @@ type ReconcileResult struct {
 	// is then empty, which is not "this rule wants nothing": a consumer must
 	// not treat the result as an analysis of the rule.
 	ListFailed bool
+	// IncompleteReason is why removals were frozen on this cycle (one of the
+	// Incomplete* constants), or "". Set by All from the effective rule, so
+	// the panel can explain a freeze no static row accounts for, such as an
+	// unknown template. A string, so publishing by reference stays safe.
+	IncompleteReason string
 }
 
 // RestoredEvent records a managed entry that was present and owned at the end
@@ -172,8 +177,15 @@ type Reconciler struct {
 	// ProviderPeriod is how long a successful fetch is good for.
 	ProviderPeriod time.Duration
 
-	now            func() time.Time
-	failingSince   map[string]time.Time
+	now          func() time.Time
+	failingSince map[string]time.Time
+	// lastResolved holds, per FQDN, the canonical routable addresses of its
+	// last successful resolution this run. It is what the grace path keeps:
+	// markers record first provenance and are never rewritten, so an entry
+	// the FQDN alone still wants may name the static or another FQDN that
+	// claimed it first. Memory only — after a restart the grace path falls
+	// back to the markers until the first successful resolution.
+	lastResolved   map[string][]string
 	providers      map[string]*providerState
 	lastForced     time.Time
 	forceThisCycle bool
@@ -224,6 +236,7 @@ func NewReconciler(client ZoraxyClient, resolver Resolver, grace time.Duration) 
 		Grace:        grace,
 		now:          time.Now,
 		failingSince: map[string]time.Time{},
+		lastResolved: map[string][]string{},
 		providers:    map[string]*providerState{},
 		ownedAtEnd:   map[string]map[string]bool{},
 		restored:     map[string][]restoredRecord{},
@@ -247,9 +260,10 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// static pass can also raise it for this cycle.
 	incomplete := rule.Incomplete
 
-	// 1. Read the current whitelist first: the grace path answers "what were
-	// this FQDN's last known IPs?" from the entries we already own, which is
-	// what keeps the plugin free of its own persistent state.
+	// 1. Read the current whitelist first: the grace path keeps only entries
+	// we already own, and after a restart answers "what were this FQDN's last
+	// known IPs?" from their markers, which is what keeps the plugin free of
+	// its own persistent state.
 	entries, err := r.Client.ListWhitelistIP(rule.RuleID)
 	if err != nil {
 		result.Errors = append(result.Errors, fmt.Sprintf("list %s: %v", rule.RuleID, err))
@@ -301,18 +315,25 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 				routable = append(routable, ip)
 			}
 			result.Resolved[fqdn] = routable
+			last := make([]string, 0, len(routable))
 			for _, ip := range routable {
 				entry := toCIDR(ip)
+				last = append(last, entry)
 				if _, exists := desired[entry]; !exists {
 					desired[entry] = fqdn
 				}
 			}
+			// An all-offline answer is recorded too, as nothing: the DDNS
+			// reported the device unreachable, and a later failure must not
+			// revive the markers' older answer.
+			r.lastResolved[fqdn] = last
 			continue
 		}
 		if IsNameNotFound(err) {
 			// An authoritative "this name does not exist": the record really
 			// is gone, so fail closed at once regardless of the grace window.
 			delete(r.failingSince, fqdn)
+			delete(r.lastResolved, fqdn)
 			result.Errors = append(result.Errors, fmt.Sprintf("resolve %s: %v", fqdn, err))
 			continue
 		}
@@ -325,13 +346,31 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		// address that must never be authorised regardless of why it is
 		// there (an operator adding a range to unroutable_cidrs while the
 		// FQDN is already failing, or a sentinel entry surviving an upgrade).
-		kept := keepableOwned(r.Unroutable, ownedBy[fqdn])
-		// ownedBy is keyed by the single owner named in an entry's comment, so
-		// an FQDN can legitimately hold no entries — including when another
-		// FQDN resolved to the same address first and was recorded as its
-		// owner, or when every entry it did hold was just filtered out above
-		// as blocklisted. With no last known IPs there is nothing to protect,
-		// and claiming otherwise would assert the opposite of what happened.
+		//
+		// The last known IPs are the last successful resolution, limited to
+		// entries the plugin owns on this rule whatever their marker: markers
+		// record first provenance and are never rewritten, so an address only
+		// this FQDN still wants may carry the static's or another FQDN's. The
+		// limit keeps grace from adding anything — it only holds what is
+		// there. Without a resolution this run (a restart) the marker is all
+		// that is left, so only entries naming this FQDN are kept.
+		var last []string
+		if resolved, ok := r.lastResolved[fqdn]; ok {
+			for _, entry := range resolved {
+				if _, owned := managed[entry]; owned {
+					last = append(last, entry)
+				}
+			}
+		} else {
+			last = ownedBy[fqdn]
+		}
+		kept := keepableOwned(r.Unroutable, last)
+		// An FQDN can legitimately keep nothing: its last resolution may hold
+		// no owned entry (an admin entry covers it, or the add failed), no
+		// marker may name it after a restart, or every candidate was
+		// just filtered out above as blocklisted. With no last known IPs there
+		// is nothing to protect, and claiming otherwise would assert the
+		// opposite of what happened.
 		if inGrace && len(kept) > 0 {
 			for _, ip := range kept {
 				if _, exists := desired[ip]; !exists {
@@ -713,20 +752,29 @@ func (r *Reconciler) All(cfg *Config, force bool) []ReconcileResult {
 	configured := map[string]bool{}
 	configuredProviders := map[string]bool{}
 	configuredRules := map[string]bool{}
-	// A config written by a newer version may want things this binary cannot
-	// see, and so may a static that does not canonicalise: such a rule is
-	// incomplete — additions go ahead, removals wait. Set here, before Rule
-	// runs, so the freeze gates this very cycle.
 	for _, rule := range cfg.Rules {
-		if IncompleteReason(cfg, rule) != "" {
-			rule.Incomplete = true
-		}
-		results = append(results, r.Rule(rule))
+		// Each rule is reconciled as its effective rule: its own sources and
+		// every template it reaches. Rule() never sees a template.
+		eff, _, problems := Flatten(cfg, rule)
+		// A config written by a newer version may want things this binary
+		// cannot see, and so may an unknown template or a static that does
+		// not canonicalise: such a rule is incomplete — additions go ahead,
+		// removals wait. Set here, before Rule runs, so the freeze gates this
+		// very cycle.
+		reason := incompleteReason(cfg, eff, problems)
+		eff.Incomplete = reason != ""
+		res := r.Rule(eff)
+		res.IncompleteReason = reason
+		res.Errors = append(res.Errors, flattenErrors(problems)...)
+		results = append(results, res)
 		configuredRules[rule.RuleID] = true
-		for _, fqdn := range rule.FQDNs {
+		// Bookkeeping follows the effective rule too: an FQDN or a provider
+		// reached only through a template is configured, so it keeps its
+		// failure clock, last resolution and fetch schedule.
+		for _, fqdn := range eff.FQDNs {
 			configured[fqdn] = true
 		}
-		for _, id := range rule.Providers {
+		for _, id := range eff.Providers {
 			configuredProviders[id] = true
 		}
 	}
@@ -737,6 +785,13 @@ func (r *Reconciler) All(cfg *Config, force bool) []ReconcileResult {
 	for fqdn := range r.failingSince {
 		if !configured[fqdn] {
 			delete(r.failingSince, fqdn)
+		}
+	}
+	// Likewise its last resolution: a re-added FQDN must not be granted grace
+	// over addresses from its previous life.
+	for fqdn := range r.lastResolved {
+		if !configured[fqdn] {
+			delete(r.lastResolved, fqdn)
 		}
 	}
 	// Same reasoning for providers: a stale nextAttempt would otherwise make a
@@ -760,4 +815,21 @@ func (r *Reconciler) All(cfg *Config, force bool) []ReconcileResult {
 		}
 	}
 	return results
+}
+
+// flattenErrors describes the template graph's problems for result.Errors.
+// Only an unknown template freezes the rule; a cycle or an over-deep chain is
+// reported and reconciled in full.
+func flattenErrors(p FlattenProblems) []string {
+	var errs []string
+	for _, id := range p.UnknownIDs {
+		errs = append(errs, fmt.Sprintf("template %q not found: removals suspended on this rule until the reference is fixed or removed", id))
+	}
+	for _, c := range p.Cycles {
+		errs = append(errs, fmt.Sprintf("templates form a cycle: %s (each template applied once)", strings.Join(c, " → ")))
+	}
+	if p.TooDeep {
+		errs = append(errs, fmt.Sprintf("templates nested deeper than %d (applied in full)", MaxTemplateDepth))
+	}
+	return errs
 }

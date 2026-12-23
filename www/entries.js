@@ -34,6 +34,11 @@ const INCOMPLETE_REASONS = {
             "remove or fix it. Addresses in the never-authorise list are still removed.",
         pending: "not wanted — removal suspended until the unreadable static is fixed",
     },
+    unknown_template: {
+        header: "Removals are suspended on this rule: a template this rule uses no longer exists — " +
+            "attach another or remove the reference. Addresses in the never-authorise list are still removed.",
+        pending: "not wanted — removal suspended (a template this rule uses no longer exists)",
+    },
 };
 // A server without incomplete_reason predates it: a too-new config was then
 // the only reason. An unknown reason says no more than what is certain.
@@ -86,14 +91,62 @@ function findingText(f, view) {
     return escapeHTML(text);
 }
 
+// Who wants the entry now, apart from who the marker says owns it: after a
+// source moves between templates the two differ until the next cycle. Drawn
+// only when it adds something — the owner differs, or the source arrives
+// through a template — since "wanted by X via rule" under owner X is noise. A
+// manual entry's duplicate finding already names who wants it.
+function wantedBy(e) {
+    if (!e.wanted_by) return "";
+    const throughTemplate = (e.via || []).some(v => v !== "rule");
+    const ownerDiffers = e.managed && e.owner !== e.wanted_by;
+    if (!throughTemplate && !ownerDiffers) return "";
+    const who = e.wanted_by === "static" ? "static address" : e.wanted_by;
+    const via = (e.via || []).length > 0 ? " via " + e.via.join(", ") : "";
+    let html = '<div class="graceNote">wanted by ' + escapeHTML(who + via) + "</div>";
+    if (e.managed && e.owner !== e.wanted_by) {
+        html += '<div class="graceNote">marked as ' + (e.owner ? escapeHTML(e.owner) : "(no owner)") +
+            ", not the one that now wants it</div>";
+    }
+    return html;
+}
+
+// What the rule view offers on an entry. Adopt: a manual entry the server
+// marks adoptable, by the adopt job's own test — a static of this rule wants
+// it (only a static: an FQDN's address changes with the DNS, and an adopted
+// one would be revoked when it does). Not wanted_by: that is the first
+// provenance, and an FQDN on the same address hides the static. Release: a
+// managed static, handed back as a manual entry. Both need the canonical
+// form the job matches.
+function entryActions(e) {
+    const canonical = !!(e && e.canonical);
+    return {
+        adopt: canonical && !e.managed && e.adoptable === true,
+        release: canonical && !!e.managed && e.owner_kind === "static",
+    };
+}
+
+function entryActionButtons(e) {
+    const a = entryActions(e);
+    if (a.adopt) {
+        return '<div><button class="ui basic mini button adoptBtn" data-cidr="' + escapeHTML(e.canonical) +
+            '" title="Mark it as the plugin\'s: removing the static then revokes it"><i class="hand paper outline icon"></i> Adopt</button></div>';
+    }
+    if (a.release) {
+        return '<div><button class="ui basic mini button releaseBtn" data-cidr="' + escapeHTML(e.canonical) +
+            '" title="Hand it back as a manual entry: it stays authorised and is no longer synced"><i class="share square outline icon"></i> Release</button></div>';
+    }
+    return "";
+}
+
 function entryRow(e, view) {
-    const findings = (e.findings || []).map(f => "<div>" + findingText(f, view) + "</div>").join("");
+    const findings = (e.findings || []).map(f => "<div>" + findingText(f, view) + "</div>").join("") + entryActionButtons(e);
     // Branch on managed, not on the owner string: a plugin-owned entry whose
     // marker carries no owner is still the plugin's, not a manual one.
     const owner = !e.managed ? '<span class="muted">added by hand</span>'
         : e.owner_kind === "static" ? "static address"
         : e.owner ? escapeHTML(e.owner) : '<span class="muted">(no owner)</span>';
-    return "<tr><td>" + escapeHTML(e.ip) + "</td><td>" + owner + "</td><td>" +
+    return "<tr><td>" + escapeHTML(e.ip) + "</td><td>" + owner + wantedBy(e) + "</td><td>" +
         escapeHTML(e.comment) + "</td><td>" + findings + "</td></tr>";
 }
 
@@ -140,5 +193,5 @@ function renderEntriesError(message) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-    module.exports = { renderEntries, renderEntriesError, renderEntriesLoading };
+    module.exports = { renderEntries, renderEntriesError, renderEntriesLoading, entryActions };
 }

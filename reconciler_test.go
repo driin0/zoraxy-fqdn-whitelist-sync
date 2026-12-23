@@ -596,6 +596,133 @@ func TestGraceIsNotReportedWhenNothingWasKept(t *testing.T) {
 	}
 }
 
+// Markers record first provenance and are never rewritten, so an address can
+// be wanted only by an FQDN while its entry still names the static that first
+// claimed it. The FQDN's grace must protect it all the same: it is in the
+// FQDN's last successful resolution, and the plugin owns the entry.
+func TestGraceProtectsAnAddressWhoseEntryCarriesAnotherMarker(t *testing.T) {
+	client := newFakeClient()
+	clock := time.Unix(1_700_000_000, 0)
+	flaky := &swappableResolver{inner: &fakeResolver{m: map[string][]string{"a.example.com": {"10.20.0.7"}}}}
+	r := graceReconciler(client, flaky, time.Hour, &clock)
+	// The static comes first, so its marker is the one written; the FQDN,
+	// added later, resolves to the same address.
+	r.Rule(RuleConfig{RuleID: "default", Static: []StaticEntry{{CIDR: "10.20.0.7"}}})
+	r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"},
+		Static: []StaticEntry{{CIDR: "10.20.0.7"}}})
+	if got := client.entries["default"]; len(got) != 1 || got[0].Comment != MarkerPrefix+ReservedOwner {
+		t.Fatalf("entries = %+v, want one entry carrying the static marker", got)
+	}
+
+	r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}) // static removed, FQDN still resolves
+	flaky.inner = &failingResolver{err: networkErr()}
+	clock = clock.Add(10 * time.Minute)
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+
+	if len(res.Removed) != 0 {
+		t.Errorf("Removed = %v, want nothing — the FQDN is inside its grace window", res.Removed)
+	}
+	if res.Grace["a.example.com"] == "" {
+		t.Errorf("Grace = %v, want the grace state reported for a.example.com", res.Grace)
+	}
+	if !reflect.DeepEqual(res.Resolved["a.example.com"], []string{"10.20.0.7/32"}) {
+		t.Errorf("Resolved[a.example.com] = %v, want the kept address", res.Resolved["a.example.com"])
+	}
+	if len(client.entries["default"]) != 1 {
+		t.Fatalf("entries = %+v, want the address still authorised", client.entries["default"])
+	}
+	if got := client.entries["default"][0].Comment; got != MarkerPrefix+ReservedOwner {
+		t.Errorf("comment = %q, want it untouched — the loop never rewrites markers", got)
+	}
+}
+
+// With no resolution seen this run (a restart), the only memory left is the
+// marker: an entry naming the FQDN is kept, one naming someone else is not.
+func TestGraceAfterRestartFallsBackToTheMarker(t *testing.T) {
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{
+		{EntryType: 1, IP: "203.0.113.7/32", Comment: MarkerPrefix + "a.example.com"},
+		{EntryType: 1, IP: "10.20.0.7/32", Comment: MarkerPrefix + ReservedOwner},
+	}
+	clock := time.Unix(1_700_000_000, 0)
+	r := graceReconciler(client, &failingResolver{err: networkErr()}, time.Hour, &clock)
+
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+
+	if !reflect.DeepEqual(res.Removed, []string{"10.20.0.7/32"}) {
+		t.Errorf("Removed = %v, want only the entry the FQDN's marker does not name", res.Removed)
+	}
+	if !reflect.DeepEqual(res.Resolved["a.example.com"], []string{"203.0.113.7/32"}) {
+		t.Errorf("Resolved[a.example.com] = %v, want the marker-owned address kept", res.Resolved["a.example.com"])
+	}
+}
+
+// Grace keeps what the FQDN last resolved to, not everything it ever held: an
+// address it moved away from must not come back into protection on a failure.
+func TestGraceDoesNotKeepAnAddressTheFQDNMovedAwayFrom(t *testing.T) {
+	client := newFakeClient()
+	clock := time.Unix(1_700_000_000, 0)
+	flaky := &swappableResolver{inner: &fakeResolver{m: map[string][]string{"a.example.com": {"10.20.0.7"}}}}
+	r := graceReconciler(client, flaky, time.Hour, &clock)
+	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	r.Rule(rule)
+
+	flaky.inner = &fakeResolver{m: map[string][]string{"a.example.com": {"10.20.0.99"}}}
+	r.Rule(rule)
+	// The old address is still on the whitelist, as it would be if its
+	// removal had failed: the marker names the FQDN, the resolution does not.
+	client.entries["default"] = append(client.entries["default"],
+		WhitelistEntry{EntryType: 1, IP: "10.20.0.7/32", Comment: MarkerPrefix + "a.example.com"})
+
+	flaky.inner = &failingResolver{err: networkErr()}
+	res := r.Rule(rule)
+
+	if !reflect.DeepEqual(res.Resolved["a.example.com"], []string{"10.20.0.99/32"}) {
+		t.Errorf("Resolved[a.example.com] = %v, want only the last resolved address", res.Resolved["a.example.com"])
+	}
+	if !reflect.DeepEqual(res.Removed, []string{"10.20.0.7/32"}) {
+		t.Errorf("Removed = %v, want the address the FQDN moved away from", res.Removed)
+	}
+}
+
+// Like failingSince, the last resolution is forgotten with the FQDN: a
+// re-added FQDN must not inherit what it resolved to in a previous life.
+func TestLastResolvedIsForgottenWithTheFQDN(t *testing.T) {
+	client := newFakeClient()
+	r := NewReconciler(client, &fakeResolver{m: map[string][]string{"a.example.com": {"10.20.0.7"}}}, time.Hour)
+	r.All(&Config{Rules: []RuleConfig{{RuleID: "default", FQDNs: []string{"a.example.com"}}}}, false)
+	if _, ok := r.lastResolved["a.example.com"]; !ok {
+		t.Fatal("lastResolved has no entry after a successful resolution")
+	}
+
+	r.All(&Config{Rules: []RuleConfig{{RuleID: "default", FQDNs: []string{}}}}, false)
+
+	if _, ok := r.lastResolved["a.example.com"]; ok {
+		t.Error("lastResolved still holds a.example.com after it left the config")
+	}
+}
+
+// An authoritative NXDOMAIN says the name is gone: nothing it resolved to
+// before may survive to be protected by a later ambiguous failure.
+func TestNXDOMAINClearsLastResolved(t *testing.T) {
+	client := newFakeClient()
+	clock := time.Unix(1_700_000_000, 0)
+	flaky := &swappableResolver{inner: &fakeResolver{m: map[string][]string{"a.example.com": {"10.20.0.7"}}}}
+	r := graceReconciler(client, flaky, time.Hour, &clock)
+	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	r.Rule(rule)
+	if _, ok := r.lastResolved["a.example.com"]; !ok {
+		t.Fatal("lastResolved has no entry after a successful resolution")
+	}
+
+	flaky.inner = &failingResolver{err: notFoundErr()}
+	r.Rule(rule)
+
+	if _, ok := r.lastResolved["a.example.com"]; ok {
+		t.Error("lastResolved still holds a.example.com after an authoritative NXDOMAIN")
+	}
+}
+
 func TestZeroGraceFailsClosedImmediately(t *testing.T) {
 	client := newFakeClient()
 	client.entries["default"] = []WhitelistEntry{
@@ -2150,6 +2277,325 @@ func TestDesiredKeysStayCanonicalWithStatics(t *testing.T) {
 	for k := range res.Desired {
 		if canonicalEntry(k) != k {
 			t.Errorf("desired key %q is not canonical (%q)", k, canonicalEntry(k))
+		}
+	}
+}
+
+// An all-offline answer is recorded as nothing resolved: a DNS failure on the
+// next cycle must not revive an entry the FQDN's marker still names.
+func TestAnOfflineAnswerThenAFailureKeepsNothing(t *testing.T) {
+	clock := time.Unix(1_700_000_000, 0)
+	client := newFakeClient()
+	stale := WhitelistEntry{EntryType: 1, IP: "1.2.3.4/32", Comment: MarkerPrefix + "a.example.com"}
+	client.entries["default"] = []WhitelistEntry{stale}
+	resolver := &swappableResolver{inner: &fakeResolver{m: map[string][]string{"a.example.com": {"192.0.2.1"}}}}
+	r := graceReconciler(client, resolver, time.Hour, &clock)
+	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
+	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+
+	if res := r.Rule(rule); len(res.Offline["a.example.com"]) != 1 {
+		t.Fatalf("offline = %v, want the sentinel reported", res.Offline)
+	}
+	// The entry is back (a removal undone, or an operator re-adding it).
+	client.entries["default"] = append(client.entries["default"], stale)
+	resolver.inner = &failingResolver{err: networkErr()}
+	clock = clock.Add(time.Minute)
+	res := r.Rule(rule)
+
+	if !reflect.DeepEqual(res.Removed, []string{"1.2.3.4/32"}) {
+		t.Errorf("removed = %v, want [1.2.3.4/32] — the last answer was offline", res.Removed)
+	}
+	if len(res.Grace) != 0 {
+		t.Errorf("grace = %v, want none: nothing was kept", res.Grace)
+	}
+}
+
+// --- Templates ------------------------------------------------------------
+
+func TestUnknownTemplateFreezesTheRule(t *testing.T) {
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{
+		{EntryType: 1, IP: "1.2.3.4/32", Comment: MarkerPrefix + "gone.example.com"},
+		{EntryType: 1, IP: "192.0.2.1/32", Comment: MarkerPrefix + "down.example.com"},
+	}
+	r := NewReconciler(client, &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.5"}}}, 0)
+	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
+	cfg := &Config{Schema: CurrentSchema, Rules: []RuleConfig{
+		{RuleID: "default", Templates: []string{"t_missing"}, FQDNs: []string{"a.example.com"}},
+	}}
+
+	res := r.All(cfg, false)[0]
+
+	if !reflect.DeepEqual(res.Added, []string{"1.2.3.5/32"}) {
+		t.Errorf("added = %v, want [1.2.3.5/32] — additions go ahead", res.Added)
+	}
+	if !reflect.DeepEqual(res.Removed, []string{"192.0.2.1/32"}) {
+		t.Errorf("removed = %v, want only the unroutable [192.0.2.1/32]", res.Removed)
+	}
+	if res.IncompleteReason != IncompleteUnknownTemplate {
+		t.Errorf("incomplete reason = %q, want %q", res.IncompleteReason, IncompleteUnknownTemplate)
+	}
+	if errorMentioning(res.Errors, "t_missing") == "" {
+		t.Errorf("errors = %v, want the unknown template named", res.Errors)
+	}
+}
+
+// The static lives in a template both rules reach: both freeze.
+func TestUnparseableStaticInATemplateFreezesEveryRuleReachingIt(t *testing.T) {
+	client := newFakeClient()
+	for _, id := range []string{"r1", "r2"} {
+		client.entries[id] = []WhitelistEntry{{EntryType: 1, IP: "1.2.3.4/32", Comment: MarkerPrefix + "gone.example.com"}}
+	}
+	cfg := &Config{Schema: CurrentSchema,
+		Templates: []TemplateConfig{
+			{ID: "t_outer", Name: "Outer", Templates: []string{"t_bad"}},
+			{ID: "t_bad", Name: "Bad", Static: []StaticEntry{{CIDR: "10.0.0.x"}}},
+		},
+		Rules: []RuleConfig{
+			{RuleID: "r1", Templates: []string{"t_bad"}},
+			{RuleID: "r2", Templates: []string{"t_outer"}},
+		}}
+
+	for _, res := range NewReconciler(client, &fakeResolver{}, 0).All(cfg, false) {
+		if len(res.Removed) != 0 {
+			t.Errorf("%s: removed = %v, want nothing while a reached static is unparseable", res.RuleID, res.Removed)
+		}
+		if res.IncompleteReason != IncompleteUnparseableStatic {
+			t.Errorf("%s: incomplete reason = %q, want %q", res.RuleID, res.IncompleteReason, IncompleteUnparseableStatic)
+		}
+	}
+}
+
+// A cycle and an over-deep chain are flattened fully: reported, never frozen.
+func TestTemplateCycleAndDepthAreReportedWithoutFreezing(t *testing.T) {
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{{EntryType: 1, IP: "1.2.3.4/32", Comment: MarkerPrefix + "gone.example.com"}}
+	cfg := &Config{Schema: CurrentSchema,
+		Templates: []TemplateConfig{
+			{ID: "t_1", Name: "Lavoro", Templates: []string{"t_2"}},
+			{ID: "t_2", Name: "Lavoro Amm", Templates: []string{"t_1", "t_3"}},
+			{ID: "t_3", Name: "Three", Templates: []string{"t_4"}},
+			{ID: "t_4", Name: "Four", Templates: []string{"t_5"}},
+			{ID: "t_5", Name: "Five", FQDNs: []string{"a.example.com"}},
+		},
+		Rules: []RuleConfig{{RuleID: "default", Templates: []string{"t_1"}}}}
+	r := NewReconciler(client, &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.5"}}}, 0)
+
+	res := r.All(cfg, false)[0]
+
+	if !reflect.DeepEqual(res.Removed, []string{"1.2.3.4/32"}) {
+		t.Errorf("removed = %v, want [1.2.3.4/32] — neither problem freezes", res.Removed)
+	}
+	if !reflect.DeepEqual(res.Added, []string{"1.2.3.5/32"}) {
+		t.Errorf("added = %v, want the deepest template's address", res.Added)
+	}
+	if res.IncompleteReason != "" {
+		t.Errorf("incomplete reason = %q, want none", res.IncompleteReason)
+	}
+	if errorMentioning(res.Errors, "Lavoro → Lavoro Amm → Lavoro") == "" {
+		t.Errorf("errors = %v, want the cycle named", res.Errors)
+	}
+	if errorMentioning(res.Errors, "deeper than 4") == "" {
+		t.Errorf("errors = %v, want the depth reported", res.Errors)
+	}
+}
+
+// templateRule is a rule whose only source is one template.
+func templateCfg(tpl TemplateConfig) *Config {
+	return &Config{Schema: CurrentSchema, Templates: []TemplateConfig{tpl},
+		Rules: []RuleConfig{{RuleID: "default", Templates: []string{tpl.ID}}}}
+}
+
+// The failure clock and the last resolution of an FQDN reached only through a
+// template survive from cycle to cycle, so grace runs out on time.
+func TestTemplateOnlyFQDNKeepsItsFailureClock(t *testing.T) {
+	cfg := templateCfg(TemplateConfig{ID: "t_a", Name: "A", FQDNs: []string{"a.example.com"}})
+
+	t.Run("grace expires", func(t *testing.T) {
+		clock := time.Unix(1_700_000_000, 0)
+		client := newFakeClient()
+		client.entries["default"] = []WhitelistEntry{{EntryType: 1, IP: "1.2.3.4/32", Comment: MarkerPrefix + "a.example.com"}}
+		r := graceReconciler(client, &failingResolver{err: networkErr()}, time.Hour, &clock)
+
+		for _, step := range []time.Duration{0, 20 * time.Minute, 20 * time.Minute, 15 * time.Minute} {
+			clock = clock.Add(step)
+			if res := r.All(cfg, false)[0]; len(res.Removed) != 0 {
+				t.Fatalf("removed %v inside the window", res.Removed)
+			}
+		}
+		clock = clock.Add(6 * time.Minute) // 61 minutes after the first failure
+		if res := r.All(cfg, false)[0]; !reflect.DeepEqual(res.Removed, []string{"1.2.3.4/32"}) {
+			t.Errorf("removed = %v, want [1.2.3.4/32] once the window closed", res.Removed)
+		}
+	})
+
+	t.Run("last resolution kept", func(t *testing.T) {
+		clock := time.Unix(1_700_000_000, 0)
+		client := newFakeClient()
+		// The marker names another owner: only lastResolved ties it to a.
+		client.entries["default"] = []WhitelistEntry{{EntryType: 1, IP: "1.2.3.4/32", Comment: MarkerPrefix + "static"}}
+		resolver := &swappableResolver{inner: &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.4"}}}}
+		r := graceReconciler(client, resolver, time.Hour, &clock)
+
+		r.All(cfg, false)
+		resolver.inner = &failingResolver{err: networkErr()}
+		for i := 0; i < 3; i++ {
+			clock = clock.Add(10 * time.Minute)
+			if res := r.All(cfg, false)[0]; len(res.Removed) != 0 || res.Grace["a.example.com"] == "" {
+				t.Fatalf("cycle %d: removed %v, grace %v — want the last resolution kept", i, res.Removed, res.Grace)
+			}
+		}
+	})
+}
+
+func TestTemplateOnlyProviderIsFetchedOnSchedule(t *testing.T) {
+	fetcher := &fakeFetcher{prefixes: []string{"104.16.0.0/13"}}
+	r := newProviderReconciler(newFakeClient(), fetcher)
+	cfg := templateCfg(TemplateConfig{ID: "t_cdn", Name: "CDN", Providers: []string{"cloudflare"}})
+
+	for i := 0; i < 4; i++ {
+		r.All(cfg, false)
+	}
+	if fetcher.calls != 1 {
+		t.Errorf("fetched %d times in four cycles, want 1 — the schedule was forgotten", fetcher.calls)
+	}
+}
+
+func TestDetachingATemplateRevokesItsEntries(t *testing.T) {
+	client := newFakeClient()
+	r := NewReconciler(client, &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.4"}}}, 0)
+	cfg := templateCfg(TemplateConfig{ID: "t_a", Name: "A", FQDNs: []string{"a.example.com"},
+		Static: []StaticEntry{{CIDR: "10.20.0.7/32"}}})
+
+	if res := r.All(cfg, false)[0]; !reflect.DeepEqual(res.Added, []string{"1.2.3.4/32", "10.20.0.7/32"}) {
+		t.Fatalf("added = %v, want both of the template's entries", res.Added)
+	}
+	cfg.Rules[0].Templates = nil
+	res := r.All(cfg, false)[0]
+	if !reflect.DeepEqual(res.Removed, []string{"1.2.3.4/32", "10.20.0.7/32"}) {
+		t.Errorf("removed = %v, want both of the detached template's entries", res.Removed)
+	}
+}
+
+// The marker records the source, not the path: moving every kind of source
+// from the rule into a template it attaches changes nothing in Zoraxy.
+func TestMovingASourceIntoATemplateWritesNothing(t *testing.T) {
+	client := newFakeClient()
+	r := newProviderReconciler(client, &fakeFetcher{prefixes: []string{"104.16.0.0/13"}})
+	r.Resolver = &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.4"}}}
+	sources := TemplateConfig{
+		FQDNs:     []string{"a.example.com"},
+		Providers: []string{"cloudflare"},
+		Static:    []StaticEntry{{CIDR: "10.20.0.7/32", Note: "router"}},
+	}
+	own := &Config{Schema: CurrentSchema, Rules: []RuleConfig{{RuleID: "default",
+		FQDNs: sources.FQDNs, Providers: sources.Providers, Static: sources.Static}}}
+	if res := r.All(own, false)[0]; len(res.Added) != 3 {
+		t.Fatalf("added = %v, want three entries", res.Added)
+	}
+	before := append([]WhitelistEntry(nil), client.entries["default"]...)
+
+	moved := sources
+	moved.ID, moved.Name = "t_all", "All"
+	res := r.All(templateCfg(moved), false)[0]
+
+	if len(res.Added) != 0 || len(res.Removed) != 0 || len(res.Errors) != 0 {
+		t.Errorf("added %v, removed %v, errors %v — want nothing written", res.Added, res.Removed, res.Errors)
+	}
+	if !reflect.DeepEqual(client.entries["default"], before) {
+		t.Errorf("entries = %+v, want them untouched (%+v)", client.entries["default"], before)
+	}
+}
+
+func TestUnknownProviderInATemplateTakesTheExistingPath(t *testing.T) {
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{{EntryType: 1, IP: "104.16.0.0/13", Comment: MarkerPrefix + "mystery"}}
+	fetcher := &fakeFetcher{prefixes: []string{"1.2.3.0/24"}}
+	r := newProviderReconciler(client, fetcher)
+
+	res := r.All(templateCfg(TemplateConfig{ID: "t_m", Name: "M", Providers: []string{"mystery"}}), false)[0]
+
+	if fetcher.calls != 0 || len(res.Removed) != 0 {
+		t.Errorf("calls %d, removed %v — want the owned prefix kept, nothing fetched", fetcher.calls, res.Removed)
+	}
+	if len(res.Providers) != 1 || res.Providers[0].Error == "" {
+		t.Errorf("providers = %+v, want the unknown provider reported", res.Providers)
+	}
+	if res.IncompleteReason != "" {
+		t.Errorf("incomplete reason = %q, want none — an unknown provider does not freeze", res.IncompleteReason)
+	}
+}
+
+// An FQDN both on the rule and in a template it attaches is configured while
+// either holds it: removing it from one keeps its failure clock running from
+// the first failure, removing it from both forgets the clock, so a re-add
+// opens a fresh window.
+func TestAnFQDNOnTheRuleAndInATemplateKeepsItsClockUntilBothDropIt(t *testing.T) {
+	clock := time.Unix(1_700_000_000, 0)
+	client := newFakeClient()
+	owned := WhitelistEntry{EntryType: 1, IP: "1.2.3.4/32", Comment: MarkerPrefix + "a.example.com"}
+	client.entries["default"] = []WhitelistEntry{owned}
+	r := graceReconciler(client, &failingResolver{err: networkErr()}, time.Hour, &clock)
+	cfg := func(onRule, inTemplate bool) *Config {
+		c := &Config{Schema: CurrentSchema,
+			Templates: []TemplateConfig{{ID: "t_a", Name: "A"}},
+			Rules:     []RuleConfig{{RuleID: "default", Templates: []string{"t_a"}}}}
+		if onRule {
+			c.Rules[0].FQDNs = []string{"a.example.com"}
+		}
+		if inTemplate {
+			c.Templates[0].FQDNs = []string{"a.example.com"}
+		}
+		return c
+	}
+
+	if res := r.All(cfg(true, true), false)[0]; len(res.Removed) != 0 {
+		t.Fatalf("first failure: removed %v, want the entry kept in grace", res.Removed)
+	}
+	clock = clock.Add(40 * time.Minute)
+	if res := r.All(cfg(false, true), false)[0]; len(res.Removed) != 0 || res.Grace["a.example.com"] == "" {
+		t.Fatalf("dropped from the rule only: removed %v, grace %v — want still in grace", res.Removed, res.Grace)
+	}
+	clock = clock.Add(21 * time.Minute) // 61 minutes after the first failure
+	if res := r.All(cfg(false, true), false)[0]; !reflect.DeepEqual(res.Removed, []string{"1.2.3.4/32"}) {
+		t.Fatalf("removed = %v, want [1.2.3.4/32] — the clock must run from the first failure", res.Removed)
+	}
+
+	clock = clock.Add(time.Minute)
+	r.All(cfg(false, false), false) // dropped from both: the clock is forgotten
+	clock = clock.Add(time.Minute)
+	client.entries["default"] = []WhitelistEntry{owned}
+	res := r.All(cfg(true, false), false)[0]
+	if len(res.Removed) != 0 || res.Grace["a.example.com"] == "" {
+		t.Errorf("re-added: removed %v, grace %v — want a fresh window", res.Removed, res.Grace)
+	}
+}
+
+// An unknown template freezes only the rule that references it.
+func TestAnUnknownTemplateFreezesOnlyItsRule(t *testing.T) {
+	client := newFakeClient()
+	for _, id := range []string{"frozen", "normal"} {
+		client.entries[id] = []WhitelistEntry{{EntryType: 1, IP: "1.2.3.4/32", Comment: MarkerPrefix + "gone.example.com"}}
+	}
+	cfg := &Config{Schema: CurrentSchema,
+		Templates: []TemplateConfig{{ID: "t_a", Name: "A", FQDNs: []string{"a.example.com"}}},
+		Rules: []RuleConfig{
+			{RuleID: "frozen", Templates: []string{"t_a", "t_missing"}},
+			{RuleID: "normal", Templates: []string{"t_a"}},
+		}}
+	r := NewReconciler(client, &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.5"}}}, 0)
+
+	results := r.All(cfg, false)
+
+	if res := results[0]; len(res.Removed) != 0 || res.IncompleteReason != IncompleteUnknownTemplate {
+		t.Errorf("frozen: removed %v, reason %q — want nothing removed, %q", res.Removed, res.IncompleteReason, IncompleteUnknownTemplate)
+	}
+	if res := results[1]; !reflect.DeepEqual(res.Removed, []string{"1.2.3.4/32"}) || res.IncompleteReason != "" {
+		t.Errorf("normal: removed %v, reason %q — want [1.2.3.4/32] removed, no freeze", res.Removed, res.IncompleteReason)
+	}
+	for _, res := range results {
+		if !reflect.DeepEqual(res.Added, []string{"1.2.3.5/32"}) {
+			t.Errorf("%s: added = %v, want [1.2.3.5/32]", res.RuleID, res.Added)
 		}
 	}
 }

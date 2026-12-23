@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // DefaultIntervalSeconds is used when the config omits an interval. 30s is
@@ -35,8 +36,11 @@ const DefaultProviderIntervalSeconds = 43200
 const MinProviderIntervalSeconds = 3600
 
 type RuleConfig struct {
-	RuleID string   `json:"rule_id"`
-	FQDNs  []string `json:"fqdns"`
+	RuleID string `json:"rule_id"`
+	// Templates are ids of Config.Templates whose sources the rule also
+	// wants. omitempty: absent and empty both mean "none".
+	Templates []string `json:"templates,omitempty"`
+	FQDNs     []string `json:"fqdns"`
 	// Providers are ids from KnownProviders. Unlike UnroutableCIDRs this does
 	// carry omitempty: an absent list and an empty one both mean "none", so
 	// nothing is lost by leaving the key out of a rule that has no providers.
@@ -54,9 +58,10 @@ type RuleConfig struct {
 
 // CurrentSchema is the config schema this binary reads and writes. Every
 // save writes it; a file without the key is a v1.2.1 config, schema 1.
-// Schema 2 added rules[].static. A schema-1 file loads unchanged: it simply
-// has no statics, and gains the key on its first save.
-const CurrentSchema = 2
+// Schema 2 added rules[].static, schema 3 templates (top level and per rule).
+// An older file loads unchanged: it simply has none of them, and gains the
+// schema key on its first save.
+const CurrentSchema = 3
 
 // ReservedOwner is the marker owner that static entries use. Neither an
 // FQDN nor a provider may carry it, or that source would claim every static
@@ -87,8 +92,11 @@ type Config struct {
 	// resolves only into these is reported as offline. Note the absence of
 	// omitempty: an explicitly empty list means "block nothing" and has to
 	// survive a save/reload round-trip.
-	UnroutableCIDRs []string     `json:"unroutable_cidrs"`
-	Rules           []RuleConfig `json:"rules"`
+	UnroutableCIDRs []string `json:"unroutable_cidrs"`
+	// Templates are named source sets that rules and other templates
+	// reference by id. See templates.go.
+	Templates []TemplateConfig `json:"templates,omitempty"`
+	Rules     []RuleConfig     `json:"rules"`
 }
 
 // TooNew reports whether the config was written by a newer version. Such a
@@ -97,21 +105,34 @@ func (c *Config) TooNew() bool { return c.Schema > CurrentSchema }
 
 // Why a rule is incomplete (frozen: additions go ahead, removals wait but for
 // the never-authorise list). The rule view shows the reason, since what the
-// operator must do differs: reinstall the newer version, or fix a static.
+// operator must do differs: reinstall the newer version, fix a template
+// reference, or fix a static.
 const (
 	IncompleteSchemaTooNew      = "schema_too_new"
+	IncompleteUnknownTemplate   = "unknown_template"
 	IncompleteUnparseableStatic = "unparseable_static"
 )
 
 // IncompleteReason says why a rule must be reconciled as incomplete, or ""
-// when it need not be. The first reason that applies wins: a too-new config
-// explains everything else this binary cannot read. Reconciler.All and the
-// rule view both ask here, so they cannot disagree.
+// when it need not be. It judges the effective rule (see Flatten), so a
+// static inside a template freezes every rule that reaches it. The first
+// reason that applies wins: a too-new config explains everything else this
+// binary cannot read. Reconciler.All and the rule view both get here, so they
+// cannot disagree.
 func IncompleteReason(cfg *Config, rule RuleConfig) string {
+	eff, _, problems := Flatten(cfg, rule)
+	return incompleteReason(cfg, eff, problems)
+}
+
+// incompleteReason is IncompleteReason on a rule already flattened. A cycle
+// or an over-deep chain is not a reason: the walk is complete either way.
+func incompleteReason(cfg *Config, eff RuleConfig, problems FlattenProblems) string {
 	switch {
 	case cfg.TooNew():
 		return IncompleteSchemaTooNew
-	case hasUnparseableStatic(rule):
+	case len(problems.UnknownIDs) > 0:
+		return IncompleteUnknownTemplate
+	case hasUnparseableStatic(eff):
 		return IncompleteUnparseableStatic
 	}
 	return ""
@@ -178,30 +199,45 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 // validateSources refuses invalid FQDNs, and the reserved owner as an FQDN or
-// a provider id, for the same reason unroutable_cidrs is validated at load. An
+// a provider id, on rules and templates alike, for the same reason unroutable_cidrs is validated at load. An
 // unknown provider id is not an error: the reconciler reports it like a failed
 // fetch, so a config naming a provider a later version added still loads.
 // LoadConfig skips this for a config too new to read, which a later version
 // may have written with values this one rejects: that config loads read-only
 // and frozen instead. unroutable_cidrs is still validated for it, since the
 // frozen rules rely on that list to revoke.
+// The template graph (unknown ids, cycles, depth) is deliberately not checked
+// here: the reconciler reports those at runtime, and a hand edit that breaks
+// it must not stop the plugin.
 func validateSources(cfg *Config) error {
 	for _, rule := range cfg.Rules {
-		for _, fqdn := range rule.FQDNs {
-			if err := validateFQDN(fqdn); err != nil {
-				return fmt.Errorf("rule %q: %w", rule.RuleID, err)
-			}
-			if strings.EqualFold(strings.TrimSpace(fqdn), ReservedOwner) {
-				return fmt.Errorf("rule %q: %q is reserved and cannot be an fqdn", rule.RuleID, fqdn)
-			}
+		if err := validateSourceLists(rule.FQDNs, rule.Providers); err != nil {
+			return fmt.Errorf("rule %q: %w", rule.RuleID, err)
 		}
-		for _, id := range rule.Providers {
-			if strings.TrimSpace(id) == "" {
-				return fmt.Errorf("rule %q: provider id is empty", rule.RuleID)
-			}
-			if strings.EqualFold(strings.TrimSpace(id), ReservedOwner) {
-				return fmt.Errorf("rule %q: %q is reserved and cannot be a provider", rule.RuleID, id)
-			}
+	}
+	for _, tpl := range cfg.Templates {
+		if err := validateSourceLists(tpl.FQDNs, tpl.Providers); err != nil {
+			return fmt.Errorf("template %q: %w", tpl.Name, err)
+		}
+	}
+	return nil
+}
+
+func validateSourceLists(fqdns, providers []string) error {
+	for _, fqdn := range fqdns {
+		if err := validateFQDN(fqdn); err != nil {
+			return err
+		}
+		if strings.EqualFold(strings.TrimSpace(fqdn), ReservedOwner) {
+			return fmt.Errorf("%q is reserved and cannot be an fqdn", fqdn)
+		}
+	}
+	for _, id := range providers {
+		if strings.TrimSpace(id) == "" {
+			return fmt.Errorf("provider id is empty")
+		}
+		if strings.EqualFold(strings.TrimSpace(id), ReservedOwner) {
+			return fmt.Errorf("%q is reserved and cannot be a provider", id)
 		}
 	}
 	return nil
@@ -295,9 +331,19 @@ func cloneConfig(c *Config) *Config {
 	out := *c
 	out.DNSServers = append([]string(nil), c.DNSServers...)
 	out.UnroutableCIDRs = append([]string(nil), c.UnroutableCIDRs...)
+	out.Templates = nil
+	for _, t := range c.Templates {
+		nt := t
+		nt.Templates = append([]string(nil), t.Templates...)
+		nt.FQDNs = append([]string(nil), t.FQDNs...)
+		nt.Providers = append([]string(nil), t.Providers...)
+		nt.Static = append([]StaticEntry(nil), t.Static...)
+		out.Templates = append(out.Templates, nt)
+	}
 	out.Rules = nil
 	for _, r := range c.Rules {
 		nr := r
+		nr.Templates = append([]string(nil), r.Templates...)
 		nr.FQDNs = make([]string, len(r.FQDNs))
 		copy(nr.FQDNs, r.FQDNs)
 		nr.Providers = make([]string, len(r.Providers))
@@ -375,6 +421,13 @@ type ConfigStore struct {
 	mu   sync.RWMutex
 	cfg  *Config
 	path string
+	// saves counts the successful updates of this process; with processNonce
+	// it is the revision a preview is bound to (see Revision).
+	saves uint64
+	// jobWrites counts the jobs that wrote to Zoraxy (see NoteJobWrite). An
+	// atomic, not a field under mu: it changes neither the config nor the
+	// file, so it needs neither update's lock nor its save.
+	jobWrites atomic.Uint64
 }
 
 func NewConfigStore(cfg *Config, path string) *ConfigStore {
@@ -390,8 +443,8 @@ func (s *ConfigStore) Snapshot() *Config {
 
 // update is the only write path: it refuses a too-new config, hands apply a
 // deep copy, saves it and only then swaps it in. An error from apply leaves
-// both the file and the in-memory config untouched. Mutators validate their
-// input first and do the rest inside apply.
+// both the file and the in-memory config untouched. The setters validate their
+// input first; source and template edits are Ops, validated inside apply.
 func (s *ConfigStore) update(apply func(next *Config) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -406,7 +459,13 @@ func (s *ConfigStore) update(apply func(next *Config) error) error {
 		return err
 	}
 	s.cfg = next
+	s.saves++
 	return nil
+}
+
+// applyOp runs op through update: the one way an Op reaches the stored config.
+func (s *ConfigStore) applyOp(op Op) error {
+	return s.update(op)
 }
 
 func (s *ConfigStore) SetInterval(seconds int) error {
@@ -450,59 +509,14 @@ func (s *ConfigStore) SetGraceSeconds(seconds int) error {
 	})
 }
 
+// AddFQDN and the other rule-source mutators below are the rule-target Ops
+// applied through update; templates.go holds the Ops themselves.
 func (s *ConfigStore) AddFQDN(ruleID, fqdn string) error {
-	fqdn = strings.TrimSpace(fqdn)
-	if err := validateFQDN(fqdn); err != nil {
-		return err
-	}
-	if strings.TrimSpace(ruleID) == "" {
-		return fmt.Errorf("rule_id is empty")
-	}
-	return s.update(func(next *Config) error {
-		idx := -1
-		for i := range next.Rules {
-			if next.Rules[i].RuleID == ruleID {
-				idx = i
-				break
-			}
-		}
-		if idx == -1 {
-			next.Rules = append(next.Rules, RuleConfig{RuleID: ruleID, FQDNs: []string{}})
-			idx = len(next.Rules) - 1
-		}
-		for _, existing := range next.Rules[idx].FQDNs {
-			if existing == fqdn {
-				return fmt.Errorf("fqdn %q already present in rule %q", fqdn, ruleID)
-			}
-		}
-		next.Rules[idx].FQDNs = append(next.Rules[idx].FQDNs, fqdn)
-		return nil
-	})
+	return s.applyOp(OpAddFQDN(Target{Rule: ruleID}, fqdn))
 }
 
 func (s *ConfigStore) RemoveFQDN(ruleID, fqdn string) error {
-	return s.update(func(next *Config) error {
-		for i := range next.Rules {
-			if next.Rules[i].RuleID != ruleID {
-				continue
-			}
-			kept := []string{}
-			found := false
-			for _, f := range next.Rules[i].FQDNs {
-				if f == fqdn {
-					found = true
-					continue
-				}
-				kept = append(kept, f)
-			}
-			if !found {
-				return fmt.Errorf("fqdn %q not found in rule %q", fqdn, ruleID)
-			}
-			next.Rules[i].FQDNs = kept
-			return nil
-		}
-		return fmt.Errorf("rule %q not found", ruleID)
-	})
+	return s.applyOp(OpRemoveFQDN(Target{Rule: ruleID}, fqdn))
 }
 
 // ParseCIDRList splits a comma-separated UI value into a CIDR list,
@@ -550,56 +564,9 @@ func (s *ConfigStore) SetProviderInterval(seconds int) error {
 // An unknown id would be harmless at runtime — it is reported like a failed
 // fetch — but refusing it here means the operator learns immediately.
 func (s *ConfigStore) AddProvider(ruleID, provider string) error {
-	provider = strings.TrimSpace(provider)
-	if _, known := LookupProvider(provider); !known {
-		return fmt.Errorf("unknown provider %q", provider)
-	}
-	if strings.TrimSpace(ruleID) == "" {
-		return fmt.Errorf("rule_id is empty")
-	}
-	return s.update(func(next *Config) error {
-		idx := -1
-		for i := range next.Rules {
-			if next.Rules[i].RuleID == ruleID {
-				idx = i
-				break
-			}
-		}
-		if idx == -1 {
-			next.Rules = append(next.Rules, RuleConfig{RuleID: ruleID, FQDNs: []string{}})
-			idx = len(next.Rules) - 1
-		}
-		for _, existing := range next.Rules[idx].Providers {
-			if existing == provider {
-				return fmt.Errorf("provider %q already present in rule %q", provider, ruleID)
-			}
-		}
-		next.Rules[idx].Providers = append(next.Rules[idx].Providers, provider)
-		return nil
-	})
+	return s.applyOp(OpAddProvider(Target{Rule: ruleID}, provider))
 }
 
 func (s *ConfigStore) RemoveProvider(ruleID, provider string) error {
-	return s.update(func(next *Config) error {
-		for i := range next.Rules {
-			if next.Rules[i].RuleID != ruleID {
-				continue
-			}
-			kept := []string{}
-			found := false
-			for _, p := range next.Rules[i].Providers {
-				if p == provider {
-					found = true
-					continue
-				}
-				kept = append(kept, p)
-			}
-			if !found {
-				return fmt.Errorf("provider %q not found in rule %q", provider, ruleID)
-			}
-			next.Rules[i].Providers = kept
-			return nil
-		}
-		return fmt.Errorf("rule %q not found", ruleID)
-	})
+	return s.applyOp(OpRemoveProvider(Target{Rule: ruleID}, provider))
 }
