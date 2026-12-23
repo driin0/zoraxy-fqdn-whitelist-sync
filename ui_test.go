@@ -5482,16 +5482,17 @@ func TestImportReportRendersEveryGroup(t *testing.T) {
 console.log(IO.renderImportReport(preview, opts));`)
 	order := []string{
 		"<b>Ufficio gains 1 address</b> (4 → 5 entries):", "198.51.100.4/32",
-		"Templates (3)", "Branch", "added", "Office", "copied as «Office (imported)»", "Nested", "identical",
+		"Templates (2)", "Branch", "added", "Office", "copied as «Office (imported)»",
 		"Only in the file · added", "Only here · kept", "In both",
 		"FQDNs", "+ new.example.com", "own.example.com", "both.example.com",
 		"Statics", "+ 198.51.100.4/32", "lab", "203.0.113.7/32",
 		"Providers", "+ Cloudflare", "Fastly",
 		"Templates", "+ Branch", "Local",
 		"kept «mio», dropped «tuo»",
-		"Refresh every: 60 → 120", "Keep last known IPs for: 0 → 0", "unchanged", "DNS servers", "invalid DNS server",
+		"Refresh every: 60 → 120 seconds", "DNS servers", "invalid DNS server",
 		"Skipped (1)", "10.0.0.0/4", "wider than /8",
 		"Notes shortened (1)", "192.0.2.9/32",
+		"<details", "Already identical: 1 template and 1 setting", "Nested", "Keep last known IPs for: 0 seconds",
 	}
 	last := -1
 	for _, want := range order {
@@ -5528,8 +5529,56 @@ console.log(IO.renderImportReport(t, Object.assign({}, opts, {directTemplates: n
 			t.Errorf("a templates-only report draws %q:\n%s", gone, out)
 		}
 	}
-	if !strings.Contains(out, "Templates (3)") {
+	if !strings.Contains(out, "Templates (2)") {
 		t.Errorf("a templates-only report lost its templates:\n%s", out)
+	}
+}
+
+// A review of a file that brings nothing says so in one line, and folds what
+// is identical; a list setting shows only the values that come and go.
+func TestImportReviewSaysOnlyWhatChanges(t *testing.T) {
+	out := runIOScript(t, `
+const none = {templates: [], fqdns: [], providers: [], static: []};
+const rep = (settings, o) => Object.assign({templates: [{file_id: "a", name: "Office", outcome: "identical", id: "a", new_name: ""}],
+  rule: null, kept: null, settings: settings, skipped: [], shortened_notes: []}, o);
+const set = (name, current, file, skipped) => ({name: name, current: current, file: file, skipped: skipped || ""});
+const review = (imp, rules, st) => IO.renderImportBody(Object.assign({step: 3, fileName: "f", info: {scope: "all", rules: []},
+  params: {scope: "templates"}, preview: {no_whitelist_change: true, rules: rules || [], import: imp}}, st), {ruleName: id => id});
+const long = "0.0.0.0/8, 127.0.0.0/8, 192.0.2.0/24";
+console.log("same " + review(rep([set("interval_seconds", "30", "30"), set("unroutable_cidrs", long, long)])));
+console.log("skipped " + review(rep([], {skipped: [{entry: "x", reason: "bad"}]})));
+console.log("rule " + review(rep([], {rule: {added: none, already_present: Object.assign({}, none, {fqdns: [{name: "a.example.com"}]}), note_conflicts: [], skipped: [], shortened_notes: []}, kept: none})));
+console.log("list " + review(rep([set("unroutable_cidrs", long, "0.0.0.0/8, 10.9.0.0/16, 127.0.0.0/8"), set("provider_interval_seconds", "", "1")]), [{rule_id: "r", added: [], removed: [], entries_after: 2}]));
+console.log("order " + review(rep([set("dns_servers", "192.0.2.1, 192.0.2.2", "192.0.2.2, 192.0.2.1")])));
+console.log("cleared " + review(rep([set("dns_servers", "192.0.2.1", "")])));`)
+	same := lineWith(out, "same ")
+	if want := outcomeSameOpen + `<span class="outcomeText"><b>Nothing to import.</b> Everything chosen from this file is already here.</span></div></div>` +
+		`<details class="importSame"><summary data-focus="io:fold-same">Already identical: 1 template and 2 settings</summary>`; !strings.Contains(same, want) {
+		t.Errorf("same:\n%s\nwant %s", same, want)
+	}
+	if n := strings.Count(same, "127.0.0.0/8"); n != 1 {
+		t.Errorf("an unchanged list is drawn %d times:\n%s", n, same)
+	}
+	for _, bad := range []string{"whitelist stays the same", "Nothing would change", "→"} {
+		if strings.Contains(same, bad) {
+			t.Errorf("same says %q:\n%s", bad, same)
+		}
+	}
+	if s := lineWith(out, "skipped "); !strings.Contains(s, "What the file adds was skipped: see below.") || !strings.Contains(s, "Skipped (1)") {
+		t.Errorf("skipped:\n%s", s)
+	}
+	if s := lineWith(out, "rule "); strings.Contains(s, "Nothing to add to the rule") || strings.Index(s, "importRuleTable") < strings.Index(s, "io:fold-rule") {
+		t.Errorf("rule: the table is not folded:\n%s", s)
+	}
+	if s := lineWith(out, "list "); !strings.Contains(s, "Never authorise: + 10.9.0.0/16, − 192.0.2.0/24</li>") || !strings.Contains(s, "→ 1 second</li>") ||
+		!strings.Contains(s, "No rule gains or loses an address.") || strings.Contains(s, "127.0.0.0/8") {
+		t.Errorf("list:\n%s", s)
+	}
+	if s := lineWith(out, "order "); !strings.Contains(s, "same values, in this order: 192.0.2.2, 192.0.2.1") {
+		t.Errorf("order:\n%s", s)
+	}
+	if s := lineWith(out, "cleared "); !strings.Contains(s, "− 192.0.2.1") || !strings.Contains(s, "left empty") {
+		t.Errorf("cleared:\n%s", s)
 	}
 }
 

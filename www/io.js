@@ -173,7 +173,6 @@ function importChanges(preview) {
 
 // --- import: the report -------------------------------------------------------------
 
-const TEMPLATE_OUTCOMES = { added: "added", identical: "identical, nothing changes", copied: "copied" };
 
 const SETTING_LABELS = {
     interval_seconds: "Refresh every",
@@ -183,9 +182,41 @@ const SETTING_LABELS = {
     provider_interval_seconds: "Refetch ranges every",
 };
 
-function settingValue(v) {
-    return v === "" || v == null ? '<span class="muted">(empty)</span>' : ioEsc(v);
+const LIST_SETTINGS = ["dns_servers", "unroutable_cidrs"];
+
+// A setting's value: the periods are in seconds, as the settings page has them.
+function settingValue(name, v) {
+    if (v === "" || v == null) return '<span class="muted">(empty)</span>';
+    return ioEsc(v) + (/_seconds$/.test(name) && /^\d+$/.test(v) ? (v === "1" ? " second" : " seconds") : "");
 }
+
+// What an imported setting changes: a period as before → after, a list as
+// the values that come and go only (the never-authorise list is long, and
+// two copies of it hid the one that differed).
+function settingChangeHTML(s) {
+    if (LIST_SETTINGS.indexOf(s.name) < 0) {
+        const before = settingValue(s.name, s.current), after = settingValue(s.name, s.file);
+        const unit = / seconds?$/;
+        return (unit.test(after) ? before.replace(unit, "") : before) + " → " + after;
+    }
+    const values = v => String(v == null ? "" : v).split(", ").filter(x => x !== "");
+    const was = values(s.current), will = values(s.file);
+    const added = will.filter(v => was.indexOf(v) < 0), gone = was.filter(v => will.indexOf(v) < 0);
+    // The order counts for DNS servers: the first one is asked first.
+    if (added.length + gone.length === 0) return "same values, in this order: " + ioEsc(will.join(", "));
+    return added.map(v => "+ " + ioEsc(v)).concat(gone.map(v => "− " + ioEsc(v))).join(", ") +
+        (will.length === 0 ? ' <span class="muted">— left empty</span>' : "");
+}
+
+// The one line of a review with nothing to import. picks: the file's rule
+// has sources to tick, and none of those ticked is new here.
+function nothingToImportText(skipped, picks) {
+    return "<b>Nothing to import.</b> " + (picks ? "No new source is ticked."
+        : skipped ? "What the file adds was skipped: see below."
+        : "Everything chosen from this file is already here.");
+}
+
+const ioPlural = (n, one, many) => (ioHtml ? ioHtml.plural : plural)(n, one, many);
 
 const KIND_ROWS = [["FQDN", "FQDNs"], ["Static", "Statics"], ["Provider", "Providers"], ["Template", "Templates"]];
 
@@ -195,48 +226,52 @@ function kindCell(items, kind, mark) {
         "<div>" + (mark ? mark + " " : "") + ioEsc(i.text) + (i.note ? ' <span class="muted">· ' + ioEsc(i.note) + "</span>" : "") + "</div>").join("");
 }
 
-// renderImportReport draws an import preview, in this order: the templates
-// with their outcome; for a rule, its sources in three columns by kind; the
-// note conflicts; the settings; the skipped values; the notes shortened. The
-// whitelist effect, drawn by preview.js renderPreview, comes first.
+// renderImportReport draws an import preview: the whitelist effect first
+// (preview.js renderPreview), or one line when there is nothing to import;
+// then only what the import changes: the templates added or copied, the
+// rule's sources in three columns by kind, the note conflicts, the settings;
+// then the skipped values and the notes shortened. What is identical is
+// counted, and listed under a fold.
 // opts: ruleName, templateName, providerName (as previewNames gives them),
-// and directTemplates, the file ids the imported rule names itself: any other
-// template listed came because an imported template uses it, and says so.
+// picks (nothingToImportText), and directTemplates, the file ids the imported
+// rule names itself: any other template listed came because an imported
+// template uses it, and says so.
 function renderImportReport(preview, opts) {
     const o = opts || {};
     const rep = (preview && preview.import) || {};
     const templates = rep.templates || [];
+    const settings = rep.settings || [];
+    const rule = rep.rule;
+    const skipped = (rep.skipped || []).concat((rule && rule.skipped) || []);
     // Templates by their id after the import: a copy's new id is not in the
     // state yet, so the report names it.
     const named = {};
     templates.forEach(t => { named[t.id] = t.new_name || t.name; });
     const names = Object.assign({}, o, { templateName: id => named[id] || (o.templateName ? o.templateName(id) : id) || id });
-    // The whitelist outcome leads (preview.js renderPreview), then what the
-    // import does to the config.
     // Emptying the never-authorise list comes before everything else, as the
     // settings page asks about it on its own.
-    const unroutable = (rep.settings || []).find(s => s.name === "unroutable_cidrs");
+    const unroutable = settings.find(s => s.name === "unroutable_cidrs");
     const clears = !!unroutable && !unroutable.skipped && unroutable.current !== "" && unroutable.file === "";
+    const moves = ((preview && preview.rules) || []).length > 0;
+    const nothing = !importChanges(preview) && !moves;
     let html = '<div class="importReport">' +
         (clears ? ioP("outcomeBox")("change", ioEsc(ioSet ? ioSet.CLEARING_UNROUTABLE_TEXT : CLEARING_UNROUTABLE_TEXT)) : "") +
-        '<div class="importEffect">' +
-        ioP("renderPreview")(Object.assign({}, preview, { copy: null }), Object.assign({ op: "import" }, names)) + "</div>";
+        '<div class="importEffect">' + (nothing
+        ? ioP("outcomeBox")("same", nothingToImportText(skipped.length > 0 || settings.some(s => s.skipped), o.picks))
+        : ioP("renderPreview")(Object.assign({}, preview, { copy: null }), Object.assign({ op: "import" }, names))) + "</div>";
 
-    if (templates.length > 0) {
-        const direct = Array.isArray(o.directTemplates) ? o.directTemplates : null;
-        html += "<div><b>Templates (" + templates.length + ")</b>" +
+    const direct = Array.isArray(o.directTemplates) ? o.directTemplates : null;
+    const pulledIn = t => direct && direct.indexOf(t.file_id) < 0 ? ' <span class="muted">· used by another imported template</span>' : "";
+    const sameTemplates = templates.filter(t => t.outcome === "identical");
+    const newTemplates = templates.filter(t => t.outcome !== "identical");
+    if (newTemplates.length > 0) {
+        html += "<div><b>Templates (" + newTemplates.length + ")</b>" +
             (direct ? ' <span class="muted">— the rule\'s, and every template they use</span>' : "") + "</div><ul>" +
-            templates.map(t => {
-                let outcome = TEMPLATE_OUTCOMES[t.outcome] || t.outcome;
-                if (t.outcome === "copied" || (t.outcome === "added" && t.new_name)) {
-                    outcome = (t.outcome === "copied" ? "copied" : "added") + " as «" + t.new_name + "»";
-                }
-                return "<li>" + ioEsc(t.name) + ' <span class="muted">— ' + ioEsc(outcome) + "</span>" +
-                    (direct && direct.indexOf(t.file_id) < 0 ? ' <span class="muted">· used by another imported template</span>' : "") + "</li>";
-            }).join("") + "</ul>";
+            newTemplates.map(t => "<li>" + ioEsc(t.name) + ' <span class="muted">— ' +
+                ioEsc(t.outcome + (t.new_name ? " as «" + t.new_name + "»" : "")) + "</span>" + pulledIn(t) + "</li>").join("") + "</ul>";
     }
 
-    const rule = rep.rule;
+    let sameTable = "";
     if (rule) {
         const items = set => ioP("copySetItems")(set, names);
         // In both: the target's note, which is the one kept (note_conflicts
@@ -252,30 +287,43 @@ function renderImportReport(preview, opts) {
             fqdns: withKept("fqdn", here.fqdns, e => e.name), static: withKept("static", here.static, e => e.cidr),
         });
         const added = items(rule.added), kept = items(rep.kept), both = items(present);
-        html += '<div class="tableScroll"><table class="ui unstackable basic celled compact table importRuleTable"><thead><tr>' +
+        const table = '<div class="tableScroll"><table class="ui unstackable basic celled compact table importRuleTable"><thead><tr>' +
             '<th scope="col">Kind</th><th scope="col">Only in the file · added</th><th scope="col">Only here · kept</th><th scope="col">In both</th>' +
             "</tr></thead><tbody>" + KIND_ROWS.map(k =>
             "<tr><td><b>" + k[1] + "</b></td><td>" + kindCell(added, k[0], "+") + "</td><td>" + kindCell(kept, k[0], "") +
                 "</td><td>" + kindCell(both, k[0], "") + "</td></tr>").join("") + "</tbody></table></div>";
-        if (setSize(rule.added) === 0) html += "<p><b>Nothing to add to the rule.</b> Every source of the file's rule is already there, or was skipped.</p>";
+        if (added.length > 0) html += table;
+        else {
+            if (kept.length + both.length > 0) sameTable = table;
+            if (!nothing) html += "<p><b>Nothing to add to the rule.</b></p>";
+        }
         html += ioP("noteConflictsHTML")(rule.note_conflicts);
     }
 
-    const settings = rep.settings || [];
-    if (settings.length > 0) {
-        html += "<div><b>Global settings</b></div><ul>" + settings.map(s => {
-            const label = ioEsc(SETTING_LABELS[s.name] || s.name);
-            if (s.skipped) {
-                return "<li>" + label + ': <span class="muted">not imported — ' + ioEsc(s.skipped) + "</span> (" + settingValue(s.file) + ")</li>";
-            }
-            return "<li>" + label + ": " + settingValue(s.current) + " → " + settingValue(s.file) +
-                (s.current === s.file ? ' <span class="muted">(unchanged)</span>' : "") + "</li>";
-        }).join("") + "</ul>";
+    const label = s => ioEsc(SETTING_LABELS[s.name] || s.name);
+    const sameSettings = settings.filter(s => !s.skipped && s.current === s.file);
+    const shownSettings = settings.filter(s => s.skipped || s.current !== s.file);
+    if (shownSettings.length > 0) {
+        html += "<div><b>Global settings</b></div><ul>" + shownSettings.map(s => '<li class="importDiff">' + label(s) + ": " + (s.skipped
+            ? '<span class="muted">not imported — ' + ioEsc(s.skipped) + "</span> (" + settingValue(s.name, s.file) + ")"
+            : settingChangeHTML(s)) + "</li>").join("") + "</ul>";
     }
 
-    html += ioP("skippedHTML")((rep.skipped || []).concat((rule && rule.skipped) || []));
+    html += ioP("skippedHTML")(skipped);
     html += ioP("shortenedHTML")((rep.shortened_notes || []).concat((rule && rule.shortened_notes) || []));
+
+    const counts = [];
+    if (sameTemplates.length > 0) counts.push(ioPlural(sameTemplates.length, "template", "templates"));
+    if (sameSettings.length > 0) counts.push(ioPlural(sameSettings.length, "setting", "settings"));
+    const same = sameTemplates.map(t => "<li>" + ioEsc(t.name) + pulledIn(t) + "</li>")
+        .concat(sameSettings.map(s => '<li class="importDiff">' + label(s) + ": " + settingValue(s.name, s.current) + "</li>"));
+    if (same.length > 0) html += importFold("same", "Already identical: " + counts.join(" and "), "<ul>" + same.join("") + "</ul>");
+    if (sameTable) html += importFold("rule", "The rule's sources, unchanged", sameTable);
     return html + "</div>";
+}
+
+function importFold(key, summary, body) {
+    return '<details class="importSame"><summary data-focus="io:fold-' + key + '">' + summary + "</summary>" + body + "</details>";
 }
 
 // The line beside Import: per rule whose whitelist moves, the addresses added
@@ -485,8 +533,8 @@ function renderImportReview(s, c) {
         : "";
     return '<div class="importWhat">' + what + "</div>" + pickHTML +
         (s.pickPending ? '<div class="muted importPickPending">Previewing the selection…</div>' : "") +
-        renderImportReport(p, Object.assign({}, c, { directTemplates: params.scope === "rule" ? (s.directTemplates || []) : null })) +
-        (changes ? "" : "<p><b>Nothing would change.</b> There is nothing to import.</p>") +
+        renderImportReport(p, Object.assign({}, c, { picks: !!pick,
+            directTemplates: params.scope === "rule" ? (s.directTemplates || []) : null })) +
         '<div class="importFooter"><span>' + ioEsc(importEffectSummary(p, c.ruleName)) + "</span>" +
         '<div class="importActions">' +
         '<button class="ui basic button importBackBtn" type="button" data-focus="io:back"' + (s.busy ? " disabled" : "") + ">Back</button>" +
