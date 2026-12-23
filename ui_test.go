@@ -8600,15 +8600,15 @@ function drawIfChanged($el, html) { if ($el.data("drawn") === html) return; $el.
 // A template delete whose preview never reached the plugin (no answer,
 // the proxy's 200 with an error, a 5xx) is a toast, not the "Cannot delete"
 // dialog: that dialog explains a refusal the plugin made, which a transport
-// failure is not. deleteTemplate is lifted out of app.js and its onFail
+// failure is not. Exactly one of the two speaks. deleteTemplate is lifted out of app.js and its onFail
 // called with each status.
 func TestTemplateDeleteFailureOpensTheRefusalDialogOnlyOnA4xx(t *testing.T) {
 	src := appJS(t)
 	out := runNodeScript(t, `const P = require("./www/templatepage.js");
 const deleteFailOpensDialog = P.deleteFailOpensDialog || (() => true);
-let onFail = null, dialogs = 0;
+let onFail = null, toast = null, dialogs = 0, dialogSeq = 0;
 function editedTemplate() { return { id: "t1", name: "Lavoro" }; }
-function previewChange(op, params, endpoint, title, done, fail) { onFail = fail; }
+function previewChange(op, params, endpoint, title, done, fail, toastFor) { onFail = fail; toast = toastFor; }
 function openDialog() { dialogs++; }
 function renderDeleteRefusal() { return ""; }
 function templateReferrerItems() { return []; }
@@ -8617,7 +8617,10 @@ const rulesCache = []; function deleteRefusalToast(e) { return e; } function unp
 `+funcBody(t, src, "deleteTemplate")+`
 deleteTemplate();
 const got = {};
-[0, 200, 400, 404, 409, 422, 500, 502].forEach(s => { const before = dialogs; onFail("boom", s); got[s] = dialogs > before; });
+[0, 200, 400, 404, 409, 422, 500, 502].forEach(s => { const before = dialogs; onFail("boom", s); got[s] = dialogs > before;
+  if ((toast("boom", s) === null) !== got[s]) got[s] = "toast and dialog " + s; });
+dialogSeq++;
+if (toast("boom", 409) !== "boom") got.late = "no toast";
 console.log(JSON.stringify(got));`)
 	want := `{"0":false,"200":false,"400":true,"404":true,"409":true,"422":true,"500":false,"502":false}`
 	if strings.TrimSpace(out) != want {

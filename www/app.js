@@ -81,25 +81,27 @@ function apiGet(url, onOk, onFail) {
 // data is an object (urlencoded) or a FormData (multipart, ajaxBody). onFail
 // also receives the HTTP status of a refusal, so a caller can tell a 409 (the
 // configuration or the file changed since the preview) from the rest.
-// toastFor, when given, maps the error to the text the toast shows (a refused
-// delete names rules, not their ids), or to null for no toast at all: the
-// caller shows the error itself (a refused setting, under its field).
+// toastFor, when given, maps the error and its HTTP status to the text the
+// toast shows (a refused delete names rules, not their ids), or to null for no
+// toast at all: the caller shows the error itself (a refused setting, under
+// its field; a refused delete, in its dialog).
 function apiPost(url, data, onOk, failMsg, onFail, toastFor) {
-    const say = err => {
-        const text = toastFor ? toastFor(err) : err;
+    const say = (err, status) => {
+        const text = toastFor ? toastFor(err, status) : err;
         if (text !== null) notify(err === "no answer from the plugin" ? failMsg : text, false);
     };
     $.cjax($.extend({
         url: url, method: "POST",
         success: function (resp) {
             const err = apiError(resp);
-            if (err) { say(err); if (onFail) onFail(err, 200); return; }
+            if (err) { say(err, 200); if (onFail) onFail(err, 200); return; }
             onOk(resp);
         },
         error: function (xhr, textStatus) {
             const err = apiErrorFromXHR(xhr, textStatus);
-            say(err);
-            if (onFail) onFail(err, xhr ? xhr.status : 0);
+            const status = xhr ? xhr.status : 0;
+            say(err, status);
+            if (onFail) onFail(err, status);
         },
     }, ajaxBody(data)));
 }
@@ -625,10 +627,13 @@ function saveRename() {
 // linked to their pages, is shown in the dialog. Once it is gone the next
 // state answer moves the route to the fallback page. A preview that never
 // reached the plugin is not a refusal: its toast says so, and no dialog
-// explains a cause it did not have (deleteFailOpensDialog).
+// explains a cause it did not have (deleteFailOpensDialog). Nor does a toast
+// repeat the dialog: it speaks only when the dialog does not open, also
+// because another one was opened meanwhile (previewChange).
 function deleteTemplate() {
     const tpl = editedTemplate();
     if (!tpl) return;
+    const seq = dialogSeq;
     previewChange("template_delete", { id: tpl.id }, "./api/template/delete", "Delete template " + tpl.name, null, function (err, status) {
         if (!deleteFailOpensDialog(status)) return;
         // The way out of a refusal: its sources move into every user, then
@@ -636,7 +641,8 @@ function deleteTemplate() {
         openDialog("Cannot delete " + tpl.name,
             renderDeleteRefusal(err, templateReferrerItems(tpl.id, cfgRules(), stateTemplates(), rulesCache)),
             "Unpack everywhere and delete", unpackEverywhere, "Close");
-    }, err => deleteRefusalToast(err, templateReferrerItems(tpl.id, cfgRules(), stateTemplates(), rulesCache)));
+    }, (err, status) => deleteFailOpensDialog(status) && seq === dialogSeq ? null
+        : deleteRefusalToast(err, templateReferrerItems(tpl.id, cfgRules(), stateTemplates(), rulesCache)));
 }
 
 // Unpack the template shown into every rule and template that uses it, then

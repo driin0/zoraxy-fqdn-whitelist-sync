@@ -818,6 +818,14 @@ describe("the panel's wiring, in a browser", opts, () => {
             { rule_id: OFFICE, kind: "provider", value: "cloudflare", revision: p.stub.fx.previews.source_add.revision });
     }));
 
+    it("a refused delete is said once, in its dialog", () => on(`#template/${TPL}`, {}, async p => {
+        p.stub.answer("/api/preview", () => ({ status: 400, body: { error: "template is still used by rule r-office" } }));
+        await p.menu(`templatePage:${TPL}`, "delete");
+        await eventually("no dialog", p.dialogOpen);
+        assert.strictEqual(await p.$("#dialogTitle").textContent(), "Cannot delete Office");
+        assert.deepStrictEqual(await p.toasts(), []);
+    }));
+
     it("Enter twice adds once, and what is typed meanwhile stays", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
         let release;
         const held = () => new Promise(r => { release = () => r({ ok: true }); });
