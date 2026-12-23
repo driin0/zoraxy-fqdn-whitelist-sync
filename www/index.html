@@ -35,7 +35,7 @@
             --fqdn-same-tint: #eef7f0; --fqdn-same-edge: #5b8f69; --fqdn-change-tint: #fff4e5; --fqdn-change-edge: #a8782a;
             --fqdn-menu-head: #262626; --fqdn-go: #1a7f37; --fqdn-hint: #6b6b6b;
             --fqdn-hover: #595959; --fqdn-focus: #1678c2; --fqdn-ring-on-grey: #595959; --fqdn-focus-edge: #858585;
-            --fqdn-hover-edge: #858585; --fqdn-tint: #eeeeee;
+            --fqdn-hover-edge: #858585; --fqdn-tint: #eeeeee; --fqdn-nav-bar: #31226a;
         }
         body.darkTheme {
             --fqdn-ok: #21ba45; --fqdn-warn: #f2711c; --fqdn-bad: #f26d6d; --fqdn-idle: #94959c;
@@ -45,7 +45,7 @@
             --fqdn-same-tint: #1d2b21; --fqdn-same-edge: #4f8f5f; --fqdn-change-tint: #33270f; --fqdn-change-edge: #9a7430;
             --fqdn-menu-head: #c4c5ca; --fqdn-hint: #94959c;
             --fqdn-hover: #b4b4b8; --fqdn-focus: #4d9de0; --fqdn-focus-edge: #8b8b92;
-            --fqdn-hover-edge: #9d9da3; --fqdn-tint: #2e2e34;
+            --fqdn-hover-edge: #9d9da3; --fqdn-tint: #2e2e34; --fqdn-nav-bar: #5583ee;
         }
         .fqdnSyncBanner {
             background: var(--theme_background, linear-gradient(60deg, #4b5563, #1f2937));
@@ -922,9 +922,10 @@
            white ink there (the focus blue measures 1.6 on it). */
         html body.darkTheme .ui.selection.dropdown .menu > .item.active:hover,
         html body.darkTheme .ui.selection.dropdown .menu > .item.active.selected { box-shadow: inset 3px 0 0 var(--fqdn-on-fill, #ffffff); }
-        /* Sidebar items, the same bar; the selected one is main.css's
-           gradient, left as it is. */
-        html body .fqdnSidebar .ui.menu a.item:not(.active):hover { box-shadow: inset 3px 0 0 var(--fqdn-focus, #1678c2); }
+        /* Sidebar items, the same bar in the selected item's own colour, its
+           shaded gradient's first stop, so selecting one fills the row from it.
+           Dark takes that stop unshaded: shaded it is 2.26 on the panel. */
+        html body .fqdnSidebar .ui.menu a.item:not(.active):hover { box-shadow: inset 3px 0 0 var(--fqdn-nav-bar, #31226a); }
         /* Tabs and the compact switcher: a line under the hovered item, and
            under a switcher item whose list is open. */
         html body .ui.secondary.pointing.menu > .item:not(.active):hover,

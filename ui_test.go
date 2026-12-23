@@ -4327,7 +4327,8 @@ const PAIRS = [
   ["field focus ring", SHAPE, "--fqdn-focus", ["field"]],
   // the one current menu item (hovered or keyboard-selected) and a hovered
   // sidebar item: a 3px bar on the tint (menu items) or the ground
-  ["menu / sidebar item bar", SHAPE, "--fqdn-focus", ["menu", "panel", "--fqdn-tint"]],
+  ["menu item bar", SHAPE, "--fqdn-focus", ["menu", "panel", "--fqdn-tint"]],
+  ["sidebar item bar", SHAPE, "--fqdn-nav-bar", ["panel", "--fqdn-tint"]],
   // ... and on a dark selection menu's current item, whose fill is
   // darktheme.css's --theme_highlight (#5583ee): the item's own white ink
   ["bar on the current item's highlight", SHAPE, "--fqdn-on-fill", ["highlight"]],
@@ -4662,7 +4663,7 @@ func TestEveryMenuTriggerStylesItsOpenState(t *testing.T) {
 		{"body.darkTheme .ui.selection.dropdown .menu > .item.active:hover", "--fqdn-on-fill", "a hovered current item on the dark highlight"},
 		{"body.darkTheme .ui.selection.dropdown .menu > .item.active.selected", "--fqdn-on-fill", "the keyboard on the current item, dark highlight"},
 		{"body.darkTheme .ui.basic.button:not(.red):not(.fqdnPicker):not(.active):not([aria-expanded=\"true\"]):focus:not(:hover)", "--fqdn-focus-edge", "a mouse-focused basic button's edge in dark"},
-		{".fqdnSidebar .ui.menu a.item:not(.active):hover", "--fqdn-focus", "a hovered sidebar item"},
+		{".fqdnSidebar .ui.menu a.item:not(.active):hover", "--fqdn-nav-bar", "a hovered sidebar item"},
 		{".ui.secondary.pointing.menu > .item:not(.active):hover", "--fqdn-hover", "a hovered tab"},
 		{".ui.button:not(.entriesFilter > *):not(.disabled):focus-visible", "--fqdn-focus", "a button's keyboard focus"},
 		{".ui.dropdown.fqdnSelect[tabindex]:focus-visible", "--fqdn-focus", "a selection picker's keyboard focus"},
