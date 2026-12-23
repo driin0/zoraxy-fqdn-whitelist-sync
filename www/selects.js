@@ -280,6 +280,51 @@ function placeOpenSelects() {
     });
 }
 
+// The ⋯ menus and the attach picker of the page being left: an open one holds
+// off every redraw of its table or heading (tableBusy), and the next page
+// would keep showing the last one's rows under its own title. Semantic drops
+// the class only once its closing animation starts, so it goes here.
+function closeOpenMenus() {
+    $(".rowMenu.active, .rowMenu.visible, #attachSelect.active, #attachSelect.visible").each(function () {
+        $(this).dropdown("hide").removeClass("active");
+    });
+}
+
+// A Semantic dropdown used as a menu button (the ⋯ menus, the attach picker),
+// told to assistive technology: the roles, whether it is open, and the item
+// the arrows are on, which Semantic marks with a class alone. menuAriaOpen
+// goes in its onShow, menuAriaClosed in its onHide.
+let menuItemIds = 0;
+
+function initMenuAria($dd) {
+    const menu = $dd.children(".menu")[0];
+    if (!menu) return;
+    $dd.attr({ role: "button", "aria-haspopup": "menu", "aria-expanded": "false" });
+    if (!window.MutationObserver) return;
+    new MutationObserver(() => menuAriaActive($dd)).observe(menu, { subtree: true, attributes: true, attributeFilter: ["class"] });
+}
+
+function menuAriaActive($dd) {
+    const it = $dd.children(".menu").children(".item.selected")[0];
+    if ($dd.attr("aria-expanded") === "true" && it && it.id) $dd.attr("aria-activedescendant", it.id);
+    else $dd.removeAttr("aria-activedescendant");
+}
+
+// The roles go on at each opening: the attach picker's items change with the
+// configuration.
+function menuAriaOpen($dd) {
+    const $menu = $dd.children(".menu").attr("role", "menu");
+    $menu.children(".item").attr("role", "menuitem").each(function () { if (!this.id) this.id = "menuItem" + (++menuItemIds); });
+    $menu.children(".divider").attr("role", "separator");
+    $dd.attr("aria-expanded", "true");
+    menuAriaActive($dd);
+}
+
+function menuAriaClosed($dd) {
+    $dd.attr("aria-expanded", "false");
+    menuAriaActive($dd);
+}
+
 if (seNode) {
     module.exports = { selectHTML, selectRawValue, selectMenuPlacement, SELECT_MENU_MARGIN };
 } else {

@@ -682,4 +682,138 @@ describe("the panel's wiring, in a browser", opts, () => {
             assert.ok(input >= Math.min(260, cell - 40), `a field of ${input}px in a cell of ${cell}px (table over by ${over}px)`);
         }));
     }
+
+    // --- a page left with a menu open, late answers, double keys ------------------
+
+    for (const [name, from, key, to, there, gone] of [
+        ["a row's menu", `#rule/${BRANCH}/sources`, "menu:fqdn:both.panel.test", `#rule/${OFFICE}/sources`, "#fqdnTable >> text=vpn.panel.test", ""],
+        ["the template's menu", `#template/${TPL}`, "menu:templatePage:" + TPL, "#template/t_spareaaaaa", "#pageHeading >> text=Spare", "#templateTable >> text=office.panel.test"],
+    ]) it(`${name} left open does not keep its page's rows on the next one`, () => on(from, {}, async p => {
+        await p.$(`[data-focus="${key}"]`).click();
+        await p.$(`[data-focus="${key}"].visible`).waitFor();
+        await p.f.evaluate(h => { location.hash = h; }, to);
+        await p.$(there).first().waitFor({ state: "visible" });
+        if (gone) assert.strictEqual(await p.$(gone).count(), 0, "the last page's rows are still there");
+        assert.strictEqual(await p.$(".rowMenu.active").count(), 0);
+    }));
+
+    it("the menus say to assistive technology what they are, open or closed, and where the arrows are", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        for (const sel of ['[data-focus="menu:fqdn:vpn.panel.test"]', "#attachSelect"]) {
+            const box = p.$(sel);
+            const look = () => box.evaluate(d => {
+                const at = document.getElementById(d.getAttribute("aria-activedescendant"));
+                return { expanded: d.getAttribute("aria-expanded"), menu: d.querySelector(".menu").getAttribute("role"), at: at && at.getAttribute("role"), same: !!at && at === d.querySelector(".item.selected") };
+            });
+            assert.strictEqual((await look()).expanded, "false");
+            await box.focus();
+            await p.page.keyboard.press("Enter");
+            await box.locator(".menu.visible:not(.animating)").waitFor();
+            await p.page.keyboard.press("ArrowDown");
+            await eventually(`${sel}: the item is not named`, async () => {
+                const l = await look();
+                return l.expanded === "true" && l.menu === "menu" && l.at === "menuitem" && l.same;
+            });
+            await p.page.keyboard.press("Escape");
+            await eventually(`${sel}: still said open`, async () => { const l = await look(); return l.expanded === "false" && l.at === null; });
+        }
+    }));
+
+    it("a removed row passes the focus to the next one", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        await p.menu("fqdn:vpn.panel.test", "remove");
+        await eventually("no dialog", p.dialogOpen);
+        p.stub.answer("/api/sources/remove", () => {
+            const r = p.stub.state.rules.find(x => x.rule_id === OFFICE);
+            r.fqdns = r.fqdns.filter(x => x.name !== "vpn.panel.test");
+            return { ok: true };
+        });
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("the row stayed", async () => await p.$('[data-focus="menu:fqdn:vpn.panel.test"]').count() === 0);
+        await eventually("the focus was lost", async () => /^menu:/.test(await p.focus() || ""));
+    }));
+
+    it("a provider on a rule is previewed, then confirmed under its revision", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        await p.$("#attachSelect").click();
+        await p.$("#attachMenu.visible:not(.animating)").waitFor();
+        await p.$('#attachMenu .item[data-value="provider:cloudflare"]').click();
+        await eventually("no dialog", p.dialogOpen);
+        assert.strictEqual(await p.$("#dialogTitle").textContent(), "Add Cloudflare to Head office");
+        assert.strictEqual(p.stub.sent("/api/source/add").length, 0, "added before the operator confirmed");
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("not sent", async () => p.stub.sent("/api/source/add").length === 1);
+        assert.deepStrictEqual(p.stub.sent("/api/source/add")[0],
+            { rule_id: OFFICE, kind: "provider", value: "cloudflare", revision: p.stub.fx.previews.source_add.revision });
+    }));
+
+    it("Enter twice adds once, and what is typed meanwhile stays", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        let release;
+        const held = () => new Promise(r => { release = () => r({ ok: true }); });
+        p.stub.answer("/api/fqdn/add", held);
+        await p.$("#sourceInput").fill("new.panel.test");
+        await p.$("#sourceInput").press("Enter");
+        await p.$("#sourceInput").press("Enter");
+        await eventually("not sent", async () => !!release);
+        await p.$("#sourceInput").fill("next.panel.test");
+        release();
+        await eventually("no toast", async () => (await p.toasts()).includes("FQDN added"));
+        assert.strictEqual(p.stub.calls.filter(c => c.path === "/api/fqdn/add").length, 1);
+        assert.strictEqual(await p.$("#sourceInput").inputValue(), "next.panel.test");
+    }));
+
+    it("Enter twice renames once", () => on(`#template/${TPL}`, {}, async p => {
+        let release;
+        p.stub.answer("/api/template/rename", () => new Promise(r => { release = () => r({ ok: true }); }));
+        await p.$("#pageHeading .tplRenameBtn").click();
+        const input = p.$("#pageHeading .tplRenameInput");
+        await input.fill("Office two");
+        await input.press("Enter");
+        await input.press("Enter");
+        await eventually("not sent", async () => !!release);
+        release();
+        await eventually("no toast", async () => (await p.toasts()).includes("Template renamed"));
+        assert.strictEqual(p.stub.sent("/api/template/rename").length, 1);
+    }));
+
+    it("an adoption previewed or queued late opens nothing over another dialog", () => on(`#rule/${OFFICE}/whitelist`, {}, async p => {
+        let release;
+        p.stub.answer("/api/preview", () => new Promise(r => { release = () => r(p.stub.fx.previews.adopt_manual); }));
+        await p.$('[data-focus="adoptnew:10.40.0.7"]').click();
+        await eventually("not asked", async () => !!release);
+        await p.f.evaluate(() => openDialog("Another", "<p>one</p>", null, null));
+        release();
+        await p.$('[data-focus="adoptnew:10.40.0.7"]:not([disabled])').waitFor();
+        assert.strictEqual(await p.$("#dialogTitle").textContent(), "Another");
+        await p.$("#dialogCancelBtn").click();
+
+        p.stub.answer("/api/preview", () => p.stub.fx.previews.adopt_manual);
+        let queued;
+        p.stub.answer("/api/adopt-manual", () => new Promise(r => { queued = () => r({ ok: true, job: "j1" }); }));
+        await p.$('[data-focus="adoptnew:10.40.0.7"]').click();
+        await eventually("no dialog", p.dialogOpen);
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("not sent", async () => !!queued);
+        await p.page.keyboard.press("Escape");
+        queued();
+        await eventually("nothing says the job is queued", async () => (await p.toasts()).some(t => /queued/.test(t)));
+        assert.strictEqual(await p.dialogOpen(), false, "the job opened its dialog");
+    }));
+
+    it("an import that empties the never-authorise list says so first", () => on("#io", {}, async p => {
+        const report = p.stub.fx.importPreview;
+        report.import.settings = [{ name: "unroutable_cidrs", current: "192.0.2.0/24", file: "", skipped: "" }];
+        const first = await p.f.evaluate(r => { const d = document.createElement("div"); d.innerHTML = renderImportReport(r, {}); return d.querySelector(".fqdnOutcome").textContent; }, report);
+        assert.match(first, /This clears the never-authorise list/);
+        report.import.settings[0].file = "192.0.2.0/24";
+        const same = await p.f.evaluate(r => renderImportReport(r, {}), report);
+        assert.doesNotMatch(same, /clears the never-authorise/);
+    }));
+
+    it("Release can be pressed again after a job that changed nothing", () => on(`#rule/${OFFICE}/whitelist`, {}, async p => {
+        const btn = p.$("#entriesBody .releaseBtn").first();
+        await btn.click();
+        await eventually("no dialog", p.dialogOpen);
+        await eventually("the job was not read", async () => /./.test(await p.$("#dialogBody").textContent()));
+        await p.$("#dialogCancelBtn").click();
+        await p.poll();
+        assert.strictEqual(await btn.isEnabled(), true);
+    }));
 });

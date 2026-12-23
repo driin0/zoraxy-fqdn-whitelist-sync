@@ -13,8 +13,8 @@ import "net/http"
 //
 // §13 is the half that applies to something like this even when nobody
 // downloads anything: a user interacting with the program remotely over a
-// network must be offered the Corresponding Source. The panel's footer links to
-// the repository, and that link is the offer.
+// network must be offered the Corresponding Source. The offer is the link to the
+// repository that Zoraxy's plugin manager shows for the plugin (URL in main.go).
 //
 // The obligation arrives with mod/zoraxy_plugin/, which is copied verbatim from
 // Zoraxy's AGPL source tree. It is inherited rather than chosen, and it is not

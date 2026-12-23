@@ -83,6 +83,7 @@ async function startStub() {
         "/api/export": () => fx.file,
         "/api/adopt-manual": () => ({ ok: true, job: "j1" }),
         "/api/adopt": () => ({ ok: true, job: "j1" }),
+        "/api/release": () => ({ ok: true, job: "j1" }),
     };
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, "http://stub");

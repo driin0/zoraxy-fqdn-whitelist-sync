@@ -423,6 +423,7 @@ function initRowMenus($t) {
         // (seen at 400 px). Measured against that box instead of the window,
         // Semantic opens such a menu upward, inside the table.
         const $box = $dd.closest(".tableScroll");
+        initMenuAria($dd);
         $dd.dropdown({
             context: $box.length ? $box : window,
             action: function (text, value) { rowMenuChoice($dd, value); },
@@ -436,7 +437,9 @@ function initRowMenus($t) {
             // Opened from the keyboard, Enter acts on the first item at once.
             onShow: function () {
                 if ($dd.find(".menu .item.selected").length === 0) $dd.find(".menu .item:not(.disabled)").first().addClass("selected");
+                menuAriaOpen($dd);
             },
+            onHide: function () { menuAriaClosed($dd); },
         });
     });
 }
@@ -513,9 +516,18 @@ function drawKeepingFocus($el, html) {
     if ($el.data("drawn") === html) return false;
     const active = document.activeElement;
     const focusKey = active && $el[0] && $.contains($el[0], active) ? active.getAttribute("data-focus") : null;
+    // Its place among the controls of its kind, for a row that goes away.
+    const kindOf = el => el.getAttribute("data-focus").split(":")[0];
+    const alike = kind => $el.find("[data-focus]").filter(function () { return kindOf(this) === kind; });
+    const kind = focusKey ? kindOf(active) : "";
+    const place = focusKey ? alike(kind).index(active) : -1;
     drawIfChanged($el, html);
     if (focusKey) {
-        $el.find("[data-focus]").filter(function () { return this.getAttribute("data-focus") === focusKey; }).first().trigger("focus");
+        const $same = $el.find("[data-focus]").filter(function () { return this.getAttribute("data-focus") === focusKey; }).first();
+        const $left = alike(kind);
+        if ($same.length) $same.trigger("focus");
+        else if ($left.length) $left.eq(Math.min(place, $left.length - 1)).trigger("focus");
+        else $("#pageHeading").trigger("focus");
     }
     return true;
 }
@@ -586,18 +598,23 @@ function endRename() {
     $("#pageHeading .tplRenameBtn").trigger("focus");
 }
 
+let renameSaving = false;
+
 function saveRename() {
     const tpl = editedTemplate();
     const name = String($("#pageHeading .tplRenameInput").val() || "").trim();
     if (!tpl || !name) { notify("Enter a template name", false); return; }
+    if (renameSaving) return;
+    renameSaving = true;
     // Rules reference a template by id: a rename moves no address.
     apiPost("./api/template/rename", { id: tpl.id, name: name }, () => {
+        renameSaving = false;
         notify("Template renamed", true);
         renamingTemplate = null;
         // The field is gone once the state brings the new name: the focus
         // goes back to the pencil that opened it.
         loadState().done(() => $("#pageHeading .tplRenameBtn").trigger("focus"));
-    }, "Rename failed");
+    }, "Rename failed", () => { renameSaving = false; });
 }
 
 // Delete is previewed like any template change. A template still in use is
@@ -809,7 +826,10 @@ function populateAttachDropdown(choices, pageKind) {
                 $(this).dropdown("show");
             }
         });
+        initMenuAria($("#attachSelect"));
         $("#attachSelect").dropdown({
+            onShow: function () { menuAriaOpen($("#attachSelect")); },
+            onHide: function () { menuAriaClosed($("#attachSelect")); },
             action: function (text, value) {
                 $("#attachSelect").dropdown("hide");
                 attachChoice(value);
@@ -829,22 +849,18 @@ function populateAttachDropdown(choices, pageKind) {
 }
 
 // Attaches the "template:<id>" or "provider:<id>" picked in the attach menu to
-// the rule or template shown. A provider on a rule is added directly; every
-// other attach is previewed first.
+// the rule or template shown, previewed first: a provider can authorise
+// thousands of ranges at once.
 function attachChoice(value) {
     if (!value || value.indexOf(":") < 0) return;
     if (!currentTemplate && !currentRule) return;
     const sep = value.indexOf(":");
     const kind = value.slice(0, sep), id = value.slice(sep + 1);
-    if (kind === "provider" && !currentTemplate) {
-        apiPost("./api/provider/add", { rule_id: currentRule, provider: id },
-            () => { notify("Provider added", true); loadState(); }, "Add failed");
-        return;
-    }
     const target = editedTemplate() ? editedTemplate().name : (ruleInfo(currentRule) || { name: currentRule }).name;
     if (kind === "provider") {
-        previewChange("source_add", { template_id: currentTemplate, kind: "provider", value: id }, "./api/source/add",
-            "Add " + id + " to the template " + target);
+        const provider = stateProviders().find(p => p.id === id);
+        previewChange("source_add", $.extend(editTarget(), { kind: "provider", value: id }), "./api/source/add",
+            "Add " + ((provider && provider.name) || id) + " to " + (currentTemplate ? "the template " : "") + target);
         return;
     }
     previewChange("attach", $.extend(editTarget(), { id: id }), "./api/template/attach",
@@ -1047,7 +1063,7 @@ function closeDialog() {
 
 // Every template-target change, attach, detach and template delete goes
 // through here: preview first, then confirm with the preview's revision, so
-// what is saved is what the operator read. A rule-target single source change
+// what is saved is what the operator read. An FQDN or a static added to a rule
 // keeps the direct flow.
 // onFail, when given, is called with a refused preview's error (a template
 // delete in use shows it in the dialog). An answer that comes after another
@@ -1136,7 +1152,7 @@ function openPreview(op, params, endpoint, title, preview, done, keep) {
                 function (resp) {
                     if (done) done();
                     loadState();
-                    followJob(resp.job, "Attached and adopting on " + (ruleNameOf(params.rule_id) || params.rule_id),
+                    followJobFrom(seq, resp.job, "Attached and adopting on " + (ruleNameOf(params.rule_id) || params.rule_id),
                         { ruleName: ruleNameOf, asked: cidrs });
                 }, "Save failed", function (err, status) {
                     if (seq !== dialogSeq) return; // dismissed meanwhile
@@ -1215,6 +1231,14 @@ const JOB_POLL_LIMIT = 120;
 // A failed read of api/job is retried this many times before the panel gives
 // up on it: one dropped request must not end the follow of a job that runs.
 const JOB_READ_RETRIES = 3;
+
+// The job of a confirmation sent while the dialog was at seq. When it was
+// dismissed meanwhile, or another one is open, nothing is opened over what the
+// operator is doing now: a toast says that the job is queued.
+function followJobFrom(seq, id, title, opts) {
+    if (seq === dialogSeq) { followJob(id, title, opts); return; }
+    notify(title + ": queued, it runs before the next sync cycle", true);
+}
 
 function followJob(id, title, opts) {
     openDialog(title, renderJobOutcomes(null, opts), null, null);
@@ -1590,12 +1614,14 @@ function adoptManual(rule, ips) {
     const stored = adoptStoredForms(view, ips);
     adoptPreviewsInFlight.add(rule);
     drawEntries();
+    const asked = dialogSeq;
     const settled = function () {
         adoptPreviewsInFlight.delete(rule);
         drawEntries();
     };
     apiPost("./api/preview", { op: "adopt_manual", rule_id: rule, cidrs: ips.join(",") }, function (preview) {
         settled();
+        if (asked !== dialogSeq) return; // answered late: another dialog was opened or closed
         const ruleName = ruleNameOf(rule) || rule;
         const added = (preview.copy && preview.copy.added && preview.copy.added.static) || [];
         // Each note input is keyed by the stored form the operator picked.
@@ -1609,7 +1635,7 @@ function adoptManual(rule, ips) {
                     // a rule no longer shown would empty the shown one's.
                     if (tableSel.entries.owner === rule) ips.forEach(ip => tableSel.entries.s.keys.delete(ip));
                     loadState();
-                    followJob(resp.job, adoptManualTitle(ips.length, ruleName),
+                    followJobFrom(seq, resp.job, adoptManualTitle(ips.length, ruleName),
                         { ruleName: ruleNameOf, asked: added.map(st => st.cidr) });
                 }, "Adopt failed", function (err, status) {
                     // Stale preview: close, the operator starts again. Any
@@ -2085,6 +2111,7 @@ function importBack() {
 // and goes with a successful Add or a route change
 // (router.js syncRoute).
 let sourceNoteAside = "";
+let sourceAdding = false; // an Add to a rule is in flight
 
 $(function () {
     // One field for FQDNs and static addresses. classifySource picks the
@@ -2109,8 +2136,12 @@ $(function () {
             previewChange(req.op, req.params, req.endpoint, "Add " + value + " to the template " + (editedTemplate() || { name: currentTemplate }).name, clear);
             return;
         }
+        if (sourceAdding) return; // Enter twice: the second would be refused as a duplicate
+        sourceAdding = true;
         apiPost(req.endpoint, req.params, resp => {
-            clear();
+            sourceAdding = false;
+            // Not what was typed since.
+            if ($("#sourceInput").val().trim() === value) clear();
             // The server stores a static address in canonical form; say so
             // when it is not what was typed, or the row would look like a
             // different entry.
@@ -2118,7 +2149,7 @@ $(function () {
                 ? (resp && resp.cidr && resp.cidr !== value ? "saved as " + resp.cidr : "Static address added")
                 : "FQDN added", true);
             loadState();
-        }, "Add failed");
+        }, "Add failed", () => { sourceAdding = false; });
     });
 
     $("#sourceInput, #sourceNoteInput").on("keydown", function (ev) {
@@ -2152,8 +2183,7 @@ $(function () {
         const stored = (stateCache && stateCache.unroutable_cidrs) || [];
         if (plan.some(step => step.field === "unroutable") && clearingUnroutableNeedsConfirmation(stored, edited.unroutable)) {
             openDialog("Clear the never-authorise list?",
-                "<p>This clears the never-authorise list. Every address a name resolves to and every range a provider publishes, " +
-                "sentinel addresses like 192.0.2.1 included, will be authorised.</p>", "Clear the list",
+                "<p>" + esc(CLEARING_UNROUTABLE_TEXT) + "</p>", "Clear the list",
                 function () { closeDialog(); runSettingsSave(plan, edited); });
             return;
         }
@@ -2284,14 +2314,17 @@ $(function () {
         const rule = entriesShownFor;
         const title = (adopt ? "Adopt " : "Release ") + cidr + " on " + (ruleNameOf(rule) || rule);
         const $btn = $(this);
-        // Re-enabled on a refusal, so the operator can try again; on success
-        // the next repaint of the view replaces the button anyway.
+        // Disabled only while the request is in flight.
         const dupes = adopt ? adoptDuplicateSpellings(entriesViewCache, [ip]) : [];
         const send = function () {
             $btn.prop("disabled", true);
             const seq = dialogSeq;
             apiPost(adopt ? "./api/adopt" : "./api/release", adopt ? plainAdoptParams(rule, cidr, ip, dupes) : { rule_id: rule, cidrs: cidr },
-                resp => followJob(resp.job, title, { ruleName: ruleNameOf, asked: [cidr] }),
+                resp => {
+                    // A job that changes nothing redraws nothing.
+                    $btn.prop("disabled", false);
+                    followJobFrom(seq, resp.job, title, { ruleName: ruleNameOf, asked: [cidr] });
+                },
                 adopt ? "Adopt failed" : "Release failed",
                 () => { $btn.prop("disabled", false); if (ask && seq === dialogSeq) closeDialog(); });
         };

@@ -19,6 +19,7 @@ const ioSel = ioNode ? require("./selects.js") : null;
 const ioSelectHTML = o => (ioSel ? ioSel.selectHTML : selectHTML)(o);
 const ioEsc = s => (ioHtml ? ioHtml.esc : esc)(s);
 const ioP = name => (ioPrev ? ioPrev[name] : globalThis[name]);
+const ioSet = ioNode ? require("./settings.js") : null;
 const ioCopy = ioNode ? require("./copy.js") : null;
 const ioC = name => (ioCopy ? ioCopy[name] : globalThis[name]);
 
@@ -212,7 +213,13 @@ function renderImportReport(preview, opts) {
     const names = Object.assign({}, o, { templateName: id => named[id] || (o.templateName ? o.templateName(id) : id) || id });
     // The whitelist outcome leads (preview.js renderPreview), then what the
     // import does to the config.
-    let html = '<div class="importReport"><div class="importEffect">' +
+    // Emptying the never-authorise list comes before everything else, as the
+    // settings page asks about it on its own.
+    const unroutable = (rep.settings || []).find(s => s.name === "unroutable_cidrs");
+    const clears = !!unroutable && !unroutable.skipped && unroutable.current !== "" && unroutable.file === "";
+    let html = '<div class="importReport">' +
+        (clears ? ioP("outcomeBox")("change", ioEsc(ioSet ? ioSet.CLEARING_UNROUTABLE_TEXT : CLEARING_UNROUTABLE_TEXT)) : "") +
+        '<div class="importEffect">' +
         ioP("renderPreview")(Object.assign({}, preview, { copy: null }), Object.assign({ op: "import" }, names)) + "</div>";
 
     if (templates.length > 0) {
@@ -407,8 +414,8 @@ function renderImportBody(st, ctx) {
     const c = ctx || {};
     if (s.step === 2) return renderImportScope(s, c);
     if (s.step === 3) return renderImportReview(s, c);
-    return '<p>Choose an export of this plugin. It is merged into this configuration: nothing here is removed, ' +
-        "and nothing is saved before you review it.</p>" +
+    return '<p>Choose an export of this plugin. It is merged into this configuration: no source here is removed, ' +
+        "the global settings change only if you tick them, and nothing is saved before you review it.</p>" +
         '<button class="ui basic button importChooseBtn" type="button" data-focus="io:choose"><i class="file outline icon"></i> Choose a file…</button>' +
         errorHTML(s.error);
 }

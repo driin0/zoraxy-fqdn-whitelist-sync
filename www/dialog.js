@@ -183,6 +183,7 @@ function dialogController() {
 const dialogState = dialogController();
 let dialogDismiss = null;
 let dialogPlaceQueued = false;
+let dialogOpenerKey = null; // the opener's data-focus key
 
 function placeDialog() {
     const box = document.getElementById("dialogBox");
@@ -205,6 +206,7 @@ function showDialog(onDismiss) {
     const box = document.getElementById("dialogBox");
     if (!box) return;
     dialogDismiss = onDismiss || null;
+    if (!dialogState.isOpen()) dialogOpenerKey = document.activeElement && document.activeElement.getAttribute("data-focus");
     dialogState.show({ active: document.activeElement, body: document.body, inBox: el => box.contains(el) });
     $("#dialogOverlay").addClass("active");
     box.hidden = false;
@@ -223,7 +225,14 @@ function hideDialog() {
     box.style.top = "";
     $("#dialogOverlay").removeClass("active");
     dialogDismiss = null;
-    const opener = dialogState.hide(el => document.contains(el));
+    // A redraw under the dialog replaced the opener: the same control, found by
+    // its key; its row gone too, the page's heading, so the keyboard does not
+    // start again from the top of the panel.
+    const again = () => Array.from(document.querySelectorAll("[data-focus]"))
+        .find(el => el.getAttribute("data-focus") === dialogOpenerKey && el.offsetParent);
+    const opener = dialogState.hide(el => document.contains(el)) ||
+        (dialogOpenerKey && again()) || (dialogOpenerKey && document.getElementById("pageHeading"));
+    dialogOpenerKey = null;
     if (opener && opener.focus) opener.focus({ preventScroll: true });
 }
 

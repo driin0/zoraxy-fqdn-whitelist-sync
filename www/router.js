@@ -60,7 +60,7 @@ function syncRoute() {
     const changed = !currentRoute || routeHref(route) !== routeHref(currentRoute);
     // A picker open on the page being left must not stay in the top layer
     // over the next one (selects.js).
-    if (changed) closeOpenSelects();
+    if (changed) { closeOpenSelects(); closeOpenMenus(); }
     currentRoute = route;
     if ((route.kind === "rule" || route.kind === "template") && route.id !== null) lastVisited[route.kind] = route.id;
     renamingTemplate = renamingAfterRoute(renamingTemplate, route);

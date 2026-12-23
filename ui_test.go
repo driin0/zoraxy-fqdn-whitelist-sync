@@ -3215,7 +3215,7 @@ func TestAdoptManualWiring(t *testing.T) {
 		`apiPost("./api/preview", { op: "adopt_manual", rule_id: rule, cidrs: ips.join(",") }`,
 		"adoptManualTitle(", "renderAdoptManual(", `"Adopt", function`,
 		`apiPost("./api/adopt-manual", { rule_id: rule, cidrs: ips.join(","), revision: preview.revision, entries: preview.entries, notes: adoptNotesJSON(),`,
-		"followJob(resp.job", `"Adopt failed", function (err, status)`,
+		"followJobFrom(seq, resp.job", `"Adopt failed", function (err, status)`,
 	} {
 		if !strings.Contains(f, want) {
 			t.Errorf("adoptManual lacks %s:\n%s", want, f)
@@ -4613,6 +4613,7 @@ func TestEveryMenuTriggerStylesItsOpenState(t *testing.T) {
 		`$(this).attr("aria-expanded", open ? "true" : "false");`:                                                                                                                 "export", // its click handler, checked below
 		`' role="combobox" aria-haspopup="listbox" aria-expanded="false"' + name + ' aria-controls="' + seEsc(id + "Menu") + '"' +`:                                               "select",
 		`if ($dd.attr("aria-expanded") === "true" && it && it.id) $dd.attr("aria-activedescendant", it.id);`:                                                                      "select",
+		`$dd.attr({ role: "button", "aria-haspopup": "menu", "aria-expanded": "false" });`:                                                                                        "menu",
 		`$dd.attr("aria-expanded", "true");`:  "select",
 		`$dd.attr("aria-expanded", "false");`: "select",
 		`? '<button class="ui mini basic icon button tplToggle" type="button" aria-expanded="' + open + '"' +`:                 "caret",
@@ -8628,6 +8629,7 @@ func TestEmptyAttachMenuSaysIncludeOnATemplate(t *testing.T) {
 const { esc } = require("./www/html.js");
 `+jqStub+`
 const attachEmptyLabel = R.attachEmptyLabel || (() => "Nothing left to attach");
+function initMenuAria() {}
 function renderAttachMenu() { return "MENU"; }
 function attachChoice() {}
 let attachDropdownValues = [];

@@ -117,7 +117,7 @@ function sweepOldRuns() {
 
 // Zoraxy picks each plugin's port at random in 5800-6000, after checking it
 // is free, and the plugin binds it a few milliseconds later; this plugin exits
-// silently when the bind fails. Two instances booting at once in parallel
+// with status 1 when the bind fails. Two instances booting at once in parallel
 // suites can pick the same port: seen on 2026-12-20, the plugin was gone
 // before the test looked for it. So boots are serialised across processes,
 // from spawn until Zoraxy answers (its plugins are bound by then), with a

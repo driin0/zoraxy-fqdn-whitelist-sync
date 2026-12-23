@@ -95,6 +95,10 @@ function runSavePlan(plan, run, done) {
 // Clearing a non-empty never-authorise list authorises every resolved
 // address, sentinels included: it is confirmed first. Mirrors ParseCIDRList,
 // so separator-only input counts as empty.
+// The import's review says the same (io.js).
+const CLEARING_UNROUTABLE_TEXT = "This clears the never-authorise list. Every address a name resolves to and every range a provider publishes, " +
+    "sentinel addresses like 192.0.2.1 included, will be authorised.";
+
 function clearingUnroutableNeedsConfirmation(stored, edited) {
     return (stored || []).length > 0 && settingsListItems(edited).length === 0;
 }
@@ -192,7 +196,7 @@ function settingHelpHTML(key) {
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         SETTINGS_FIELDS, SETTINGS_HELP, settingsFromState, dirtyFields, savePlan, runSavePlan,
-        clearingUnroutableNeedsConfirmation, leavingWithUnsavedChangesAsks, leaveSettingsDecision, historyMove, settingsAfterPoll,
+        clearingUnroutableNeedsConfirmation, CLEARING_UNROUTABLE_TEXT, leavingWithUnsavedChangesAsks, leaveSettingsDecision, historyMove, settingsAfterPoll,
         unsavedLabel, withBuiltInRanges, settingResultHTML, settingHelpHTML,
     };
 }
