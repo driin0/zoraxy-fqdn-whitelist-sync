@@ -290,3 +290,13 @@ func TestExportCheckAnswersWithoutTheFile(t *testing.T) {
 		}
 	}
 }
+
+// A config of a newer version cannot be exported whole: the file would drop
+// what this version does not know and still claim to be complete.
+func TestExportRefusesATooNewConfig(t *testing.T) {
+	cfg := exportFixture()
+	cfg.Schema = CurrentSchema + 1
+	if _, err := BuildExport(cfg, "all", "", "", nil, exportAt); err == nil || !strings.Contains(err.Error(), "newer version") {
+		t.Errorf("err = %v", err)
+	}
+}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -23,6 +25,46 @@ type ExportSettings struct {
 	GraceSeconds            int      `json:"grace_seconds"`
 	UnroutableCIDRs         []string `json:"unroutable_cidrs"`
 	ProviderIntervalSeconds int      `json:"provider_interval_seconds"`
+
+	// absent names the keys a file did not carry, or carried as null. An
+	// import leaves those settings alone: read as their zero value, a file
+	// without unroutable_cidrs would empty the never-authorise list.
+	absent map[string]bool
+}
+
+// UnmarshalJSON reads the settings of a file and records the absent keys.
+func (s *ExportSettings) UnmarshalJSON(b []byte) error {
+	var f struct {
+		IntervalSeconds         *int      `json:"interval_seconds"`
+		DNSServers              *[]string `json:"dns_servers"`
+		GraceSeconds            *int      `json:"grace_seconds"`
+		UnroutableCIDRs         *[]string `json:"unroutable_cidrs"`
+		ProviderIntervalSeconds *int      `json:"provider_interval_seconds"`
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		return err
+	}
+	*s = ExportSettings{absent: map[string]bool{}}
+	number := func(key string, from, to *int) {
+		if from == nil {
+			s.absent[key] = true
+			return
+		}
+		*to = *from
+	}
+	list := func(key string, from, to *[]string) {
+		if from == nil {
+			s.absent[key] = true
+			return
+		}
+		*to = *from
+	}
+	number("interval_seconds", f.IntervalSeconds, &s.IntervalSeconds)
+	list("dns_servers", f.DNSServers, &s.DNSServers)
+	number("grace_seconds", f.GraceSeconds, &s.GraceSeconds)
+	list("unroutable_cidrs", f.UnroutableCIDRs, &s.UnroutableCIDRs)
+	number("provider_interval_seconds", f.ProviderIntervalSeconds, &s.ProviderIntervalSeconds)
+	return nil
 }
 
 // ExportRule is one rule's own sources. Name is the Zoraxy rule name at
@@ -122,6 +164,8 @@ func exportRule(r RuleConfig, name string) ExportRule {
 	}
 }
 
+var errExportTooNew = errors.New("the configuration was written by a newer version of this plugin: export it from that version")
+
 // maxEchoedRunes bounds how much of a request value an error message repeats.
 const maxEchoedRunes = 64
 
@@ -138,6 +182,11 @@ func clipID(s string) string {
 // config snapshot. Every slice in the result is a copy. names maps a rule id to
 // its Zoraxy name and may be nil.
 func BuildExport(cfg *Config, scope, ruleID, templateID string, names map[string]string, now time.Time) (ExportFile, error) {
+	// What a newer version wrote may hold fields this one does not know, and
+	// the file would claim to be a complete export of an older schema.
+	if cfg.TooNew() {
+		return ExportFile{}, errExportTooNew
+	}
 	f := ExportFile{
 		Format:     ExportFormat,
 		Version:    ExportVersion,

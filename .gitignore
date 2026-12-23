@@ -2,3 +2,5 @@
 config.json
 .DS_Store
 e2e/.bin/
+config.json.tmp
+config.json.schema-*.bak

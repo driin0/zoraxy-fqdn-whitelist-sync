@@ -321,7 +321,8 @@ func TestImportPreviewCarriesTheReport(t *testing.T) {
 func TestImportRefusesAnOversizeBody(t *testing.T) {
 	api, store := importAPI(t)
 	before := store.Snapshot()
-	const want = "the file is larger than 1 MiB"
+	want := map[string]string{"file": "the file is larger than 1 MiB",
+		"body": "the file is larger than 1 MiB, or too many sources are ticked for one import"}
 
 	// Within the body cap but over the file limit: ParseImport refuses it.
 	big := `{"format":"fqdn-whitelist-sync-export","pad":"` + strings.Repeat("x", MaxImportBytes) + `"}`
@@ -333,7 +334,7 @@ func TestImportRefusesAnOversizeBody(t *testing.T) {
 			form.Set("params_hash", importParamsHash(form))
 			rec, body := post(h, form)
 			wantRefused(t, rec, http.StatusBadRequest, api)
-			if body["error"] != want {
+			if body["error"] != want[name] {
 				t.Errorf("%s/%s: error = %v", name, route, body["error"])
 			}
 		}
@@ -350,7 +351,8 @@ func TestImportRefusesAnOversizeBody(t *testing.T) {
 func TestImportRefusesAnOversizeMultipartBody(t *testing.T) {
 	api, store := importAPI(t)
 	before := store.Snapshot()
-	const want = "the file is larger than 1 MiB"
+	want := map[string]string{"file": "the file is larger than 1 MiB",
+		"body": "the file is larger than 1 MiB, or too many sources are ticked for one import"}
 
 	big := `{"format":"fqdn-whitelist-sync-export","pad":"` + strings.Repeat("x", MaxImportBytes) + `"}`
 	huge := strings.Repeat("x", MaxImportBytes+64<<10+1)
@@ -371,7 +373,7 @@ func TestImportRefusesAnOversizeMultipartBody(t *testing.T) {
 			wantRefused(t, rec, http.StatusBadRequest, api)
 			var body map[string]any
 			_ = json.Unmarshal(rec.Body.Bytes(), &body)
-			if body["error"] != want {
+			if body["error"] != want[name] {
 				t.Errorf("%s/%s: error = %v", name, route, body["error"])
 			}
 		}

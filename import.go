@@ -18,9 +18,8 @@ import (
 // MaxImportBytes bounds an import file; a larger body is refused unread.
 const MaxImportBytes = 1 << 20
 
-// MaxImportTemplates and MaxImportRules bound what one file may carry. A small
-// crafted file of thousands of templates would otherwise tie up the CPU in the
-// merge, and could save a graph that slows every later template edit.
+// MaxImportTemplates and MaxImportRules bound what one file may carry: the
+// merge compares each template of the file with every one there.
 const (
 	MaxImportTemplates = 500
 	MaxImportRules     = 500
@@ -567,8 +566,12 @@ func OpImportTemplates(file ExportFile, ids []string, report *ImportReport) Op {
 					done[id] = it
 					return
 				}
-				// An earlier import may already have made this copy.
+				// An earlier import may already have made this copy. A template
+				// of this same file is not one, whatever its name.
 				for _, t := range next.Templates {
+					if _, mine := appended[t.ID]; mine {
+						continue
+					}
 					if isImportedCopyName(t.Name, name) {
 						probe := cand
 						probe.Name = t.Name
@@ -735,7 +738,8 @@ func intString(n int) string { return fmt.Sprintf("%d", n) }
 // OpImportSettings applies the file's settings, each through the validation
 // its ConfigStore setter uses. An invalid value is listed in report.Settings
 // with the reason and left unchanged; a valid one equal to the current value
-// is listed too. report.Settings is rebuilt each time the Op runs.
+// is listed too. One the file does not carry is neither listed nor changed.
+// report.Settings is rebuilt each time the Op runs.
 func OpImportSettings(s *ExportSettings, report *ImportReport) Op {
 	return func(next *Config) error {
 		report.Settings = []SettingChange{}
@@ -743,6 +747,9 @@ func OpImportSettings(s *ExportSettings, report *ImportReport) Op {
 			return nil
 		}
 		add := func(name, current, file string, err error) bool {
+			if s.absent[name] {
+				return false
+			}
 			c := SettingChange{Name: name, Current: current, File: file}
 			if err != nil {
 				c.Skipped = err.Error()

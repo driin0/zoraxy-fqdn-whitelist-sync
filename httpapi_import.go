@@ -75,7 +75,7 @@ func readImportForm(w http.ResponseWriter, r *http.Request) bool {
 	}
 	var tooBig *http.MaxBytesError
 	if errors.As(err, &tooBig) {
-		writeErr(w, http.StatusBadRequest, "the file is larger than 1 MiB")
+		writeErr(w, http.StatusBadRequest, "the file is larger than 1 MiB, or too many sources are ticked for one import")
 		return false
 	}
 	writeErr(w, http.StatusBadRequest, "the request could not be read: "+err.Error())

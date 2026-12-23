@@ -1241,3 +1241,62 @@ func TestImportRuleKeepsTemplatesAndProvidersAndPassesALocalReference(t *testing
 		t.Errorf("empty rule templates = %v", got)
 	}
 }
+
+// A settings object with keys missing (an edited file, another tool) changes
+// only what it carries. A key present and empty is honoured.
+func TestImportLeavesAbsentSettingsAlone(t *testing.T) {
+	run := func(settings string) (*Config, []SettingChange) {
+		t.Helper()
+		file, err := ParseImport([]byte(`{"format":"fqdn-whitelist-sync-export","version":1,"schema":4,"scope":"all","settings":` + settings + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, _, _ = file.Sanitise(nil)
+		cfg := &Config{Schema: CurrentSchema, IntervalSeconds: 300, GraceSeconds: 60, ProviderIntervalSeconds: 7200,
+			DNSServers: []string{"9.9.9.9"}, UnroutableCIDRs: []string{"192.0.2.0/24"}}
+		var rep ImportReport
+		if err := OpImport(file, "templates", "", Target{}, true, &rep)(cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg, rep.Settings
+	}
+	before, changes := run(`{}`)
+	if len(changes) != 0 {
+		t.Errorf("an empty settings object lists %+v", changes)
+	}
+	cfg, changes := run(`{"interval_seconds":120,"unroutable_cidrs":null}`)
+	if len(changes) != 1 || cfg.IntervalSeconds != 120 {
+		t.Errorf("interval = %d, changes %+v", cfg.IntervalSeconds, changes)
+	}
+	cfg.IntervalSeconds = before.IntervalSeconds
+	if !reflect.DeepEqual(cfg, before) {
+		t.Errorf("absent settings changed: %+v", cfg)
+	}
+	cfg, changes = run(`{"unroutable_cidrs":[],"grace_seconds":0}`)
+	if len(cfg.UnroutableCIDRs) != 0 || cfg.GraceSeconds != 0 || len(changes) != 2 {
+		t.Errorf("explicit empties not honoured: %+v, %+v", cfg, changes)
+	}
+	if _, err := ParseImport([]byte(`{"format":"fqdn-whitelist-sync-export","version":1,"settings":{"interval_seconds":"x"}}`)); err == nil || !strings.Contains(err.Error(), "expected structure") {
+		t.Errorf("a wrong type: %v", err)
+	}
+}
+
+// Two templates of one file, the first named like a copy of the second: they
+// are two templates, not one copy to reuse and rename twice.
+func TestImportDoesNotTakeAFileTemplateForAnEarlierCopy(t *testing.T) {
+	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{{ID: tid("q"), Name: "Office", FQDNs: fq("old.example.com")}}}
+	file := ExportFile{Scope: "templates", Templates: []TemplateConfig{
+		{ID: tid("p"), Name: "Office (imported)", FQDNs: fq("new.example.com")},
+		{ID: tid("q"), Name: "Office", FQDNs: fq("new.example.com")}}}
+	var rep ImportReport
+	if err := OpImport(file, "templates", "", Target{}, false, &rep)(cfg); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range cfg.Templates {
+		names = append(names, c.Name)
+	}
+	if want := []string{"Office", "Office (imported)", "Office (imported 2)"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("templates = %q, want %q", names, want)
+	}
+}
