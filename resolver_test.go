@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"net"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -147,5 +149,45 @@ func TestNetResolverErrorsOnBogusName(t *testing.T) {
 	_, err := NetResolver{}.Resolve("this-name-does-not-exist.invalid")
 	if err == nil {
 		t.Fatal("expected error for unresolvable name, got nil")
+	}
+}
+
+// The error must name the configured server: naming the system's sends the
+// operator to look at the wrong one.
+func TestLookupErrorNamesTheServerAsked(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if n < 12 {
+				continue
+			}
+			// The question back, as "no such name".
+			buf[2], buf[3] = 0x85, 0x83
+			buf[10], buf[11] = 0, 0
+			pc.WriteTo(buf[:n], from)
+		}
+	}()
+	addr := pc.LocalAddr().String()
+	_, err = newDNSServerResolver(addr).Resolve("missing.example.net")
+	if !IsNameNotFound(err) || !strings.Contains(err.Error(), " on "+addr) {
+		t.Errorf("got %v, want no such host on %s", err, addr)
+	}
+
+	half := askedOf(&PartialError{Family: familyIPv6, Err: &net.DNSError{Err: "server misbehaving", Name: "x", Server: "9.9.9.9:53", IsTemporary: true}}, addr)
+	var p *PartialError
+	if !errors.As(half, &p) || p.Family != familyIPv6 || !strings.Contains(half.Error(), " on "+addr) {
+		t.Errorf("a partial error lost its family or its server: %v", half)
+	}
+	if askedOf(nil, addr) != nil {
+		t.Error("no error became one")
 	}
 }

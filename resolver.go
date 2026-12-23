@@ -117,13 +117,32 @@ func rooted(name string) string {
 // domain resolve to one unrelated address. The whitelist would then be built
 // from that wrong address.
 type DNSServerResolver struct {
-	r *net.Resolver
+	r    *net.Resolver
+	addr string
 }
 
 func (d DNSServerResolver) Resolve(fqdn string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return lookupFamilies(ctx, d.r, fqdn)
+	ips, err := lookupFamilies(ctx, d.r, fqdn)
+	return ips, askedOf(err, d.addr)
+}
+
+// askedOf names in a lookup error the server that was asked. Go names the one
+// of resolv.conf, since it knows nothing of what Dial does. The error is
+// copied: Go may hand the same one to lookups running together.
+func askedOf(err error, server string) error {
+	var p *PartialError
+	if errors.As(err, &p) {
+		return &PartialError{Family: p.Family, Err: askedOf(p.Err, server)}
+	}
+	var dnsErr *net.DNSError
+	if !errors.As(err, &dnsErr) || dnsErr.Server == "" {
+		return err
+	}
+	asked := *dnsErr
+	asked.Server = server
+	return &asked
 }
 
 // FallbackResolver queries resolvers in order, moving on when one fails for a
@@ -211,7 +230,7 @@ func NewResolver(servers []string) Resolver {
 
 func newDNSServerResolver(server string) Resolver {
 	addr := withDefaultDNSPort(server)
-	return DNSServerResolver{r: &net.Resolver{
+	return DNSServerResolver{addr: addr, r: &net.Resolver{
 		// PreferGo plus a custom Dial is what actually bypasses the system
 		// resolver — without it cgo may answer from the host's configuration.
 		PreferGo: true,
