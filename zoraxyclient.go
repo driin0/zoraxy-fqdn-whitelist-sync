@@ -21,6 +21,11 @@ type AccessRuleInfo struct {
 	ID               string `json:"ID"`
 	Name             string `json:"Name"`
 	WhitelistEnabled bool   `json:"WhitelistEnabled"`
+
+	// What else gets in besides the IP entries. Read to be shown: the plugin
+	// changes neither.
+	Countries  map[string]string `json:"WhiteListCountryCode"` // code -> comment
+	AllowLocal bool              `json:"WhitelistAllowLocalAndLoopback"`
 }
 
 type ZoraxyClient interface {

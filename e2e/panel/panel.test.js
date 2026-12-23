@@ -960,4 +960,28 @@ describe("the panel's wiring, in a browser", opts, () => {
             if (process.env.SHOTS) await p.page.screenshot({ path: `${process.env.SHOTS}/pick-${dark}.png`, fullPage: true });
         }));
     }
+
+    for (const [width, dark] of [[1200, false], [1200, true], [1000, true], [800, false], [400, false], [400, true]]) {
+        it(`${width}px ${dark ? "dark" : "light"}: who else gets in, in the tab and in the rule list`, () => on(`#rule/${OFFICE}/whitelist`, { width, dark }, async p => {
+            await p.$(".countriesRow .localItem").waitFor();
+            assert.strictEqual(await p.$(".countriesRow .countryItem").count(), 4);
+            if (width < 760) await p.$("#navSwitchRules").click();
+            const row = p.$(`[data-focus="nav:#rule/${OFFICE}"]:visible`);
+            await row.waitFor();
+            const got = await row.evaluate(el => {
+                const box = x => x.getBoundingClientRect(), marks = el.querySelector(".navAllowed");
+                return { flags: marks.querySelectorAll(".flag").length, title: marks.title, cut: el.querySelector(".navName").scrollWidth > el.querySelector(".navName").clientWidth,
+                    clear: box(marks).top >= box(el.querySelector(".navName")).bottom - 3 ? box(marks).right <= box(el).right :
+                        box(marks).right <= box(el.querySelector(".navMeta")).left + 1 && box(el.querySelector(".navName")).right <= box(marks).left + 1 };
+            });
+            assert.deepStrictEqual(got, { flags: 3, title: "Also allowed: Czechia, France, Italy, local network and loopback", cut: false, clear: true });
+            // Zoraxy blinks an icon in the selected item: this one is still.
+            await eventually("the network icon stays faint", () => row.evaluate(el => {
+                const look = getComputedStyle(el.querySelector(".navLocal"));
+                return look.animationName === "none" && look.opacity === "1" && /^rgb\(25\d, 25\d, 25\d\)$/.test(look.color);
+            }));
+            assert.strictEqual(await p.f.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+            if (process.env.SHOTS) await p.page.screenshot({ path: `${process.env.SHOTS}/allowed-${width}-${dark}.png` });
+        }));
+    }
 });

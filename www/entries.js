@@ -476,7 +476,7 @@ function renderEntries(view, opts) {
         const note = Object.prototype.hasOwnProperty.call(STATE_NOTES, state) ? STATE_NOTES[state] : "Not analysed (" + state + ").";
         html += '<div class="muted">' + escapeHTML(note) + "</div>";
     }
-    html += renderCountries(countries);
+    html += renderAlsoAllowed(countries, !!(opts && opts.allowLocal));
     if (entries.length === 0) {
         html += '<div class="muted">No IP entries on this rule.</div>';
     } else {
@@ -515,14 +515,17 @@ function countryName(cc) {
     }
 }
 
-// The rule's countries, in Zoraxy's order, as a wrapping row of items: Fomantic's
+// Who else Zoraxy lets in on this rule: a wrapping row with its countries, in
+// the view's order, and its "Enable LAN and Loopback" (allowLocal, from
+// api/rules), one switch there and so one item here. The plugin manages neither.
+// A country is Fomantic's
 // flag icon (the markup Zoraxy's own access page uses), the code, the English
 // name, and the comment on its own line under them, quoted and muted, so it
 // never reads as part of the name. The code reaches a class attribute only as two ASCII
 // letters; anything else is drawn as text, escaped, without an icon.
-function renderCountries(countries) {
-    if (!countries || countries.length === 0) return "";
-    const items = countries.map(c => {
+function renderAlsoAllowed(countries, allowLocal) {
+    if ((!countries || countries.length === 0) && !allowLocal) return "";
+    const items = (countries || []).map(c => {
         const raw = String(c.cc == null ? "" : c.cc);
         const lower = raw.toLowerCase();
         const valid = /^[a-z]{2}$/.test(lower);
@@ -532,8 +535,14 @@ function renderCountries(countries) {
             (name ? ' <span class="countryName">' + escapeHTML(name) + "</span>" : "") +
             (c.comment ? '<span class="countryComment muted">“' + escapeHTML(c.comment) + "”</span>" : "") + "</span>";
     });
-    return '<div class="countriesBlock"><div class="countriesHead">Countries (' + countries.length + ")</div>" +
-        '<div class="countriesRow">' + items.join("") + "</div></div>";
+    if (allowLocal) {
+        items.push('<span class="countryItem localItem"><i class="sitemap icon" aria-hidden="true"></i>' +
+            '<strong class="countryCode">LAN</strong> <span class="countryName">Local network and loopback</span></span>');
+    }
+    return '<div class="countriesBlock"><div class="countriesHead">Also allowed</div>' +
+        '<div class="countriesRow">' + items.join("") + "</div>" +
+        '<div class="countriesNote muted">Anyone connecting from here gets in, even without an entry below.' +
+        (allowLocal ? " Loopback includes this server's own public IPv4." : "") + "</div></div>";
 }
 
 // The rule whose entries the page shows: the rule in the route, and none on a

@@ -49,6 +49,9 @@ async function main() {
             await zx.post("/api/whitelist/ip/add", { id: A, ip, comment });
         }
         await zx.post("/api/whitelist/country/add", { id: A, cc: "it", comment: "Home" });
+        for (const cc of ["cz", "fr"]) await zx.post("/api/whitelist/country/add", { id: A, cc, comment: "" });
+        await zx.post("/api/whitelist/allowLocal", { id: A, enable: "true" });
+        await zx.post("/api/whitelist/enable", { id: A, enable: "true" });
         await k.cycle();
 
         const refs = { fqdns: '["vpn.panel.test"]', providers: "[]", statics: "[]" };

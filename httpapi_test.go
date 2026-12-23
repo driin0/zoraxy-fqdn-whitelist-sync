@@ -84,6 +84,19 @@ func TestHandleRulesNormalizesKeys(t *testing.T) {
 	}
 }
 
+// The countries come sorted, and as an array when there are none.
+func TestHandleRulesSaysWhoElseGetsIn(t *testing.T) {
+	api, _ := newAPIServer(t, `{"interval_seconds":300,"rules":[]}`, &fakeLister{rules: []AccessRuleInfo{
+		{ID: "a", Name: "A", Countries: map[string]string{"it": "home", "fr": "", "cz": ""}, AllowLocal: true}, {ID: "b", Name: "B"}}})
+	rec := httptest.NewRecorder()
+	api.handleRules(rec, httptest.NewRequest(http.MethodGet, "/ui/api/rules", nil))
+	for _, want := range []string{`"countries":["cz","fr","it"]`, `"countries":[]`, `"allow_local":true`, `"allow_local":false`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("lacks %s: %s", want, rec.Body)
+		}
+	}
+}
+
 // Zoraxy's own order changes at every restart: the panel's does not.
 func TestHandleRulesOrder(t *testing.T) {
 	api, _ := newAPIServer(t, `{"interval_seconds":300,"rules":[]}`, &fakeLister{rules: []AccessRuleInfo{

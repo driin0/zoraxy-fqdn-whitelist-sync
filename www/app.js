@@ -766,6 +766,7 @@ function drawEntries() {
     drawKeepingFocus($("#entriesBody"), renderEntries(entriesViewCache, {
         filter: entriesFilterChoice, selected: selOf("entries", entriesShownFor).keys,
         busy: adoptPreviewBusy(adoptPreviewsInFlight, entriesShownFor), refreshError: entriesRefreshError,
+        allowLocal: !!(ruleInfo(entriesShownFor) || {}).allow_local,
     }));
     markIndeterminate($("#entriesBody"));
 }

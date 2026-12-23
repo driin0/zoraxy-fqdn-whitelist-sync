@@ -105,10 +105,17 @@ func (a *APIServer) handleRules(w http.ResponseWriter, r *http.Request) {
 	})
 	out := make([]map[string]any, 0, len(rules))
 	for _, ru := range rules {
+		countries := make([]string, 0, len(ru.Countries))
+		for cc := range ru.Countries {
+			countries = append(countries, cc)
+		}
+		sort.Strings(countries)
 		out = append(out, map[string]any{
 			"id":                ru.ID,
 			"name":              ru.Name,
 			"whitelist_enabled": ru.WhitelistEnabled,
+			"countries":         countries,
+			"allow_local":       ru.AllowLocal,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

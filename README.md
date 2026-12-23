@@ -645,8 +645,12 @@ administrator's, with who owns each and what the plugin makes of it. Filters
 show all of them, only those **to review** (tinted amber: the notes below that
 ask for a look), only the plugin's (**Managed**) or only the administrator's
 (**Manual**); the tab's badge counts the entries to review. The rule's
-countries are listed above the entries, each with its flag, code, name and
-comment, drawn with Zoraxy's own flag icons; the plugin does not manage them. The entries
+countries are listed above the entries, under **Also allowed**, each with its
+flag, code, name and comment, and so is the local network when Zoraxy's "Enable
+LAN and Loopback" is on: whoever connects from there gets in without an entry,
+so removing an entry does not keep them out. The rule list shows the same after
+each name: the flags (two and `+N` from four countries on) and a network icon. The plugin
+does not manage them; they are read when the panel opens or is refreshed. The entries
 are always listed; the notes that compare them with what the plugin wants come
 from the last cycle, and when there is none to compare with a line above the
 table says why: no cycle has run yet since the plugin started, the plugin has

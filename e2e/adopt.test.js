@@ -14,7 +14,7 @@ const { test, before, after } = require("node:test");
 const assert = require("node:assert");
 const { start, skipOpts } = require("./harness.js");
 const { startFakeDNS } = require("./fakedns.js");
-const { FOLDER, STATIC_MARKER, buildPlugin, find, kit } = require("./pluginkit.js");
+const { PLUGIN_ID, FOLDER, STATIC_MARKER, buildPlugin, find, kit } = require("./pluginkit.js");
 
 const RULE = "default";
 const OWNED_FQDN = "owned.adopt.test";
@@ -375,11 +375,17 @@ test("a rule's country entries come back in the entries view, and a cycle leaves
     await zx.post("/api/whitelist/country/add", { cc: "IT", comment: "Italia & isole", id: flagged });
     await zx.post("/api/whitelist/country/add", { cc: "de", comment: "", id: flagged });
     await zx.addIP("10.40.0.40/32", "beside", flagged);
+    // The rule list says it too, with Zoraxy's LAN and loopback switch.
+    const listed = async () => (await zx.pluginGet(PLUGIN_ID, "/api/rules")).find(r => r.id === flagged);
+    assert.strictEqual((await listed()).allow_local, false);
+    await zx.post("/api/whitelist/allowLocal", { id: flagged, enable: "true" });
 
     const countries = async () => (await k.view(flagged)).countries;
     assert.deepStrictEqual(await countries(), [{ cc: "de", comment: "" }, { cc: "it", comment: "Italia & isole" }],
         "the view does not carry the rule's countries, lower case as Zoraxy stores them, sorted, comment decoded");
     await k.cycle();
+    const { countries: codes, allow_local: local } = await listed();
+    assert.deepStrictEqual([codes, local], [["de", "it"], true], "the rule list, after a cycle");
     assert.deepStrictEqual(await countries(), [{ cc: "de", comment: "" }, { cc: "it", comment: "Italia & isole" }],
         "a cycle changed the rule's countries");
     assert.deepStrictEqual(await comments(flagged, "10.40.0.40/32"), ["beside"]);

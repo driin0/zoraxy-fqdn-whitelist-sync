@@ -11,7 +11,7 @@
   ],
   "grace_seconds": 3600,
   "interval_seconds": 30,
-  "last_run": "2026-12-22T22:11:50+01:00",
+  "last_run": "2026-12-23T19:08:12+01:00",
   "provider_interval_seconds": 43200,
   "results": [
    {
@@ -90,7 +90,7 @@
     "IncompleteReason": ""
    }
   ],
-  "revision": "a95edc3a2b116591-10",
+  "revision": "028606310647b9d2-10",
   "rules": [
    {
     "rule_id": "r-office",
@@ -174,19 +174,29 @@
  },
  "rules": [
   {
+   "allow_local": false,
+   "countries": [],
    "id": "default",
    "name": "Default",
    "whitelist_enabled": false
   },
   {
+   "allow_local": false,
+   "countries": [],
    "id": "r-branch",
    "name": "Branch",
    "whitelist_enabled": false
   },
   {
+   "allow_local": true,
+   "countries": [
+    "cz",
+    "fr",
+    "it"
+   ],
    "id": "r-office",
    "name": "Head office",
-   "whitelist_enabled": false
+   "whitelist_enabled": true
   }
  ],
  "entries": {
@@ -340,6 +350,14 @@
    ],
    "countries": [
     {
+     "cc": "cz",
+     "comment": ""
+    },
+    {
+     "cc": "fr",
+     "comment": ""
+    },
+    {
      "cc": "it",
      "comment": "Home"
     }
@@ -385,7 +403,7 @@
  },
  "previews": {
   "sources_remove": {
-   "revision": "a95edc3a2b116591-10",
+   "revision": "028606310647b9d2-10",
    "rules": [
     {
      "rule_id": "r-office",
@@ -405,7 +423,7 @@
    "no_whitelist_change": false
   },
   "adopt_manual": {
-   "revision": "a95edc3a2b116591-10",
+   "revision": "028606310647b9d2-10",
    "rules": [
     {
      "rule_id": "r-office",
@@ -452,14 +470,14 @@
    "entries": "e7491c3fbf73442247d0733a1a107507b4a8d3670015451d15d03e9660c90a41"
   },
   "attach": {
-   "revision": "a95edc3a2b116591-10",
+   "revision": "028606310647b9d2-10",
    "rules": [],
    "no_whitelist_change": true,
    "duplicates": [],
    "note_differs": []
   },
   "detach": {
-   "revision": "a95edc3a2b116591-10",
+   "revision": "028606310647b9d2-10",
    "rules": [
     {
      "rule_id": "r-office",
@@ -480,12 +498,12 @@
    "no_whitelist_change": false
   },
   "source_add": {
-   "revision": "a95edc3a2b116591-10",
+   "revision": "028606310647b9d2-10",
    "rules": [],
    "no_whitelist_change": true
   },
   "copy_sources": {
-   "revision": "a95edc3a2b116591-10",
+   "revision": "028606310647b9d2-10",
    "rules": [
     {
      "rule_id": "r-branch",
@@ -545,7 +563,7 @@
    }
   },
   "template_from_rule": {
-   "revision": "a95edc3a2b116591-10",
+   "revision": "028606310647b9d2-10",
    "rules": [],
    "no_whitelist_change": true,
    "copy": {
@@ -585,7 +603,7 @@
    }
   },
   "unpack": {
-   "revision": "a95edc3a2b116591-10",
+   "revision": "028606310647b9d2-10",
    "rules": [],
    "no_whitelist_change": true,
    "copy": {
@@ -616,7 +634,7 @@
    }
   },
   "sources_to_template": {
-   "revision": "a95edc3a2b116591-10",
+   "revision": "028606310647b9d2-10",
    "rules": [],
    "no_whitelist_change": true,
    "copy": {
@@ -644,7 +662,7 @@
   }
  },
  "importPreview": {
-  "revision": "a95edc3a2b116591-10",
+  "revision": "028606310647b9d2-10",
   "rules": [],
   "no_whitelist_change": true,
   "import": {
@@ -677,14 +695,14 @@
    "skipped": [],
    "shortened_notes": []
   },
-  "file_hash": "f54d45ce7ab24e398d024992ad412389d177c21a23c016bad51fc8a02b1d3278",
-  "params_hash": "74e74e29f7034529087cb1de4933ad9c89fea1ca4dcc5ccc8467a495de13ce9e"
+  "file_hash": "21690779f920c03ecb1c485f5987bbcd0fe6156c1a3265dd998ebd22955f1e33",
+  "params_hash": "9ed71e15617dde327ab28a97231012a76be08997d39de0b85bb4d56313a4efb6"
  },
  "file": {
   "format": "fqdn-whitelist-sync-export",
   "version": 1,
   "schema": 4,
-  "exported_at": "2026-12-22T22:11:50+01:00",
+  "exported_at": "2026-12-23T19:08:12+01:00",
   "scope": "all",
   "settings": {
    "interval_seconds": 30,

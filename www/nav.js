@@ -332,7 +332,9 @@ function sidebarModel(state, rules, now) {
     (Array.isArray(rules) ? rules : []).forEach(r => {
         if (seen.has(r.id)) return;
         seen.add(r.id);
-        all.push({ id: r.id, name: r.name || r.id });
+        // Whose whitelist is off lets everyone in: nothing to add.
+        const on = !!r.whitelist_enabled;
+        all.push({ id: r.id, name: r.name || r.id, countries: on ? r.countries || [] : [], allowLocal: on && !!r.allow_local });
     });
     cfgRules.forEach(c => {
         if (seen.has(c.rule_id)) return;
@@ -345,7 +347,7 @@ function sidebarModel(state, rules, now) {
         const cfg = cfgRules.find(c => c.rule_id === r.id);
         const res = results.find(x => x.RuleID === r.id);
         const item = {
-            id: r.id, name: r.name,
+            id: r.id, name: r.name, countries: r.countries || [], allowLocal: !!r.allowLocal,
             dot: ruleDotFromResult(res, cfg),
             count: res && !res.ListFailed ? Object.keys(res.Desired || {}).length : "",
         };
@@ -396,12 +398,32 @@ function dotHTML(dot) {
 
 // Every link carries a data-focus key (its href), so a redraw puts the
 // keyboard focus back where it was (app.js drawKeepingFocus).
-function navItem(cls, href, active, lead, name, meta) {
+function navItem(cls, href, active, lead, name, meta, marks) {
     return '<a class="item ' + cls + (active ? " active" : "") + '" href="' + escNav(href) + '"' +
         ' data-focus="nav:' + escNav(href) + '"' +
         (active ? ' aria-current="page"' : "") + ">" + lead +
-        '<span class="navName">' + escNav(name) + "</span>" +
+        '<span class="navName">' + escNav(name) + "</span>" + (marks || "") +
         '<span class="navMeta muted">' + escNav(meta) + "</span></a>";
+}
+
+// Who else gets in on a rule, after its name: its flags, or two and "+N" for
+// the others ("+1" would take the room of the flag it hides), and the local network's icon. The tooltip names them all. A code
+// that is not two letters reaches no class, and counts among the others.
+const NAV_FLAGS = 2;
+const LOCAL_MARK = '<i class="sitemap icon navLocal"></i>';
+
+function allowedMarks(rule) {
+    const codes = (rule && rule.countries) || [];
+    const local = !!(rule && rule.allowLocal);
+    if (codes.length === 0 && !local) return "";
+    const flags = codes.filter(c => /^[a-z]{2}$/.test(c)).slice(0, codes.length > NAV_FLAGS + 1 ? NAV_FLAGS : codes.length);
+    const names = codes.map(c => navCountryName(String(c).toUpperCase()) || String(c).toUpperCase())
+        .concat(local ? ["local network and loopback"] : []);
+    const text = escNav("Also allowed: " + names.join(", "));
+    return '<span class="navAllowed" role="img" aria-label="' + text + '" title="' + text + '">' +
+        flags.map(c => '<i class="' + c + ' flag"></i>').join("") +
+        (codes.length > flags.length ? '<span class="navMore">+' + (codes.length - flags.length) + "</span>" : "") +
+        (local ? LOCAL_MARK : "") + "</span>";
 }
 
 // The Rules menu: rules with sources, then the collapsible group of the
@@ -411,7 +433,7 @@ function renderRuleItems(model, route, idleOpen) {
     const rules = (model && model.rules) || [];
     const idle = (model && model.idle) || [];
     const rule = r => navItem("navRule", routeHref({ kind: "rule", id: r.id }), r.id === active,
-        dotHTML(r.dot), r.name, r.count);
+        dotHTML(r.dot), r.name, r.count, allowedMarks(r));
     let html = '<div class="header item navRulesHeader"><span class="navName">Rules</span>' + LEGEND_BUTTON + "</div>";
     if (rules.length === 0) html += '<div class="item"><span class="muted">No rule has sources yet.</span></div>';
     html += rules.map(rule).join("");
@@ -422,7 +444,7 @@ function renderRuleItems(model, route, idleOpen) {
             '<span class="navName">Rules without sources (' + idle.length + ")</span></a>";
         if (open) {
             html += idle.map(r => navItem("navRule navIdle", routeHref({ kind: "rule", id: r.id }), r.id === active,
-                "", r.name, "")).join("");
+                "", r.name, "", allowedMarks(r))).join("");
         }
     }
     return html;
@@ -439,6 +461,9 @@ const LEGEND_BUTTON = '<button type="button" class="ui basic icon button navLege
 const navOwnerDot = (typeof module !== "undefined" && module.exports)
     ? require("./entries.js").ownerDotHTML
     : e => ownerDotHTML(e);
+const navCountryName = (typeof module !== "undefined" && module.exports)
+    ? require("./entries.js").countryName
+    : cc => countryName(cc);
 
 // What every dot means: the five rule states through dotHTML, so each looks
 // exactly like the sidebar's, and the effective whitelist's owner marks as
@@ -457,6 +482,11 @@ function renderDotLegend() {
             "the rule's whitelist could not be read, an FQDN failing outside its grace, a provider failed with no ranges to fall back on, a static that cannot be read") +
         item(dotHTML("offline"), "hollow grey — offline", "every source is offline (devices switched off; an expected state)") +
         item(dotHTML("pending"), "filled grey — pending", "no cycle has checked the rule's sources yet, or the rule has no sources") +
+        "</ul>" +
+        "<div>" + escNav("After the name, who else Zoraxy lets in on the rule, whatever its entries:") + "</div>" +
+        '<ul class="dotLegendList">' +
+        item('<i class="globe icon"></i>', "flags", "the rule's countries; +N counts those not shown") +
+        item(LOCAL_MARK, "network", "the local network and loopback") +
         "</ul>" +
         '<h4 class="ui header">Effective whitelist</h4>' +
         "<div>" + escNav("The dot before each entry's address.") + "</div>" +

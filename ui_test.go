@@ -672,7 +672,7 @@ func TestRenderCountriesFlags(t *testing.T) {
 console.log(renderEntries({rule_id:"r", analysed:true, incomplete:false, entries:[],
   countries:[{cc:"it", comment:"<b>"}, {cc:"DE", comment:""}]}));`)
 	for _, want := range []string{
-		"Countries (2)",
+		"Also allowed",
 		`<i class="it flag"></i>`,
 		`<i class="de flag"></i>`,
 		`<strong class="countryCode">IT</strong>`,
@@ -690,7 +690,7 @@ console.log(renderEntries({rule_id:"r", analysed:true, incomplete:false, entries
 	}
 	// Countries do not count as IP entries: the rule still says it has none,
 	// below the countries.
-	c, none := strings.Index(out, "Countries (2)"), strings.Index(out, "No IP entries on this rule.")
+	c, none := strings.Index(out, "Also allowed"), strings.Index(out, "No IP entries on this rule.")
 	if none < 0 || c > none {
 		t.Errorf("no IP entries not said below the countries (countries %d, none %d):\n%s", c, none, out)
 	}
@@ -718,11 +718,11 @@ console.log("WITH " + renderEntries({rule_id:"r", analysed:true, incomplete:fals
 console.log("NONE " + renderEntries({rule_id:"r", analysed:true, incomplete:false, entries:[e], countries:[]}));`)
 	with := out[strings.Index(out, "WITH "):strings.Index(out, "NONE ")]
 	none := out[strings.Index(out, "NONE "):]
-	c, bar, tbl := strings.Index(with, "Countries ("), strings.Index(with, `class="entriesBar"`), strings.Index(with, "<table")
+	c, bar, tbl := strings.Index(with, "Also allowed"), strings.Index(with, `class="entriesBar"`), strings.Index(with, "<table")
 	if c < 0 || bar < 0 || tbl < 0 || !(c < bar && bar < tbl) {
 		t.Errorf("order wrong (countries %d, bar %d, table %d):\n%s", c, bar, tbl, with)
 	}
-	if strings.Contains(none, "Countries") || strings.Contains(none, " flag") {
+	if strings.Contains(none, "Also allowed") || strings.Contains(none, " flag") {
 		t.Errorf("a block without countries:\n%s", none)
 	}
 }
@@ -1698,7 +1698,7 @@ const state = {
 };
 const rules = [{id:"r1", name:"One"}, {id:"r2", name:"Two"}, {id:"r3", name:"Three"}, {id:"r4", name:"Four"}, {id:"r5", name:"Five"}];
 const m = N.sidebarModel(state, rules, lastRun.getTime() + 12000);
-console.log(JSON.stringify(m.rules));
+console.log(JSON.stringify(m.rules.map(({id, name, dot, count}) => ({id, name, dot, count}))));
 console.log(JSON.stringify(m.idle.map(r => r.id)));
 console.log(JSON.stringify(m.templates));
 console.log(m.lastRun + " " + m.nextIn);
@@ -2904,7 +2904,7 @@ console.log("BAR " + E.renderEntries(fixture, {filter:"review"}));`)
 		`class="ui blue button" data-filter="review" data-focus="filter:review" aria-pressed="true">To review <span class="filterCount">4</span>`,
 		`>Managed <span class="filterCount">4</span>`,
 		`>Manual <span class="filterCount">3</span>`,
-		"Countries (1)",
+		"Also allowed",
 		`<strong class="countryCode">IT</strong>`,
 	} {
 		if !strings.Contains(bar, want) {
@@ -10257,5 +10257,73 @@ show("gone", {no_whitelist_change: true, rules: [], gone_rules: ["g"]});`)
 	}
 	if strings.Contains(lines["servers"]+lines["norules"], "stays the same") || !strings.Contains(lines["gone"], "No rule gains or loses an address.") {
 		t.Errorf("outcomes:\n%s", out)
+	}
+}
+
+// Who else gets in, in both places: the tab's row with the countries and the
+// one LAN and loopback item, and the marks after a rule's name in the list.
+func TestAlsoAllowedShowsCountriesAndTheLocalNetwork(t *testing.T) {
+	out := runEntriesScript(t, `
+const v = {rule_id:"r", analysed:true, incomplete:false, entries:[], countries:[]};
+console.log("NONE " + renderEntries(v, {}));
+console.log("LAN " + renderEntries(v, {allowLocal:true}));
+console.log("CC " + renderEntries({...v, countries:[{cc:"it", comment:""}]}, {}));`)
+	none, rest, _ := strings.Cut(out, "LAN ")
+	lan, cc, _ := strings.Cut(rest, "CC ")
+	if strings.Contains(none, "Also allowed") {
+		t.Errorf("a block with nothing to say:\n%s", none)
+	}
+	for _, want := range []string{"Also allowed", "sitemap icon", "Local network and loopback", "this server's own public IPv4"} {
+		if !strings.Contains(lan, want) {
+			t.Errorf("LAN alone lacks %q:\n%s", want, lan)
+		}
+	}
+	if !strings.Contains(cc, "it flag") || strings.Contains(cc, "sitemap") || strings.Contains(cc, "public IPv4") {
+		t.Errorf("countries alone:\n%s", cc)
+	}
+	if !strings.Contains(funcBody(t, appJS(t), "drawEntries"), "allow_local") {
+		t.Error("wiring: the entries view is not told about the local network")
+	}
+
+	out = runNavScript(t, `
+const rules = [
+  {id:"many", name:"Many", whitelist_enabled:true, countries:["cz","de","fr","it"], allow_local:true},
+  {id:"two", name:"Two", whitelist_enabled:true, countries:["fr","it"]},
+  {id:"three", name:"Three", whitelist_enabled:true, countries:["cz","fr","it"]},
+  {id:"odd", name:"Odd", whitelist_enabled:true, countries:['x" onclick="y']},
+  {id:"off", name:"Off", whitelist_enabled:false, countries:["it"], allow_local:true},
+  {id:"plain", name:"Plain", whitelist_enabled:true}];
+const m = N.sidebarModel({rules: rules.map(r => ({rule_id:r.id, fqdns:[{name:"a.example.com"}]})), results:[], templates:[]}, rules, 0);
+m.rules.forEach(r => console.log(r.id + " " + N.renderRuleItems({rules:[r], idle:[]}, null, false).replace(/^.*navRule/, "")));
+console.log("idle " + N.renderRuleItems({rules:[], idle:[m.rules[1]]}, null, true).split("navIdle\"")[1]);
+console.log("legend " + N.renderDotLegend());`)
+	lines := map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		k, v, _ := strings.Cut(l, " ")
+		lines[k] = v
+	}
+	many := lines["many"]
+	if !strings.Contains(many, `<i class="cz flag"></i><i class="de flag"></i><span class="navMore">+2</span><i class="sitemap icon navLocal"></i>`) ||
+		!strings.Contains(many, `title="Also allowed: Czechia, Germany, France, Italy, local network and loopback"`) {
+		t.Errorf("many:\n%s", many)
+	}
+	for _, k := range []string{"two", "idle"} {
+		if strings.Count(lines[k], " flag") != 2 || strings.Contains(lines[k], "navMore") || strings.Contains(lines[k], "sitemap") {
+			t.Errorf("%s:\n%s", k, lines[k])
+		}
+	}
+	if strings.Count(lines["three"], " flag") != 3 || strings.Contains(lines["three"], "navMore") {
+		t.Errorf("a +1 in the room of the third flag:\n%s", lines["three"])
+	}
+	if strings.Contains(lines["odd"], `" onclick`) || strings.Contains(lines["odd"], " flag") || !strings.Contains(lines["odd"], ">+1<") {
+		t.Errorf("an odd code:\n%s", lines["odd"])
+	}
+	for _, k := range []string{"off", "plain"} {
+		if lines[k] == "" || strings.Contains(lines[k], "navAllowed") {
+			t.Errorf("%s is marked:\n%s", k, lines[k])
+		}
+	}
+	if !strings.Contains(lines["legend"], "sitemap icon navLocal") {
+		t.Error("the legend does not explain the network icon")
 	}
 }

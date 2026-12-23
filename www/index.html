@@ -214,7 +214,10 @@
         }
         .countriesBlock { margin: 0.8em 0; }
         .countriesHead { font-weight: bold; margin-bottom: 0.3em; }
-        .countriesRow { display: flex; flex-wrap: wrap; gap: 0.4em 1.4em; }
+        .countriesRow { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5em; }
+        .countriesRow .countryItem { border: 1px solid var(--divider_color, #d4d4d5); border-radius: 0.4em; padding: 0.25em 0.7em; }
+        body .countriesRow span.countryItem.localItem i.sitemap.icon { margin-right: 0.4em; color: var(--fqdn-link, #0b5cad) !important; }
+        .countriesNote { font-size: 0.9em; margin-top: 0.3em; }
         .countriesRow .countryItem i.flag { margin-right: 0.4em; }
         /* A country's comment, on its own line under the name (entries.js
            renderCountries). Its ink is .muted, Zoraxy's own
@@ -681,6 +684,22 @@
         .fqdnSidebar .ui.menu .header.item > .navLegendBtn.ui.button > i.icon { margin: 0; }
         /* Secondary text except on the highlight, where it would vanish. */
         .fqdnSidebar .ui.menu .active.item .navMeta { color: inherit; }
+        /* Who else gets in (nav.js allowedMarks).
+           main.css blinks any icon in the selected item; this one stays still. */
+        .navAllowed { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 0.2em; margin: 0 0.5em 0 0.4em; }
+        .navAllowed i.flag { margin: 0 !important; }
+        .navAllowed .navMore { font-size: 0.8em; }
+        body .fqdnSidebar .ui.menu .item .navAllowed i.navLocal.icon {
+            float: none; width: auto; margin: 0 0 0 0.15em; font-size: 0.85em; opacity: 1; color: inherit !important;
+            animation: none !important;
+        }
+        /* A narrow sidebar has no room for both on one line: the marks took
+           all but 13 px of the name at 800 px. They go under it, past the dot. */
+        @media (min-width: 760px) and (max-width: 1180px) {
+            .fqdnSidebar .ui.menu a.item.navRule { flex-wrap: wrap; row-gap: 0.4em; }
+            .fqdnSidebar .navRule .navName { flex-basis: 0; }
+            .fqdnSidebar .navRule .navAllowed { order: 1; flex: 0 0 100%; box-sizing: border-box; margin: 0; padding-left: 1.2em; }
+        }
         .fqdnSidebar .ui.menu a.item.navIdle { padding-left: 2.2em; }
         .navFooter { display: flex; align-items: center; justify-content: space-between; gap: 0.5em; margin-top: 0.6em; }
         .navFooter > .ui.button { margin: 0; }
