@@ -2607,3 +2607,77 @@ func TestAnUnknownTemplateFreezesOnlyItsRule(t *testing.T) {
 		}
 	}
 }
+
+// Every error of a result says what it is about, so that nobody has to read
+// it out of its words: the source that owns it (with the lookup error alone,
+// for an FQDN), the templates of a cycle, or that it is a note and no fault.
+// Errors keeps the same texts, in the same order.
+func TestErrorsNameTheirOwner(t *testing.T) {
+	client := newFakeClient()
+	client.addErr = errors.New("502 bad gateway")
+	r := newProviderReconciler(client, &fakeFetcher{err: errors.New("timeout")})
+	r.Resolver = &fakeResolver{
+		m:    map[string][]string{"ok.example.com": {"8.8.8.8"}},
+		fail: map[string]bool{"gone.example.com": true},
+	}
+	cfg := &Config{Schema: CurrentSchema,
+		Rules: []RuleConfig{{RuleID: "default", FQDNs: fq("ok.example.com", "gone.example.com"), Providers: []string{"cloudflare"},
+			Static: []StaticEntry{{CIDR: "192.0.2.0/24"}}, Templates: []string{"a", "d1"}}},
+		Templates: []TemplateConfig{
+			{ID: "a", Name: "A → x", Templates: []string{"b"}}, {ID: "b", Name: "B", Templates: []string{"a"}},
+			{ID: "d1", Name: "D1", Templates: []string{"d2"}}, {ID: "d2", Name: "D2", Templates: []string{"d3"}},
+			{ID: "d3", Name: "D3", Templates: []string{"d4"}}, {ID: "d4", Name: "D4", Templates: []string{"d5"}},
+			{ID: "d5", Name: "D5"},
+		}}
+	res := r.All(cfg, false)[0]
+
+	var texts []string
+	byKind := map[string]ErrorDetail{}
+	for _, d := range res.ErrorDetails {
+		texts = append(texts, d.Text)
+		key := d.Kind
+		if d.Note {
+			key = "note"
+		} else if len(d.Cycle) > 0 {
+			key = "cycle"
+		}
+		byKind[key] = d
+	}
+	if !reflect.DeepEqual(texts, res.Errors) {
+		t.Fatalf("details say %q, errors %q", texts, res.Errors)
+	}
+	if d := byKind["fqdn"]; d.Owner != "gone.example.com" || d.Reason != "nxdomain" {
+		t.Errorf("fqdn error = %+v", d)
+	}
+	if d := byKind["provider"]; d.Owner != "cloudflare" {
+		t.Errorf("provider error = %+v", d)
+	}
+	if d := byKind["static"]; d.Owner != "192.0.2.0/24" {
+		t.Errorf("static error = %+v", d)
+	}
+	if d := byKind["cycle"]; !reflect.DeepEqual(d.Cycle, []string{"A → x", "B", "A → x"}) {
+		t.Errorf("cycle = %+v", d)
+	}
+	if d := byKind["note"]; !strings.Contains(d.Text, "nested deeper") {
+		t.Errorf("depth note = %+v", d)
+	}
+	if d := byKind[""]; !strings.HasPrefix(d.Text, "add 8.8.8.8/32: ") || d.Owner != "" {
+		t.Errorf("a refused add = %+v, want no owner", d)
+	}
+}
+
+// Within grace the reason is the lookup error alone: the row says the rest.
+func TestAnErrorInGraceKeepsItsReason(t *testing.T) {
+	clock := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	client := newFakeClient()
+	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.4"}}, fail: map[string]bool{}}
+	r := graceReconciler(client, resolver, time.Hour, &clock)
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}
+	r.Rule(rule)
+	resolver.fail["a.example.com"] = true
+	res := r.Rule(rule)
+	want := []ErrorDetail{{Text: res.Errors[0], Kind: "fqdn", Owner: "a.example.com", Reason: "nxdomain"}}
+	if !reflect.DeepEqual(res.ErrorDetails, want) {
+		t.Errorf("details = %+v, want %+v", res.ErrorDetails, want)
+	}
+}

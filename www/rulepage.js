@@ -88,7 +88,7 @@ function attachEmptyLabel(pageKind) {
 
 // --- the header -----------------------------------------------------------------
 
-function rpPlural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+const rpPlural = (n, one, many) => (rpDeps ? rpDeps.plural : plural)(n, one, many);
 
 // The summary line under the rule's name.
 //   sources    the rule's effective sources: its own FQDNs, providers and
@@ -143,7 +143,7 @@ const RULE_GONE_ERROR = /zoraxy api error: target access rule not exists/;
 const RULE_GONE_TEXT = "whitelist unreadable: the rule no longer exists in Zoraxy";
 
 function ruleGoneFromZoraxy(result) {
-    return !!result && (result.Errors || []).some(e => RULE_GONE_ERROR.test(String(e)));
+    return !!result && rpUnowned(result).some(e => RULE_GONE_ERROR.test(e.text));
 }
 
 // The banner of a rule the plugin holds and Zoraxy does not list: what
@@ -253,13 +253,20 @@ function renderPageHeading(kicker, name, summaryHTML, afterHTML) {
         (summaryHTML ? '<div class="pageSummary">' + summaryHTML + "</div>" : "") + (afterHTML || "");
 }
 
+// How many sync messages the header lists; the rest are counted.
+const SYNC_MESSAGES_SHOWN = 5;
+
 // The messages under the summary: a fault with the red dot of the "sync
 // errors" it explains, a note with an info icon and no colour of its own.
+// Faults come first, so a note never takes the place of one.
 function renderSyncMessages(messages) {
     if (!messages || messages.length === 0) return "";
-    return '<div class="ui list pageMessages">' + messages.map(m =>
+    const all = messages.filter(m => m.fault).concat(messages.filter(m => !m.fault));
+    const more = all.length - SYNC_MESSAGES_SHOWN;
+    return '<div class="ui list pageMessages">' + all.slice(0, SYNC_MESSAGES_SHOWN).map(m =>
         '<div class="item">' + (m.fault ? rpDot("red") : '<i class="info circle icon"></i>') +
-        '<span class="mono">' + rpEsc(m.text) + "</span></div>").join("") + "</div>";
+        '<span class="mono">' + rpEsc(m.text) + "</span></div>").join("") +
+        (more > 0 ? '<div class="item"><span class="muted">and ' + more + " more</span></div>" : "") + "</div>";
 }
 
 // messages is ruleSyncMessages of the same result; omitted, none are drawn.

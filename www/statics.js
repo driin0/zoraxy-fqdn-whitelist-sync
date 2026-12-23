@@ -5,15 +5,9 @@
 // the Go tests. The note is the operator's text and the error is the server's:
 // both go through esc().
 
-const escapeStatic = (typeof module !== "undefined" && module.exports)
-    ? require("./html.js").esc
-    : esc;
-
-// Same markup as sources.js's statusLabel; repeated because sources.js loads
-// after this file and requires it.
-function staticLabel(icon, text) {
-    return '<span class="statusLabel"><i class="' + icon + ' icon"></i> ' + escapeStatic(text) + "</span>";
-}
+const stcHtml = (typeof module !== "undefined" && module.exports) ? require("./html.js") : null;
+const escapeStatic = s => (stcHtml ? stcHtml.esc : esc)(s);
+const stcCell = (st, t) => (stcHtml ? stcHtml.stateCell : stateCell)(st, t);
 
 // The state of one configured static given the rule's last result:
 //   pending  no result yet, the cycle did not list the whitelist, or the cycle
@@ -37,11 +31,8 @@ function staticStatus(cidr, res) {
 // them, with the address and the row menu.
 function staticCells(s, res) {
     const st = staticStatus(s.cidr, res);
-    let cls, label, note = "";
-    if (st.state === "ok") {
-        cls = "status-ok"; label = staticLabel("check circle", "ok");
-    } else if (st.state === "blocked") {
-        cls = "status-blocked"; label = staticLabel("ban", "blocked");
+    let note = "";
+    if (st.state === "blocked") {
         // The server's text usually says "not authorised" already; say it once.
         const text = st.error || "Overlaps the never-authorise list or is wider than the floor";
         note = '<div class="graceNote">' + escapeStatic(text) +
@@ -49,12 +40,9 @@ function staticCells(s, res) {
     } else if (st.state === "error") {
         // The server's text already says the rule's removals are suspended;
         // repeating it around the message said everything twice.
-        cls = "status-error"; label = staticLabel("times circle", "cannot be read");
         note = '<div class="graceNote">' + escapeStatic(st.error) + "</div>";
-    } else {
-        cls = "status-pending"; label = staticLabel("clock outline", "pending");
     }
-    return { state: st.state, cls: cls, label: label, note: note };
+    return Object.assign({ state: st.state, note: note }, stcCell(st.state, st.state === "error" ? "cannot be read" : ""));
 }
 
 // --- the canonical form of a static ---------------------------------------------

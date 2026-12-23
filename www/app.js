@@ -82,18 +82,23 @@ function apiGet(url, onOk, onFail) {
 // also receives the HTTP status of a refusal, so a caller can tell a 409 (the
 // configuration or the file changed since the preview) from the rest.
 // toastFor, when given, maps the error to the text the toast shows (a refused
-// delete names rules, not their ids).
+// delete names rules, not their ids), or to null for no toast at all: the
+// caller shows the error itself (a refused setting, under its field).
 function apiPost(url, data, onOk, failMsg, onFail, toastFor) {
+    const say = err => {
+        const text = toastFor ? toastFor(err) : err;
+        if (text !== null) notify(err === "no answer from the plugin" ? failMsg : text, false);
+    };
     $.cjax($.extend({
         url: url, method: "POST",
         success: function (resp) {
             const err = apiError(resp);
-            if (err) { notify(err, false); if (onFail) onFail(err, 200); return; }
+            if (err) { say(err); if (onFail) onFail(err, 200); return; }
             onOk(resp);
         },
         error: function (xhr, textStatus) {
             const err = apiErrorFromXHR(xhr, textStatus);
-            notify(err === "no answer from the plugin" ? failMsg : (toastFor ? toastFor(err) : err), false);
+            say(err);
             if (onFail) onFail(err, xhr ? xhr.status : 0);
         },
     }, ajaxBody(data)));
@@ -426,6 +431,8 @@ function initRowMenus($t) {
             // every redraw of its table or heading. Enter, Space and the
             // arrow keys still open it.
             showOnFocus: false,
+            // An arrow moves the highlight and picks nothing (selects.js).
+            selectOnKeydown: false,
             // Opened from the keyboard, Enter acts on the first item at once.
             onShow: function () {
                 if ($dd.find(".menu .item.selected").length === 0) $dd.find(".menu .item:not(.disabled)").first().addClass("selected");
@@ -691,10 +698,11 @@ function loadEntries() {
         drawIfChanged($("#entriesBody"), renderEntriesLoading());
     }
     // Zoraxy no longer lists the rule: nothing to fetch (it would answer 502
-    // on every poll). Said once in the pane.
+    // on every poll) and nowhere to say it, its whitelist tab being disabled:
+    // the page's banner does (rulepage.js ruleMissingHTML).
     if (entriesRuleGone(rule, rulesLoaded && !rulesUnavailable, rulesCache)) {
         entriesViewCache = null;
-        drawIfChanged($("#entriesBody"), renderEntriesGone());
+        drawIfChanged($("#entriesBody"), "");
         return;
     }
     const seq = ++entriesSeq;
@@ -807,6 +815,9 @@ function populateAttachDropdown(choices, pageKind) {
                 attachChoice(value);
             },
             showOnFocus: false,
+            // An arrow moves the highlight, Enter picks: Semantic would write
+            // each item it passes on the button, as if it were attached.
+            selectOnKeydown: false,
         });
         attachDropdownReady = true;
     } else {
@@ -909,19 +920,32 @@ function runSettingsSave(plan, edited) {
         apiPost(step.endpoint, step.payload, function () {
             settingsInitial = Object.assign({}, settingsInitial, { [step.field]: edited[step.field] });
             cb(null);
-        }, "Save failed", function (err) { cb(err || "Save failed"); });
+        }, "Save failed", function (err) { cb(err || "Save failed"); }, () => null);
     }, function (results) {
         settingsSaving = false;
         results.forEach(r => { settingsResults[r.field] = r; });
         renderSettings();
+        focusRefusedSetting(results);
         if (results.every(r => r.status === "saved")) notify(results.length === 1 ? "Setting saved" : "Settings saved", true);
         loadState();
         // A route change made during the save waited for it: follow it now,
         // through the guard again (a refused field still asks).
-        const target = settingsLeaveAfterSave;
+        const held = settingsLeaveAfterSave;
         settingsLeaveAfterSave = null;
-        if (target !== null && target !== location.hash) location.hash = target;
+        if (held !== null) followHeldRoute(held.target, held.move);
     });
+}
+
+// The refusal is said under its field only (no toast): the focus goes there,
+// which brings it on screen, unless the operator has gone elsewhere: to
+// another page, a dialog or another control. The focus is still theirs to
+// give while it is on Save, or nowhere (Save is disabled during the save).
+function focusRefusedSetting(results) {
+    const bad = results.find(r => r.status === "failed");
+    const f = bad ? SETTINGS_FIELDS.find(x => x.key === bad.field) : null;
+    const at = document.activeElement;
+    const free = !at || at === document.body || at.id === "saveSettingsBtn";
+    if (f && free && !dialogState.isOpen() && currentRoute && currentRoute.kind === "settings") $("#" + f.input).trigger("focus");
 }
 
 // Never while a save runs: its remaining steps would still send the values
@@ -934,24 +958,31 @@ function discardSettings() {
 }
 
 // Called by the router before it follows a hash change (a sidebar link, a
-// link in a page, the address bar). Leaving the settings page with unsaved
-// changes asks first: the hash is put back to the settings page, without a
-// history entry, and the dialog offers Stay or Discard; Discard goes on to
-// where the operator was going. Nothing is asked when the whole page
-// unloads: the sandbox has no modals.
+// link in a page, Back or Forward). move is where it went in the history
+// (settings.js historyMove). Leaving the settings page with unsaved changes
+// asks first: the browser is put back on the settings entry, by undoing the
+// move, so no entry is rewritten and Back keeps leading where it did. The
+// dialog offers Stay or Discard; Discard goes on to where the operator was
+// going. Nothing is asked when the whole page unloads: the sandbox has no
+// modals.
 // While a save is in flight the change waits for it (leaveSettingsDecision):
-// the hash goes back to the settings page and runSettingsSave follows the
-// target once the save has ended.
-let settingsLeaveAfterSave = null;
-function routeChangeAllowed() {
+// the browser goes back to the settings page and runSettingsSave follows the
+// change once the save has ended.
+let settingsLeaveAfterSave = null; // {target, move} of the change that waits
+function routeChangeAllowed(move) {
     const next = parseRoute(location.hash);
     const n = settingsDirtyCount();
     const decision = leaveSettingsDecision(currentRoute, next, n, settingsSaving);
     if (decision === "go") return true;
     const target = location.hash;
-    if (window.history && history.replaceState) history.replaceState(null, "", routeHref(currentRoute));
+    if (move.delta !== 0) {
+        historyUndo = { then: null };
+        history.go(-move.delta);
+    } else {
+        history.replaceState(history.state, "", routeHref(currentRoute));
+    }
     if (decision === "wait") {
-        settingsLeaveAfterSave = target;
+        settingsLeaveAfterSave = { target: target, move: move };
         notify("Saving the settings — the page changes once the save ends", true);
         return false;
     }
@@ -960,9 +991,24 @@ function routeChangeAllowed() {
         "Discard", function () {
             discardSettings();
             closeDialog();
-            location.hash = target;
+            followHeldRoute(target, move);
         }, "Stay");
     return false;
+}
+
+// Makes a held change again, as it was made: Back or Forward moves in the
+// history, a link makes its entry. Only once the undo has landed (router.js
+// undoLanded): before, the hash is still the target's.
+function followHeldRoute(target, move) {
+    if (historyUndo) {
+        historyUndo.then = function () { followHeldRoute(target, move); };
+        return;
+    }
+    if (move.known && move.delta !== 0) {
+        history.go(move.delta);
+    } else if (target !== location.hash) {
+        location.hash = target;
+    }
 }
 
 // --- the dialog and previews -------------------------------------------
@@ -1004,11 +1050,13 @@ function closeDialog() {
 // what is saved is what the operator read. A rule-target single source change
 // keeps the direct flow.
 // onFail, when given, is called with a refused preview's error (a template
-// delete in use shows it in the dialog).
+// delete in use shows it in the dialog). An answer that comes after another
+// dialog was opened or closed opens nothing.
 function previewChange(op, params, endpoint, title, done, onFail, toastFor) {
+    const seq = dialogSeq;
     apiPost("./api/preview", $.extend({ op: op }, params), function (preview) {
-        openPreview(op, params, endpoint, title, preview, done);
-    }, "Preview failed", onFail, toastFor);
+        if (seq === dialogSeq) openPreview(op, params, endpoint, title, preview, done);
+    }, "Preview failed", function (err, status) { if (onFail && seq === dialogSeq) onFail(err, status); }, toastFor);
 }
 
 function ruleNameOf(id) { const r = ruleInfo(id); return r ? r.name : null; }
@@ -1082,6 +1130,7 @@ function openPreview(op, params, endpoint, title, preview, done, keep) {
             // The spellings kept and the duplicates the dialog lists for the
             // ticked adoptions: the job removes no other.
             const bound = attachAdoptParams(attachAdoptable(preview, params.rule_id), cidrs);
+            const seq = dialogSeq;
             apiPost("./api/adopt", $.extend({ rule_id: params.rule_id, cidrs: cidrs.join(","), attach_template: params.id, revision: preview.revision,
                 keep: bound.keep, remove: bound.remove }, extra),
                 function (resp) {
@@ -1090,6 +1139,7 @@ function openPreview(op, params, endpoint, title, preview, done, keep) {
                     followJob(resp.job, "Attached and adopting on " + (ruleNameOf(params.rule_id) || params.rule_id),
                         { ruleName: ruleNameOf, asked: cidrs });
                 }, "Save failed", function (err, status) {
+                    if (seq !== dialogSeq) return; // dismissed meanwhile
                     if (status === 409) { offerReviewAgain(rerun); return; }
                     closeDialog();
                 });
@@ -1234,7 +1284,7 @@ function offerReviewAgain(rerun) {
 function previewDanger(op, params, endpoint, dlg, done, rerunning) {
     const seq = dialogSeq;
     apiPost("./api/preview", $.extend({ op: op }, params), function (preview) {
-        if (rerunning && seq !== dialogSeq) return;
+        if (seq !== dialogSeq) return; // answered late: another dialog was opened or closed
         openDialog(dlg.title, renderPreview(preview, $.extend(previewNames(op, params), { intro: dlg.body, count: dlg.count })), dlg.verb, function () {
             confirmOrReview(endpoint, params, preview.revision, done, function () { previewDanger(op, params, endpoint, dlg, done, true); });
         }, null, true);
@@ -1480,7 +1530,7 @@ function forgetRule(rule, rerunning) {
     const params = { rule_id: rule };
     const seq = dialogSeq;
     apiPost("./api/preview", $.extend({ op: "rule_forget" }, params), function (preview) {
-        if (rerunning && seq !== dialogSeq) return;
+        if (seq !== dialogSeq) return; // answered late: another dialog was opened or closed
         const names = previewNames("rule_forget", params);
         openDialog(forgetTitle(ruleNameOf(rule) || rule), renderForget(preview, names), "Forget", function () {
             confirmOrReview("./api/rule/forget", params, preview.revision, function () {
@@ -1551,6 +1601,7 @@ function adoptManual(rule, ips) {
         // Each note input is keyed by the stored form the operator picked.
         const opts = Object.assign({}, previewNames("adopt_manual"), { duplicates, stored });
         openDialog(adoptManualTitle(ips.length, ruleName), renderAdoptManual(preview, opts), "Adopt", function () {
+            const seq = dialogSeq;
             apiPost("./api/adopt-manual", { rule_id: rule, cidrs: ips.join(","), revision: preview.revision, entries: preview.entries, notes: adoptNotesJSON(),
                 remove: adoptRemoveParam(duplicates) },
                 function (resp) {
@@ -1564,6 +1615,7 @@ function adoptManual(rule, ips) {
                     // Stale preview: close, the operator starts again. Any
                     // other refusal (a note refused, say) keeps the dialog and
                     // what was typed in it, with Adopt usable again.
+                    if (seq !== dialogSeq) return; // dismissed meanwhile
                     if (status === 409) { closeDialog(); return; }
                     $("#dialogConfirmBtn").prop("disabled", false);
                 });
@@ -2167,7 +2219,11 @@ $(function () {
     $("#dialogBody").on("click", "a[href^='#']", closeDialog);
 
     // The copy dialogs' picker (copy.js copyDialogHTML).
-    $("#dialogBody").on("change input", ".copyFrom, .copyName, .copyWithManual", copyPickerChanged);
+    // The name on input alone, as below: its change event, fired by the click
+    // on Confirm that takes the focus, would take away the preview Enter drew
+    // and the click with it.
+    $("#dialogBody").on("change", ".copyFrom, .copyWithManual", copyPickerChanged);
+    $("#dialogBody").on("input", ".copyName", copyPickerChanged);
     $("#dialogBody").on("click", ".copyPreviewBtn", copyRunPreview);
     $("#dialogBody").on("keydown", ".copyName", function (ev) {
         if (keyComposing(ev)) return;
@@ -2233,10 +2289,11 @@ $(function () {
         const dupes = adopt ? adoptDuplicateSpellings(entriesViewCache, [ip]) : [];
         const send = function () {
             $btn.prop("disabled", true);
+            const seq = dialogSeq;
             apiPost(adopt ? "./api/adopt" : "./api/release", adopt ? plainAdoptParams(rule, cidr, ip, dupes) : { rule_id: rule, cidrs: cidr },
                 resp => followJob(resp.job, title, { ruleName: ruleNameOf, asked: [cidr] }),
                 adopt ? "Adopt failed" : "Release failed",
-                () => { $btn.prop("disabled", false); if (ask) closeDialog(); });
+                () => { $btn.prop("disabled", false); if (ask && seq === dialogSeq) closeDialog(); });
         };
         const ask = adopt ? plainAdoptDialog(cidr, dupes) : null;
         if (ask) openDialog(title, ask, "Adopt", send); else send();

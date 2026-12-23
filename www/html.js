@@ -30,6 +30,31 @@ function keyComposing(ev) {
     return !!(e && (e.isComposing || e.keyCode === 229));
 }
 
+function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+
+// How each word of the status vocabulary (nav.js STATE_LEVEL) looks in a
+// Status cell: the class that colours it, its icon, and what it says.
+const STATE_CELL = {
+    ok: ["status-ok", "check circle", "ok"],
+    grace: ["status-grace", "hourglass half", "grace"],
+    stale: ["status-stale", "hourglass half", "stale"],
+    blocked: ["status-blocked", "ban", "blocked"],
+    failed: ["status-error", "times circle", "failed"],
+    error: ["status-error", "times circle", "error"],
+    offline: ["status-offline", "power off", "offline"],
+    pending: ["status-pending", "clock outline", "pending"],
+};
+
+// {cls, label} of a state; text, when given, says it in other words. An icon
+// and its word are one unit: the Status column is narrow enough that
+// "offline" and "unresolved" were breaking between the two, leaving the icon
+// stranded on its own line. Anything appended after the label (the stale
+// age) is free to wrap.
+function stateCell(state, text) {
+    const c = STATE_CELL[state] || STATE_CELL.pending;
+    return { cls: c[0], label: '<span class="statusLabel"><i class="' + c[1] + ' icon"></i> ' + esc(text || c[2]) + "</span>" };
+}
+
 if (typeof module !== "undefined" && module.exports) {
-    module.exports = { esc, noteText, keyComposing };
+    module.exports = { esc, noteText, keyComposing, plural, STATE_CELL, stateCell };
 }

@@ -64,12 +64,15 @@ function worstState(states) {
 
 // The state of a set of states, as one aggregate shows it (a template row
 // in a sources table): the worst of them, except that offline counts only
-// when every state is offline. Red, amber and pending still win as in
-// worstState. Returned as given; null for none.
+// when every state is offline, and pending wins over ok: a source no cycle
+// has checked yet must not hide behind the ones that are fine. Returned as
+// given; null for none.
 function aggregateState(states) {
     const list = states || [];
     const others = list.filter(s => stateLevel(s) !== "offline");
-    return worstState(others.length > 0 ? others : list);
+    const worst = worstState(others.length > 0 ? others : list);
+    if (worst !== null && stateLevel(worst) === "green") return others.find(s => stateLevel(s) === "pending") || worst;
+    return worst;
 }
 
 function hasSources(cfg) {
@@ -84,43 +87,20 @@ function anyNonEmpty(m) {
     });
 }
 
-// The source an Errors entry of a ReconcileResult belongs to, or null when no
-// source accounts for it (an add or remove Zoraxy refused, a missing template,
-// a cycle). The reconciler words them (reconciler.go):
-//   "resolve <fqdn>: …"   an FQDN's lookup failed, in or out of its grace window
-//   "provider <id>: …"    a provider's fetch failed or was blocked
-//   a static's own error  the same text as its Statics entry
-// Such an entry is already the state of its row (grace, stale, blocked, …),
-// so it is counted there, and only there.
-function errorOwner(msg, result) {
-    const m = String(msg == null ? "" : msg);
-    const r = result || {};
-    let x = /^resolve (\S+): /.exec(m);
-    if (x) return { kind: "fqdn", value: x[1] };
-    x = /^provider (\S+): /.exec(m);
-    if (x && (r.Providers || []).some(p => p.id === x[1])) return { kind: "provider", value: x[1] };
-    const s = (r.Statics || []).find(st => st.error && st.error === m);
-    if (s) return { kind: "static", value: s.cidr };
-    return null;
-}
+// The errors of a result, as the reconciler describes them (reconciler.go
+// ErrorDetail): text; kind ("fqdn", "provider", "static") and owner when a
+// source accounts for it; note when it reports rather than faults (a template
+// chain too deep, still applied in full); cycle, the templates of a cycle.
+// An owned error is already the state of its source's row (grace, stale,
+// blocked, …), so it is counted there, and only there.
+function errorDetails(result) { return (result && result.ErrorDetails) || []; }
 
-// An Errors entry that reports rather than faults. The reconciler words the
-// over-deep template chain "templates nested deeper than N (applied in
-// full)" (reconciler.go flattenErrors): every template is still applied, so
-// nothing is missing from the whitelist, and the entry is a note for the
-// operator, not a failure. A cycle stays a fault: the graph itself is broken
-// and only a hand edit can have made it.
-const INFORMATIONAL_ERROR = /^templates nested deeper than \d+ \(applied in full\)$/;
-
-// The Errors entries of a result that no source owns, in order, each
-// {text, fault}: what the rule header lists under its summary. The one
-// classification the sidebar dot and the header's "N sync errors" count
-// share, so the two always agree.
+// The errors of a result that no source owns, in order, each {text, fault}:
+// what the rule header lists under its summary. The one classification the
+// sidebar dot and the header's "N sync errors" count share, so the two always
+// agree.
 function unownedErrors(result) {
-    if (!result) return [];
-    return (result.Errors || [])
-        .filter(m => !errorOwner(m, result))
-        .map(m => ({ text: String(m), fault: !INFORMATIONAL_ERROR.test(String(m)) }));
+    return errorDetails(result).filter(e => !e.kind).map(e => ({ text: String(e.text), fault: !e.note }));
 }
 
 // Whether an FQDN with a failed lookup is still held: inside its grace window,
@@ -154,9 +134,8 @@ function ruleDotFromResult(result, cfgRule) {
     const levels = [];
     if (result.ListFailed) levels.push("red");
     unownedErrors(result).forEach(e => { if (e.fault) levels.push("red"); });
-    (result.Errors || []).forEach(m => {
-        const owner = errorOwner(m, result);
-        if (owner && owner.kind === "fqdn" && !fqdnHeld(owner.value, result)) levels.push("red");
+    errorDetails(result).forEach(e => {
+        if (e.kind === "fqdn" && !fqdnHeld(e.owner, result)) levels.push("red");
     });
     (result.Providers || []).forEach(p => {
         if (p.blocked) levels.push("amber");
@@ -241,13 +220,13 @@ function rememberedRuleTab(storage, id) {
     return Object.prototype.hasOwnProperty.call(tabs, id) && tabs[id] === "whitelist" ? "whitelist" : "sources";
 }
 
-// The route to show: a rule route without a tab takes the remembered one
-// (Sources shows as tab null, so #rule/<id> keeps its meaning); an explicit
-// tab wins and is remembered. Any other route is returned as it is.
+// The route to show: a rule route without a tab takes the remembered one,
+// written out, so each tab has one address; an explicit tab wins and is
+// remembered. Any other route is returned as it is.
 function ruleRouteWithTab(route, storage) {
     if (!route || route.kind !== "rule" || route.id === null) return route;
     if (route.tab === null || route.tab === undefined) {
-        return rememberedRuleTab(storage, route.id) === "whitelist" ? Object.assign({}, route, { tab: "whitelist" }) : route;
+        return Object.assign({}, route, { tab: rememberedRuleTab(storage, route.id) });
     }
     const tab = route.tab === "whitelist" ? "whitelist" : "sources";
     const tabs = readRuleTabs(storage);
@@ -360,7 +339,7 @@ function sidebarModel(state, rules, now) {
         all.push({ id: c.rule_id, name: c.rule_id });
     });
 
-    const model = { rules: [], idle: [], templates: [], lastRun: null, nextIn: null };
+    const model = Object.assign({ rules: [], idle: [], templates: [] }, syncTiming(state, now));
     all.forEach(r => {
         const cfg = cfgRules.find(c => c.rule_id === r.id);
         const res = results.find(x => x.RuleID === r.id);
@@ -373,20 +352,27 @@ function sidebarModel(state, rules, now) {
     });
     model.templates = templates.map(t => ({ id: t.id, name: t.name, usage: templateUsageLabel(t.id, templates, cfgRules) }));
 
-    const t = state && state.last_run ? new Date(state.last_run) : null;
-    if (t && !isNaN(t.getTime())) {
-        model.lastRun = pad2(t.getHours()) + ":" + pad2(t.getMinutes());
-        if (state.interval_seconds > 0) {
-            const at = now === undefined ? Date.now() : now;
-            model.nextIn = Math.max(0, Math.ceil((t.getTime() + state.interval_seconds * 1000 - at) / 1000));
-        }
-    }
     return model;
 }
 
-function footerText(model) {
-    if (!model || !model.lastRun) return "No sync yet";
-    return "Synced " + model.lastRun + (model.nextIn === null ? "" : " · next in " + model.nextIn + "s");
+// When the last sync ran ("14:02", null before the first) and in how many
+// seconds the next one is due (null without an interval). Apart from the
+// model, because the footer's countdown asks for it every second.
+function syncTiming(state, now) {
+    const timing = { lastRun: null, nextIn: null };
+    const t = state && state.last_run ? new Date(state.last_run) : null;
+    if (!t || isNaN(t.getTime())) return timing;
+    timing.lastRun = pad2(t.getHours()) + ":" + pad2(t.getMinutes());
+    if (state.interval_seconds > 0) {
+        const at = now === undefined ? Date.now() : now;
+        timing.nextIn = Math.max(0, Math.ceil((t.getTime() + state.interval_seconds * 1000 - at) / 1000));
+    }
+    return timing;
+}
+
+function footerText(timing) {
+    if (!timing || !timing.lastRun) return "No sync yet";
+    return "Synced " + timing.lastRun + (timing.nextIn === null ? "" : " · next in " + timing.nextIn + "s");
 }
 
 // --- rendering ------------------------------------------------------------------
@@ -489,42 +475,11 @@ function renderTemplateItems(model, route) {
         '<i class="violet clone outline icon"></i>', t.name, t.usage)).join("");
 }
 
-// The page shown, for the compact sidebar of a narrow frame: what kind of
-// page, and its name with the mark the full sidebar gives it (a rule's dot, a
-// template's icon). An empty section's page is named by its section: the
-// page and the list item already say it has nothing in it. Empty until the
-// route is known.
-function renderNavCurrent(model, route) {
-    if (!route) return "";
-    let kicker, lead, name;
-    if (route.kind === "rule") {
-        const r = [].concat((model && model.rules) || [], (model && model.idle) || []).find(x => x.id === route.id);
-        kicker = route.id === null ? "Section" : "Access rule";
-        lead = r && r.dot && !((model && model.idle) || []).includes(r) ? dotHTML(r.dot) : "";
-        name = route.id === null ? "Access rules" : r ? r.name : route.id;
-    } else if (route.kind === "template") {
-        const t = ((model && model.templates) || []).find(x => x.id === route.id);
-        kicker = route.id === null ? "Section" : "Template";
-        lead = '<i class="violet clone outline icon"></i>';
-        name = route.id === null ? "Templates" : t ? t.name : route.id;
-    } else if (route.kind === "io") {
-        kicker = "Plugin";
-        lead = '<i class="exchange icon"></i>';
-        name = "Import / export";
-    } else {
-        kicker = "Plugin";
-        lead = '<i class="cog icon"></i>';
-        name = "Settings";
-    }
-    return '<div class="navCurrentKicker muted">' + kicker + "</div>" +
-        '<div class="navCurrentName">' + lead + '<span class="navName">' + escNav(name) + "</span></div>";
-}
-
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-        SEVERITY, severityRank, stateLevel, worstState, aggregateState, errorOwner, unownedErrors, ruleDotFromResult, dotHTML,
+        SEVERITY, severityRank, stateLevel, worstState, aggregateState, STATE_LEVEL, errorDetails, unownedErrors, ruleDotFromResult, dotHTML,
         parseRoute, routeHref, resolveRoute, switcherTarget, emptyPageText,
-        sidebarModel, footerText, renderRuleItems, renderTemplateItems, renderNavCurrent, renderDotLegend,
+        sidebarModel, syncTiming, footerText, renderRuleItems, renderTemplateItems, renderDotLegend,
         ruleRouteWithTab, rememberedRuleTab, pruneRuleTabs,
     };
 }

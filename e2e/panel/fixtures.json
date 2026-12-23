@@ -1,0 +1,780 @@
+{
+ "state": {
+  "available_providers": [
+   {
+    "id": "cloudflare",
+    "name": "Cloudflare"
+   }
+  ],
+  "dns_servers": [
+   "10.0.0.53"
+  ],
+  "grace_seconds": 3600,
+  "interval_seconds": 30,
+  "last_run": "2026-12-22T22:11:50+01:00",
+  "provider_interval_seconds": 43200,
+  "results": [
+   {
+    "RuleID": "r-office",
+    "Resolved": {
+     "both.panel.test": [
+      "10.95.0.4"
+     ],
+     "office.panel.test": [
+      "10.95.0.3"
+     ],
+     "plain.panel.test": [
+      "10.95.0.5"
+     ],
+     "vpn.panel.test": [
+      "10.95.0.2"
+     ]
+    },
+    "Grace": {},
+    "Offline": {},
+    "Added": null,
+    "Removed": null,
+    "Relabelled": null,
+    "Errors": null,
+    "ErrorDetails": null,
+    "Notes": null,
+    "Providers": [],
+    "Statics": [
+     {
+      "cidr": "10.96.0.0/24",
+      "note": "Guests",
+      "blocked": false,
+      "error": ""
+     },
+     {
+      "cidr": "10.97.0.0/24",
+      "note": "",
+      "blocked": false,
+      "error": ""
+     }
+    ],
+    "Desired": {
+     "10.95.0.2/32": "vpn.panel.test",
+     "10.95.0.3/32": "office.panel.test",
+     "10.95.0.4/32": "both.panel.test",
+     "10.95.0.5/32": "plain.panel.test",
+     "10.96.0.0/24": "static",
+     "10.97.0.0/24": "static"
+    },
+    "Restored": [],
+    "ListFailed": false,
+    "IncompleteReason": ""
+   },
+   {
+    "RuleID": "r-branch",
+    "Resolved": {
+     "both.panel.test": [
+      "10.95.0.4"
+     ]
+    },
+    "Grace": {},
+    "Offline": {},
+    "Added": null,
+    "Removed": null,
+    "Relabelled": null,
+    "Errors": null,
+    "ErrorDetails": null,
+    "Notes": null,
+    "Providers": [],
+    "Statics": [],
+    "Desired": {
+     "10.95.0.4/32": "both.panel.test"
+    },
+    "Restored": [],
+    "ListFailed": false,
+    "IncompleteReason": ""
+   }
+  ],
+  "revision": "a95edc3a2b116591-10",
+  "rules": [
+   {
+    "rule_id": "r-office",
+    "templates": [
+     "t_officeaaaa"
+    ],
+    "fqdns": [
+     {
+      "name": "vpn.panel.test",
+      "note": "Milan VPN"
+     },
+     {
+      "name": "both.panel.test"
+     },
+     {
+      "name": "plain.panel.test"
+     }
+    ],
+    "static": [
+     {
+      "cidr": "10.96.0.0/24",
+      "note": "Guests"
+     }
+    ]
+   },
+   {
+    "rule_id": "r-branch",
+    "fqdns": [
+     {
+      "name": "both.panel.test"
+     }
+    ]
+   }
+  ],
+  "schema_too_new": false,
+  "templates": [
+   {
+    "id": "t_officeaaaa",
+    "name": "Office",
+    "fqdns": [
+     {
+      "name": "office.panel.test",
+      "note": "Gateway"
+     }
+    ],
+    "static": [
+     {
+      "cidr": "10.97.0.0/24"
+     }
+    ]
+   },
+   {
+    "id": "t_spareaaaaa",
+    "name": "Spare"
+   }
+  ],
+  "unroutable_cidrs": [
+   "0.0.0.0/8",
+   "127.0.0.0/8",
+   "169.254.0.0/16",
+   "192.0.2.0/24",
+   "198.51.100.0/24",
+   "203.0.113.0/24",
+   "::/128",
+   "::1/128",
+   "100::/64",
+   "2001:db8::/32"
+  ],
+  "unroutable_defaults": [
+   "0.0.0.0/8",
+   "127.0.0.0/8",
+   "169.254.0.0/16",
+   "192.0.2.0/24",
+   "198.51.100.0/24",
+   "203.0.113.0/24",
+   "::/128",
+   "::1/128",
+   "100::/64",
+   "2001:db8::/32"
+  ]
+ },
+ "rules": [
+  {
+   "id": "default",
+   "name": "Default",
+   "whitelist_enabled": false
+  },
+  {
+   "id": "r-branch",
+   "name": "Branch",
+   "whitelist_enabled": false
+  },
+  {
+   "id": "r-office",
+   "name": "Head office",
+   "whitelist_enabled": false
+  }
+ ],
+ "entries": {
+  "r-office": {
+   "rule_id": "r-office",
+   "state": "analysed",
+   "analysed": true,
+   "incomplete": false,
+   "incomplete_reason": "",
+   "entries": [
+    {
+     "ip": "10.40.0.7",
+     "canonical": "10.40.0.7/32",
+     "comment": "Printer",
+     "managed": false,
+     "owner": "",
+     "owner_kind": "",
+     "findings": [],
+     "wanted_by": "",
+     "via": [],
+     "owner_via": [],
+     "relabel_to": "",
+     "adoptable": false,
+     "static_candidate": true,
+     "not_candidate": ""
+    },
+    {
+     "ip": "10.40.0.8",
+     "canonical": "10.40.0.8/32",
+     "comment": "Scanner",
+     "managed": false,
+     "owner": "",
+     "owner_kind": "",
+     "findings": [],
+     "wanted_by": "",
+     "via": [],
+     "owner_via": [],
+     "relabel_to": "",
+     "adoptable": false,
+     "static_candidate": true,
+     "not_candidate": ""
+    },
+    {
+     "ip": "10.95.0.2/32",
+     "canonical": "10.95.0.2/32",
+     "comment": "fqdn-sync:vpn.panel.test",
+     "managed": true,
+     "owner": "vpn.panel.test",
+     "owner_kind": "fqdn",
+     "findings": [],
+     "wanted_by": "vpn.panel.test",
+     "via": [
+      "rule"
+     ],
+     "owner_via": [],
+     "relabel_to": "",
+     "adoptable": false,
+     "static_candidate": false,
+     "not_candidate": ""
+    },
+    {
+     "ip": "10.95.0.3/32",
+     "canonical": "10.95.0.3/32",
+     "comment": "fqdn-sync:office.panel.test",
+     "managed": true,
+     "owner": "office.panel.test",
+     "owner_kind": "fqdn",
+     "findings": [],
+     "wanted_by": "office.panel.test",
+     "via": [
+      "Office"
+     ],
+     "owner_via": [],
+     "relabel_to": "",
+     "adoptable": false,
+     "static_candidate": false,
+     "not_candidate": ""
+    },
+    {
+     "ip": "10.95.0.4/32",
+     "canonical": "10.95.0.4/32",
+     "comment": "fqdn-sync:both.panel.test",
+     "managed": true,
+     "owner": "both.panel.test",
+     "owner_kind": "fqdn",
+     "findings": [],
+     "wanted_by": "both.panel.test",
+     "via": [
+      "rule"
+     ],
+     "owner_via": [],
+     "relabel_to": "",
+     "adoptable": false,
+     "static_candidate": false,
+     "not_candidate": ""
+    },
+    {
+     "ip": "10.95.0.5/32",
+     "canonical": "10.95.0.5/32",
+     "comment": "fqdn-sync:plain.panel.test",
+     "managed": true,
+     "owner": "plain.panel.test",
+     "owner_kind": "fqdn",
+     "findings": [],
+     "wanted_by": "plain.panel.test",
+     "via": [
+      "rule"
+     ],
+     "owner_via": [],
+     "relabel_to": "",
+     "adoptable": false,
+     "static_candidate": false,
+     "not_candidate": ""
+    },
+    {
+     "ip": "10.96.0.0/24",
+     "canonical": "10.96.0.0/24",
+     "comment": "fqdn-sync:static",
+     "managed": true,
+     "owner": "static",
+     "owner_kind": "static",
+     "findings": [],
+     "wanted_by": "static",
+     "via": [
+      "rule"
+     ],
+     "owner_via": [],
+     "relabel_to": "",
+     "adoptable": false,
+     "static_candidate": false,
+     "not_candidate": ""
+    },
+    {
+     "ip": "10.97.0.0/24",
+     "canonical": "10.97.0.0/24",
+     "comment": "fqdn-sync:static",
+     "managed": true,
+     "owner": "static",
+     "owner_kind": "static",
+     "findings": [],
+     "wanted_by": "static",
+     "via": [
+      "Office"
+     ],
+     "owner_via": [],
+     "relabel_to": "",
+     "adoptable": false,
+     "static_candidate": false,
+     "not_candidate": ""
+    }
+   ],
+   "countries": [
+    {
+     "cc": "it",
+     "comment": "Home"
+    }
+   ]
+  },
+  "r-branch": {
+   "rule_id": "r-branch",
+   "state": "analysed",
+   "analysed": true,
+   "incomplete": false,
+   "incomplete_reason": "",
+   "entries": [
+    {
+     "ip": "10.95.0.4/32",
+     "canonical": "10.95.0.4/32",
+     "comment": "fqdn-sync:both.panel.test",
+     "managed": true,
+     "owner": "both.panel.test",
+     "owner_kind": "fqdn",
+     "findings": [],
+     "wanted_by": "both.panel.test",
+     "via": [
+      "rule"
+     ],
+     "owner_via": [],
+     "relabel_to": "",
+     "adoptable": false,
+     "static_candidate": false,
+     "not_candidate": ""
+    }
+   ],
+   "countries": []
+  },
+  "default": {
+   "rule_id": "default",
+   "state": "no_sources",
+   "analysed": false,
+   "incomplete": false,
+   "incomplete_reason": "",
+   "entries": [],
+   "countries": []
+  }
+ },
+ "previews": {
+  "sources_remove": {
+   "revision": "a95edc3a2b116591-10",
+   "rules": [
+    {
+     "rule_id": "r-office",
+     "added": [],
+     "removed": [
+      "10.95.0.2/32"
+     ],
+     "entries_after": 7,
+     "removals_suspended": false,
+     "unresolved_fqdns": [],
+     "unpredictable": [],
+     "adoptable": [],
+     "pending_removals": [],
+     "held_by_grace": []
+    }
+   ],
+   "no_whitelist_change": false
+  },
+  "adopt_manual": {
+   "revision": "a95edc3a2b116591-10",
+   "rules": [
+    {
+     "rule_id": "r-office",
+     "added": [],
+     "removed": [],
+     "entries_after": 8,
+     "removals_suspended": false,
+     "unresolved_fqdns": [],
+     "unpredictable": [],
+     "adoptable": [
+      {
+       "cidr": "10.40.0.7/32",
+       "stored": "10.40.0.7",
+       "comment": "Printer"
+      }
+     ],
+     "pending_removals": [],
+     "held_by_grace": []
+    }
+   ],
+   "no_whitelist_change": true,
+   "copy": {
+    "added": {
+     "templates": [],
+     "fqdns": [],
+     "providers": [],
+     "static": [
+      {
+       "cidr": "10.40.0.7/32",
+       "note": "Printer"
+      }
+     ]
+    },
+    "already_present": {
+     "templates": [],
+     "fqdns": [],
+     "providers": [],
+     "static": []
+    },
+    "note_conflicts": [],
+    "skipped": [],
+    "shortened_notes": []
+   },
+   "entries": "e7491c3fbf73442247d0733a1a107507b4a8d3670015451d15d03e9660c90a41"
+  },
+  "attach": {
+   "revision": "a95edc3a2b116591-10",
+   "rules": [],
+   "no_whitelist_change": true,
+   "duplicates": [],
+   "note_differs": []
+  },
+  "detach": {
+   "revision": "a95edc3a2b116591-10",
+   "rules": [
+    {
+     "rule_id": "r-office",
+     "added": [],
+     "removed": [
+      "10.95.0.3/32",
+      "10.97.0.0/24"
+     ],
+     "entries_after": 6,
+     "removals_suspended": false,
+     "unresolved_fqdns": [],
+     "unpredictable": [],
+     "adoptable": [],
+     "pending_removals": [],
+     "held_by_grace": []
+    }
+   ],
+   "no_whitelist_change": false
+  },
+  "source_add": {
+   "revision": "a95edc3a2b116591-10",
+   "rules": [],
+   "no_whitelist_change": true
+  },
+  "copy_sources": {
+   "revision": "a95edc3a2b116591-10",
+   "rules": [
+    {
+     "rule_id": "r-branch",
+     "added": [
+      "10.95.0.2/32",
+      "10.95.0.3/32",
+      "10.95.0.5/32",
+      "10.96.0.0/24",
+      "10.97.0.0/24"
+     ],
+     "removed": [],
+     "entries_after": 6,
+     "removals_suspended": false,
+     "unresolved_fqdns": [],
+     "unpredictable": [],
+     "adoptable": [],
+     "pending_removals": [],
+     "held_by_grace": []
+    }
+   ],
+   "no_whitelist_change": false,
+   "copy": {
+    "added": {
+     "templates": [
+      "t_officeaaaa"
+     ],
+     "fqdns": [
+      {
+       "name": "vpn.panel.test",
+       "note": "Milan VPN"
+      },
+      {
+       "name": "plain.panel.test"
+      }
+     ],
+     "providers": [],
+     "static": [
+      {
+       "cidr": "10.96.0.0/24",
+       "note": "Guests"
+      }
+     ]
+    },
+    "already_present": {
+     "templates": [],
+     "fqdns": [
+      {
+       "name": "both.panel.test"
+      }
+     ],
+     "providers": [],
+     "static": []
+    },
+    "note_conflicts": [],
+    "skipped": [],
+    "shortened_notes": []
+   }
+  },
+  "template_from_rule": {
+   "revision": "a95edc3a2b116591-10",
+   "rules": [],
+   "no_whitelist_change": true,
+   "copy": {
+    "added": {
+     "templates": [
+      "t_officeaaaa"
+     ],
+     "fqdns": [
+      {
+       "name": "vpn.panel.test",
+       "note": "Milan VPN"
+      },
+      {
+       "name": "both.panel.test"
+      },
+      {
+       "name": "plain.panel.test"
+      }
+     ],
+     "providers": [],
+     "static": [
+      {
+       "cidr": "10.96.0.0/24",
+       "note": "Guests"
+      }
+     ]
+    },
+    "already_present": {
+     "templates": [],
+     "fqdns": [],
+     "providers": [],
+     "static": []
+    },
+    "note_conflicts": [],
+    "skipped": [],
+    "shortened_notes": []
+   }
+  },
+  "unpack": {
+   "revision": "a95edc3a2b116591-10",
+   "rules": [],
+   "no_whitelist_change": true,
+   "copy": {
+    "added": {
+     "templates": [],
+     "fqdns": [
+      {
+       "name": "office.panel.test",
+       "note": "Gateway"
+      }
+     ],
+     "providers": [],
+     "static": [
+      {
+       "cidr": "10.97.0.0/24"
+      }
+     ]
+    },
+    "already_present": {
+     "templates": [],
+     "fqdns": [],
+     "providers": [],
+     "static": []
+    },
+    "note_conflicts": [],
+    "skipped": [],
+    "shortened_notes": []
+   }
+  },
+  "sources_to_template": {
+   "revision": "a95edc3a2b116591-10",
+   "rules": [],
+   "no_whitelist_change": true,
+   "copy": {
+    "added": {
+     "templates": [],
+     "fqdns": [
+      {
+       "name": "vpn.panel.test",
+       "note": "Milan VPN"
+      }
+     ],
+     "providers": [],
+     "static": []
+    },
+    "already_present": {
+     "templates": [],
+     "fqdns": [],
+     "providers": [],
+     "static": []
+    },
+    "note_conflicts": [],
+    "skipped": [],
+    "shortened_notes": []
+   }
+  }
+ },
+ "importPreview": {
+  "revision": "a95edc3a2b116591-10",
+  "rules": [],
+  "no_whitelist_change": true,
+  "import": {
+   "templates": [
+    {
+     "file_id": "t_officeaaaa",
+     "name": "Office",
+     "outcome": "identical",
+     "id": "t_officeaaaa",
+     "new_name": ""
+    },
+    {
+     "file_id": "t_spareaaaaa",
+     "name": "Spare",
+     "outcome": "identical",
+     "id": "t_spareaaaaa",
+     "new_name": ""
+    },
+    {
+     "file_id": "t_neweraaaaa",
+     "name": "Newer",
+     "outcome": "added",
+     "id": "t_neweraaaaa",
+     "new_name": ""
+    }
+   ],
+   "rule": null,
+   "kept": null,
+   "settings": [],
+   "skipped": [],
+   "shortened_notes": []
+  },
+  "file_hash": "f54d45ce7ab24e398d024992ad412389d177c21a23c016bad51fc8a02b1d3278",
+  "params_hash": "74e74e29f7034529087cb1de4933ad9c89fea1ca4dcc5ccc8467a495de13ce9e"
+ },
+ "file": {
+  "format": "fqdn-whitelist-sync-export",
+  "version": 1,
+  "schema": 4,
+  "exported_at": "2026-12-22T22:11:50+01:00",
+  "scope": "all",
+  "settings": {
+   "interval_seconds": 30,
+   "dns_servers": [
+    "10.0.0.53"
+   ],
+   "grace_seconds": 3600,
+   "unroutable_cidrs": [
+    "0.0.0.0/8",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "192.0.2.0/24",
+    "198.51.100.0/24",
+    "203.0.113.0/24",
+    "::/128",
+    "::1/128",
+    "100::/64",
+    "2001:db8::/32"
+   ],
+   "provider_interval_seconds": 43200
+  },
+  "templates": [
+   {
+    "id": "t_officeaaaa",
+    "name": "Office",
+    "fqdns": [
+     {
+      "name": "office.panel.test",
+      "note": "Gateway"
+     }
+    ],
+    "static": [
+     {
+      "cidr": "10.97.0.0/24"
+     }
+    ]
+   },
+   {
+    "id": "t_spareaaaaa",
+    "name": "Spare"
+   },
+   {
+    "id": "t_neweraaaaa",
+    "name": "Newer",
+    "fqdns": [
+     {
+      "name": "newer.panel.test"
+     }
+    ]
+   }
+  ],
+  "rules": [
+   {
+    "rule_id": "r-office",
+    "name": "Head office",
+    "templates": [
+     "t_officeaaaa"
+    ],
+    "fqdns": [
+     {
+      "name": "vpn.panel.test",
+      "note": "Milan VPN"
+     },
+     {
+      "name": "both.panel.test"
+     },
+     {
+      "name": "plain.panel.test"
+     }
+    ],
+    "providers": [],
+    "static": [
+     {
+      "cidr": "10.96.0.0/24",
+      "note": "Guests"
+     }
+    ]
+   },
+   {
+    "rule_id": "r-branch",
+    "name": "Branch",
+    "templates": [],
+    "fqdns": [
+     {
+      "name": "both.panel.test"
+     }
+    ],
+    "providers": [],
+    "static": []
+   }
+  ]
+ }
+}

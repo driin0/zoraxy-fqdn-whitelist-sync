@@ -176,7 +176,7 @@ const NEW_TEMPLATE_VALUE = "+new";
 
 const SRC_KIND = { fqdn: "FQDN", provider: "Provider", static: "Static" };
 
-function cpPlural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+const cpPlural = (n, one, many) => (cpDeps ? cpDeps.plural : plural)(n, one, many);
 
 // The templates the dialog's picker offers ([{value, text}]). Add: every
 // template but the owner itself (selfId, a template owner's id). Move: only

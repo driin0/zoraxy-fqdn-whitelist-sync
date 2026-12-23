@@ -91,8 +91,8 @@
         #fqdnTable td .graceNote { color: var(--text_color_secondary, #888); font-size: 0.9em; }
         /* A note is free text: a long word breaks instead of widening its table. */
         .graceNote, #dialogBody .muted, .importRuleTable .muted { overflow-wrap: anywhere; }
-        .noteEditor { display: inline-flex; flex-wrap: wrap; gap: 0.4em; align-items: center; max-width: 100%; }
-        .noteEditor .noteInput { min-width: 14em; max-width: 100%; }
+        .noteEditor { display: flex; flex-wrap: wrap; gap: 0.4em; align-items: center; margin-top: 0.3em; }
+        .noteEditor > .ui.input { flex: 1 1 12em; min-width: 0; max-width: 40em; }
         /* Semantic paints the text selected in a field near-black on grey, and
            Zoraxy's dark sheet leaves it so (#ffffff on #2f5f9e: 6.46). */
         html body.darkTheme input::selection, html body.darkTheme textarea::selection { background-color: #2f5f9e; color: #ffffff; }
@@ -146,18 +146,18 @@
            frame gives the group the whole line and wraps "or" and the
            picker onto the next, "or" first. */
         .addBox { margin-bottom: 1.2em; }
-        .addLine { display: flex; gap: 0.5em; align-items: stretch; flex-wrap: wrap; }
+        .addLine { display: flex; gap: 0.5em 1em; align-items: stretch; flex-wrap: wrap; }
         .addLine > .addGroup { display: flex; gap: 0; align-items: stretch; flex: 1 1 28em; min-width: 0; }
         .addGroup > #sourceInput { flex: 3 1 14em; min-width: 0; }
         .addGroup > #sourceNoteInput { flex: 2 1 9em; min-width: 0; }
-        .addGroup > .ui.button, .addLine > .ui.button { margin: 0; white-space: nowrap; flex: 0 0 auto; }
+        .addGroup > .ui.button, .addAlt > .ui.button { margin: 0; white-space: nowrap; flex: 0 0 auto; }
         html body .ui.form .addGroup > #sourceInput { border-top-right-radius: 0; border-bottom-right-radius: 0; }
         html body .ui.form .addGroup > #sourceNoteInput { border-radius: 0; margin-left: -1px; }
         html body .ui.form .addGroup > #addSourceBtn { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; }
         /* The focused field's border is drawn over its neighbours'. */
         .addGroup > :focus { position: relative; z-index: 1; }
-        .addLine > .addOr { align-self: center; flex: 0 0 auto; margin: 0 0.5em; }
-        @media (max-width: 700px) { .addLine > .addGroup { flex-basis: 100%; } .addLine > .addOr { margin: 0 0.5em 0 0; } }
+        .addLine > .addAlt { display: flex; gap: 1em; align-items: center; flex: 0 0 auto; }
+        @media (max-width: 700px) { .addLine > .addGroup { flex-basis: 100%; } }
         .addBox .addHint { margin-top: 0.4em; }
         .ruleTabs.ui.menu { margin-top: 0; }
 
@@ -456,6 +456,9 @@
         .settingsActions { display: flex; align-items: center; gap: 0.6em; }
         .settingsActions > .ui.button { margin: 0; }
         .settingsUnsaved { font-weight: bold; }
+        /* Zoraxy's dark theme takes every segment's border off (measured
+           transparent on its own ground, v3.3.5): the headings part the groups
+           there, as on Zoraxy's own pages. */
         .settingsGroup.ui.segment > h3.ui.header { margin-bottom: 0.9em; }
         .ui.form .settingField { display: grid; grid-template-columns: 13em minmax(0, 1fr); gap: 0.4em 1em; align-items: start; }
         .ui.form .settingField > label { padding-top: 0.7em; }
@@ -475,6 +478,8 @@
         .importSteps { list-style: none; margin: 0 0 1em; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5em; }
         .importSteps > .importStep { display: inline-flex; align-items: center; gap: 0.3em; padding: 0.4em 0.8em; font-size: 0.85em; line-height: 1; border-radius: 0.28rem; }
         .importSteps > .importStep > .icon { margin: 0; height: auto; }
+        /* Written long to outrank darktheme.css's strongest selectors (0,3,3),
+           as every colour of the panel's must (TestPanelColoursPassContrast). */
         html body ol.importSteps > li.importStep:not(.current),
         html body ol.importSteps > li.importStep.current { border: 1px solid var(--fqdn-edge, #8a8a8a); }
         html body ol.importSteps > li.importStep.current { font-weight: bold; background-color: var(--fqdn-badge, #e8e8e8); color: var(--fqdn-badge-ink, #212121); }
@@ -545,8 +550,13 @@
         body .ui.segment.fqdnDialog {
             position: absolute; left: 50%; transform: translateX(-50%);
             width: 620px; max-width: calc(100% - 2em);
-            margin: 0; overflow-y: auto; z-index: 1001;
+            margin: 0; z-index: 1001;
+            display: flex; flex-direction: column;
         }
+        /* The body scrolls between the title and the buttons. Its padding, taken
+           back by the margin, leaves room for the focus rings it would clip. */
+        .fqdnDialog > #dialogTitle, .fqdnDialog > .fqdnDialogActions { flex: 0 0 auto; }
+        .fqdnDialog > #dialogBody { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0 -1em; padding: 4px 1em; }
         body .ui.segment.fqdnDialog[hidden] { display: none; }
         body .ui.segment.fqdnDialog:focus { outline: none; }
         /* The links of a refused delete (who still uses the template): on the
@@ -690,7 +700,6 @@
            in the tables, the sidebar and the pickers' menus and boxes. */
         body .ui.table i.violet.clone.icon,
         body .fqdnSidebar .ui.menu .item:not(.active) > i.violet.clone.icon,
-        body .fqdnSidebar .navCurrent i.violet.clone.icon,
         body .ui.dropdown .menu > .item > i.violet.clone.icon,
         body .ui.dropdown > .text > i.violet.clone.icon { color: var(--fqdn-template, #6435c9) !important; }
         /* The entries filter: the pressed button is a darker blue than
@@ -729,16 +738,10 @@
 
         /* --- Narrow frames -----------------------------------------------------
            Below 760 px of frame width the columns stack and the sidebar turns
-           compact: the page shown, then a Rules / Templates / Settings
-           switcher that opens one list in place (router.js applyNavOpen). The
-           add box, the tabs and the filter wrap; a table wider than its box
+           compact: a Rules / Templates / Settings / Import switcher that opens
+           one list in place (router.js applyNavOpen). The add box, the tabs and the filter wrap; a table wider than its box
            scrolls inside it (app.js markScrollingTables). */
         .navCompact { display: none; }
-        .navCurrent { margin-bottom: 0.5em; }
-        .navCurrentKicker { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.04em; }
-        .navCurrentName { display: flex; align-items: center; gap: 0.5em; font-weight: bold; font-size: 1.1em; }
-        .navCurrentName > .navDot, .navCurrentName > i.icon { margin: 0; flex: 0 0 auto; }
-        .navCurrentName > .navName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0.15em 0; margin: -0.15em 0; }
         .navSwitch.ui.menu { margin: 0 0 0.6em; }
         /* Positioned, so the visually hidden "Actions" in a header cell is
            contained (and clipped) by the box: left out, it widened the whole
@@ -917,11 +920,10 @@
                  and the browser history work as they do on any page. -->
             <div class="four wide column">
                 <nav class="fqdnSidebar" aria-label="Plugin navigation">
-                    <!-- A narrow frame only: the page shown, then a switcher
-                         that opens the rules or the templates list in place
-                         (router.js applyNavOpen). -->
+                    <!-- A narrow frame only: a switcher that opens the rules or
+                         the templates list in place (router.js applyNavOpen).
+                         The page under it carries its own name. -->
                     <div class="navCompact">
-                        <div class="navCurrent" id="navCurrent"></div>
                         <div class="ui four item secondary pointing menu navSwitch">
                             <a class="item" href="#" role="button" id="navSwitchRules" aria-expanded="false" aria-controls="navRules">Rules</a>
                             <a class="item" href="#" role="button" id="navSwitchTemplates" aria-expanded="false" aria-controls="navTemplates">Templates</a>
@@ -995,6 +997,8 @@
                                     <input type="text" id="sourceNoteInput" placeholder="Note (optional)" aria-label="Note (optional)" disabled>
                                     <button class="ui green button" id="addSourceBtn">Add</button>
                                 </div>
+                                <!-- One item of the row: "or" wraps with what it introduces. -->
+                                <div class="addAlt">
                                 <div class="addOr muted">or</div>
                                 <!-- Semantic never initialises a control on its own: app.js does,
                                      with an action that attaches the item picked. -->
@@ -1002,6 +1006,7 @@
                                     <span class="text">Attach template or provider</span>
                                     <i class="dropdown icon"></i>
                                     <div class="menu" id="attachMenu"></div>
+                                </div>
                                 </div>
                             </div>
                             <p class="muted addHint">A hostname is re-resolved on its own timer; an IP or CIDR is added as a static address.</p>

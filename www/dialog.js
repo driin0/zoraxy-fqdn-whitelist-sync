@@ -27,6 +27,10 @@
 // Room between the dialog and the edges of the band, so a tall dialog does not
 // start flush under the parent's window edge (or Zoraxy's header).
 const DIALOG_MARGIN = 16;
+// The dialog is no taller than the band, so its title and its buttons are both
+// on screen and the body scrolls between them (index.html .fqdnDialog); but
+// never squeezed below this, where nothing of the body would be left.
+const DIALOG_MIN_HEIGHT = 240;
 // Scrolled almost past the frame, the band is a sliver. A dialog needs room:
 // give back a usable band inside the frame rather than nine pixels.
 const DIALOG_MIN_BAND = 200;
@@ -37,6 +41,8 @@ const DIALOG_MIN_BAND = 200;
 //
 //   frameTop      the frame's top edge in the parent's viewport (negative
 //                 once the parent has scrolled past it)
+//   parentTop     where the parent's viewport is free: the bottom of Zoraxy's
+//                 fixed menu bar, drawn over the frame once the page scrolls
 //   parentHeight  the parent window's inner height
 //   viewHeight    this document's viewport: the frame's own box
 //   scrollY       this document's scroll offset (0 while the floor holds)
@@ -48,6 +54,7 @@ function frameGeometry(win) {
         return {
             fromParent: true,
             frameTop: frame.getBoundingClientRect().top,
+            parentTop: parentBarBottom(win.parent),
             parentHeight: win.parent.innerHeight,
             viewHeight: win.innerHeight,
             scrollY: win.scrollY || 0,
@@ -55,6 +62,14 @@ function frameGeometry(win) {
     } catch (e) {
         return own;
     }
+}
+
+// The bottom edge of the parent's fixed menu bar (.menubar, 53px on Zoraxy
+// v3.3.5 and v3.3.6-rc1), 0 for a parent without one or whose bar scrolls away.
+function parentBarBottom(parent) {
+    const bar = parent.document && parent.document.querySelector(".menubar");
+    if (!bar || parent.getComputedStyle(bar).position !== "fixed") return 0;
+    return Math.max(0, bar.getBoundingClientRect().bottom);
 }
 
 function clampTo(v, lo, hi) { return Math.max(lo, Math.min(v, hi)); }
@@ -65,7 +80,7 @@ function clampTo(v, lo, hi) { return Math.max(lo, Math.min(v, hi)); }
 function visibleBand(g) {
     let top, bottom;
     if (g.fromParent) {
-        top = clampTo(-g.frameTop, 0, g.viewHeight);
+        top = clampTo((g.parentTop || 0) - g.frameTop, 0, g.viewHeight);
         bottom = clampTo(g.parentHeight - g.frameTop, top, g.viewHeight);
         if (bottom - top < DIALOG_MIN_BAND) {
             top = Math.max(0, bottom - DIALOG_MIN_BAND);
@@ -100,10 +115,10 @@ function contentHeight(containerBottom, viewHeight) {
     return Math.max(Math.ceil(containerBottom), viewHeight);
 }
 
-// Never taller than that document, margins included: the rest scrolls
-// inside the box.
-function dialogMaxHeight(docHeight) {
-    return Math.max(0, docHeight - 2 * DIALOG_MARGIN);
+// Never taller than the band (DIALOG_MIN_HEIGHT at least) nor than that
+// document, margins included: the rest scrolls inside the box.
+function dialogMaxHeight(docHeight, bandHeight) {
+    return Math.max(0, Math.min(docHeight - 2 * DIALOG_MARGIN, Math.max(bandHeight - 2 * DIALOG_MARGIN, DIALOG_MIN_HEIGHT)));
 }
 
 // Where Tab / Shift+Tab sends focus inside the open dialog. count is how many
@@ -174,8 +189,8 @@ function placeDialog() {
     const content = document.querySelector(".standardContainer");
     if (!box || box.hidden || !content) return;
     const doc = contentHeight(content.getBoundingClientRect().bottom + window.scrollY, window.innerHeight);
-    box.style.maxHeight = dialogMaxHeight(doc) + "px";
     const band = visibleBand(frameGeometry(window));
+    box.style.maxHeight = dialogMaxHeight(doc, band.height) + "px";
     box.style.top = dialogTop(band, box.offsetHeight, doc) + "px";
 }
 
@@ -225,6 +240,16 @@ function focusableVisible(el, active) {
     return el.offsetParent !== null || el === active;
 }
 
+// Scrolls the dialog's body, and nothing else, to a control Tab moved to: the
+// browser's own scrolling would move Zoraxy's page too.
+function revealInBody(el) {
+    const body = document.getElementById("dialogBody");
+    if (!body || !body.contains(el)) return;
+    const r = el.getBoundingClientRect(), b = body.getBoundingClientRect();
+    if (r.top < b.top) body.scrollTop -= b.top - r.top + DIALOG_MARGIN;
+    else if (r.bottom > b.bottom) body.scrollTop += r.bottom - b.bottom + DIALOG_MARGIN;
+}
+
 // Keeps Tab inside the box while it is open.
 function trapDialogTab(ev) {
     const box = document.getElementById("dialogBox");
@@ -234,7 +259,7 @@ function trapDialogTab(ev) {
     });
     const next = nextFocusIndex(items.length, items.indexOf(document.activeElement), ev.shiftKey);
     ev.preventDefault();
-    if (next >= 0) items[next].focus({ preventScroll: true });
+    if (next >= 0) { items[next].focus({ preventScroll: true }); revealInBody(items[next]); }
     else box.focus({ preventScroll: true });
 }
 
@@ -244,7 +269,7 @@ function dismissDialog() {
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-        DIALOG_MARGIN, DIALOG_MIN_BAND, frameGeometry, visibleBand, dialogTop,
+        DIALOG_MARGIN, DIALOG_MIN_BAND, DIALOG_MIN_HEIGHT, parentBarBottom, frameGeometry, visibleBand, dialogTop,
         contentHeight, dialogMaxHeight, dialogController, nextFocusIndex, DIALOG_FOCUSABLE, focusableVisible,
     };
 } else {

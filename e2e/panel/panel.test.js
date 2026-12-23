@@ -1,0 +1,685 @@
+"use strict";
+
+/* The panel in a browser: the wiring ui_test.go can only read as text. The
+ * real www/ runs in a frame like Zoraxy's against a stub of the plugin's API
+ * (stub.js); no Zoraxy, no plugin and no network are needed.
+ *
+ *     ZORAXY_WEB=<zoraxy>/src/web npx -y -p playwright node --test e2e/panel/panel.test.js
+ *
+ * Every test has a stub and a page of its own, so any one can run alone.
+ */
+
+const { describe, it, after } = require("node:test");
+const assert = require("node:assert");
+const { startStub, skipReason, findPlaywright } = require("./stub.js");
+
+const reason = skipReason();
+const opts = reason ? { skip: reason } : { concurrency: 4, timeout: 60000 };
+const OFFICE = "r-office", BRANCH = "r-branch", TPL = "t_officeaaaa";
+// Launched by the first test that runs, whichever it is.
+let browser = null;
+const launched = () => browser = browser || findPlaywright().chromium.launch();
+
+after(async () => { if (browser) await (await browser).close(); });
+
+// Opens the panel on a route. f is its frame; focus() the data-focus key (or
+// id) of the element with the keyboard focus; poll() one tick of the panel's
+// own poll, waited for. A script error, or a request nothing answers, fails
+// the test when it closes.
+// done collects what to close, so a panel that never comes up leaves nothing
+// listening.
+async function open(route, o, done) {
+    const stub = await startStub();
+    done.push(() => stub.stop());
+    const ctx = await (await launched()).newContext({ viewport: { width: o.width || 1200, height: o.height || 900 } });
+    done.push(() => ctx.close());
+    await ctx.addInitScript(dark => localStorage.setItem("theme", dark ? "dark" : "light"), !!o.dark);
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(8000);
+    const faults = [];
+    page.on("pageerror", e => faults.push(e.message));
+    await page.goto(stub.url + route);
+    const f = page.frames().find(x => x !== page.mainFrame()) || await page.waitForEvent("frameattached");
+    await f.waitForFunction(() => typeof stateCache !== "undefined" && stateCache && rulesLoaded);
+    await f.waitForFunction(() => document.querySelector("#navRules .navRule"));
+    const p = {
+        stub, page, f,
+        $: sel => f.locator(sel),
+        focus: () => f.evaluate(() => document.activeElement.getAttribute("data-focus") || document.activeElement.id),
+        poll: async () => {
+            await f.evaluate(() => Promise.all([loadState(), loadEntries()].filter(Boolean).map(x => new Promise(r => x.always(r)))));
+        },
+        hash: () => f.evaluate(() => location.hash),
+        toasts: () => page.evaluate(() => window.toasts.map(t => t.html)),
+        dialogOpen: () => f.evaluate(() => !document.getElementById("dialogBox").hidden),
+        menu: async (key, item) => {
+            await f.locator(`[data-focus="menu:${key}"]`).click();
+            await f.locator(`[data-focus="menu:${key}"] > .menu.visible:not(.animating)`).waitFor();
+            await f.locator(`[data-focus="menu:${key}"] .item[data-value="${item}"]`).click();
+        },
+        pick: async (focus, value) => {
+            const box = f.locator(`.fqdnSelect[data-focus="${focus}"]`);
+            await box.click();
+            await box.locator(".menu.visible:not(.animating)").waitFor();
+            await box.locator(`.item[data-value="${value}"]`).click();
+        },
+        check: () => {
+            assert.deepStrictEqual(faults, [], "script errors");
+            assert.deepStrictEqual(stub.unknown, [], "requests nothing answers");
+        },
+    };
+    return p;
+}
+
+// Runs body on an open panel, then closes everything whatever happened.
+async function on(route, o, body) {
+    const done = [];
+    try {
+        const p = await open(route, o, done);
+        await body(p);
+        p.check();
+    } finally {
+        for (const close of done.reverse()) await close().catch(() => {});
+    }
+}
+
+const eventually = async (what, fn) => {
+    const end = Date.now() + 5000;
+    for (;;) {
+        if (await fn()) return;
+        if (Date.now() > end) assert.fail(what);
+        await new Promise(r => setTimeout(r, 50));
+    }
+};
+
+describe("the panel's wiring, in a browser", opts, () => {
+
+    // --- layout, on every width and theme ---------------------------------
+
+    for (const width of [400, 700, 1200]) {
+        for (const dark of [false, true]) {
+            it(`${width}px ${dark ? "dark" : "light"}: every page fits, and the boxes line up`, () => on(`#rule/${OFFICE}/sources`, { width, dark }, async p => {
+                assert.strictEqual(await p.f.evaluate(() => document.body.classList.contains("darkTheme")), dark);
+                assert.strictEqual(await p.$(".navCompact").isVisible(), width < 760);
+                for (const [route, ready] of [
+                    [`#rule/${OFFICE}/sources`, "#fqdnTable .srcRow"], [`#rule/${OFFICE}/whitelist`, "#entriesBody .adoptNewBtn"],
+                    [`#template/${TPL}`, "#templateTable .srcRow"], ["#settings", "#saveSettingsBtn"], ["#io", "#exportAllBtn"]]) {
+                    await p.f.evaluate(h => { location.hash = h; }, route);
+                    await p.$(ready).first().waitFor({ state: "visible" });
+                    const over = await p.f.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+                    assert.strictEqual(over, 0, `${route} is ${over}px wider than its frame`);
+                    const boxes = await p.f.evaluate(() => [...document.querySelectorAll("table .selBox")].filter(b => b.offsetParent).map(b => {
+                        const r = b.getBoundingClientRect(), h = b.closest(".selHit").getBoundingClientRect();
+                        return { x: r.left + r.width / 2, hit: Math.min(h.width, h.height), inside: h.left <= r.left && h.right >= r.right };
+                    }));
+                    if (/rule|template/.test(route)) assert.ok(boxes.length >= 2, `${route}: ${boxes.length} boxes`);
+                    boxes.forEach(b => {
+                        assert.ok(Math.abs(b.x - boxes[0].x) <= 1, `${route}: a box is ${b.x - boxes[0].x}px off the column`);
+                        assert.ok(b.hit >= 24 && b.inside, `${route}: a hit area of ${b.hit}px`);
+                    });
+                }
+            }));
+        }
+    }
+
+    it("400px: a row's menu opens whole", () => on(`#rule/${OFFICE}/sources`, { width: 400 }, async p => {
+        const key = "menu:static:10.96.0.0/24";
+        await p.$(`[data-focus="${key}"]`).click();
+        await p.$(`[data-focus="${key}"] .item[data-value="remove"]`).waitFor({ state: "visible" });
+        await new Promise(r => setTimeout(r, 300));
+        const hidden = await p.f.evaluate(k => {
+            const items = [...document.querySelector(`[data-focus="${k}"] .menu`).children];
+            return items.filter(i => { const r = i.getBoundingClientRect(); const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !i.contains(at); }).map(i => i.textContent);
+        }, key);
+        assert.deepStrictEqual(hidden, []);
+    }));
+
+    // --- row menus, dialogs and the focus -----------------------------------
+
+    it("an open row menu survives a poll, and its dialog gives the focus back", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        const key = "menu:fqdn:vpn.panel.test";
+        await p.$(`[data-focus="${key}"]`).click();
+        await p.$(`[data-focus="${key}"].visible`).waitFor();
+        p.stub.state.rules.find(r => r.rule_id === OFFICE).fqdns.push({ name: "late.panel.test" });
+        await p.poll();
+        assert.ok(await p.$(`[data-focus="${key}"].visible`).isVisible(), "the poll closed the menu");
+        assert.strictEqual(await p.$("text=late.panel.test").count(), 0, "the poll redrew the table under the menu");
+        await p.$(`[data-focus="${key}"] .item[data-value="remove"]`).click();
+        await eventually("no dialog", p.dialogOpen);
+        assert.match(await p.$("#dialogTitle").textContent(), /^Remove vpn\.panel\.test from Head office\?$/);
+        await p.page.keyboard.press("Escape");
+        await eventually("the focus did not go back to the row", async () => await p.focus() === key);
+        assert.strictEqual(await p.dialogOpen(), false);
+        await eventually("the menu opened again with the focus", async () => await p.$(".rowMenu.visible").count() === 0);
+        await p.poll();
+        assert.ok(await p.$("text=late.panel.test").first().isVisible(), "the table is still held after the menu closed");
+        assert.strictEqual(await p.focus(), key, "the redraw dropped the focus");
+    }));
+
+    it("Remove sends what the dialog previewed; a stale one is reviewed again", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        await p.menu("fqdn:vpn.panel.test", "remove");
+        await eventually("no dialog", p.dialogOpen);
+        p.stub.answer("/api/sources/remove", () => ({ status: 409, body: { error: "the configuration changed" } }));
+        await p.$("#dialogConfirmBtn").click();
+        await p.$("#dialogConfirmBtn:has-text('Review again')").waitFor();
+        await p.$("#dialogConfirmBtn").click();
+        await p.$("#dialogConfirmBtn:has-text('Remove')").waitFor();
+        p.stub.answer("/api/sources/remove", () => ({ ok: true }));
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("the dialog stayed", async () => !await p.dialogOpen());
+        const sent = p.stub.sent("/api/sources/remove");
+        assert.strictEqual(sent.length, 2);
+        assert.deepStrictEqual(sent[1], { rule_id: OFFICE, fqdns: '["vpn.panel.test"]', providers: "[]", statics: "[]", revision: p.stub.fx.previews.sources_remove.revision });
+    }));
+
+    for (const [name, route, key] of [["attach picker", `#rule/${OFFICE}/sources`, "attachSelect"], ["row menu", `#rule/${OFFICE}/sources`, "menu:fqdn:vpn.panel.test"], ["rule menu", `#rule/${OFFICE}/sources`, "menu:rulePage"], ["dialog picker", `#rule/${BRANCH}/sources`, "copy:from"]]) {
+        it(`${name}: the arrows walk the items, Escape leaves nothing picked, Enter picks`, () => on(route, {}, async p => {
+            if (key === "copy:from") {
+                await p.menu("rulePage", "copy_sources");
+                await eventually("no dialog", p.dialogOpen);
+            }
+            const box = p.$(`#${key.replace(/\W/g, "")}, [data-focus="${key}"]`).first();
+            const look = () => box.evaluate(d => ({
+                text: (d.querySelector(":scope > .text") || {}).textContent, value: (d.querySelector("input[type=hidden]") || {}).value,
+                active: d.querySelectorAll(".item.active").length,
+            }));
+            const at = () => box.evaluate(d => [...d.querySelectorAll(".item")].findIndex(x => x.classList.contains("selected")));
+            const rest = await look();
+            await box.focus();
+            await p.page.keyboard.press("Enter");
+            await eventually("Enter did not open the menu", () => box.evaluate(d => d.classList.contains("visible")));
+            await p.page.keyboard.press("ArrowDown");
+            const first = await at();
+            await p.page.keyboard.press("ArrowDown");
+            assert.strictEqual(await at(), first + 1, "the arrow did not move to the next item");
+            assert.deepStrictEqual(await look(), rest, "an arrow picked its item");
+            await p.page.keyboard.press("ArrowUp");
+            assert.strictEqual(await at(), first);
+            assert.deepStrictEqual(await look(), rest, "an arrow picked its item");
+            await p.page.keyboard.press("Escape");
+            await eventually("Escape did not close the menu", () => box.evaluate(d => !d.classList.contains("visible")));
+            assert.deepStrictEqual(await look(), rest, "Escape left an item picked");
+            if (key !== "attachSelect") return;
+            await p.page.keyboard.press("Enter");
+            await eventually("not open again", () => box.evaluate(d => d.classList.contains("visible")));
+            await p.page.keyboard.press("ArrowUp");
+            await p.page.keyboard.press("Enter");
+            await eventually("Enter did not ask for the attach", async () => p.stub.sent("/api/preview").length === 1);
+            assert.strictEqual(p.stub.sent("/api/preview")[0].id, "t_spareaaaaa");
+        }));
+    }
+
+    it("Tab stays inside the dialog", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        await p.menu("fqdn:vpn.panel.test", "remove");
+        await eventually("no dialog", p.dialogOpen);
+        const inside = () => p.f.evaluate(() => document.getElementById("dialogBox").contains(document.activeElement));
+        const seen = new Set();
+        for (const key of ["Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab"]) {
+            await p.page.keyboard.press(key);
+            assert.ok(await inside(), `${key} left the dialog`);
+            seen.add(await p.focus());
+        }
+        assert.ok(seen.has("dialogConfirmBtn") && seen.has("dialogCancelBtn"), [...seen].join());
+    }));
+
+    for (const width of [400, 700, 1200]) {
+        it(`${width}px: a redraw leaves the focus on the same control`, () => on(`#rule/${OFFICE}/whitelist`, { width }, async p => {
+            await p.$('[data-focus="adoptnew:10.40.0.8"]').focus();
+            const list = p.stub.entries[OFFICE].entries;
+            list.unshift({ ...list.find(e => e.ip === "10.40.0.7"), ip: "10.40.0.6", canonical: "10.40.0.6/32", comment: "New one" });
+            await p.poll();
+            await p.$('[data-focus="adoptnew:10.40.0.6"]').waitFor();
+            assert.strictEqual(await p.focus(), "adoptnew:10.40.0.8");
+            // The same in the sidebar, a list the compact frame opens.
+            if (width < 760) await p.$("#navSwitchRules").click();
+            const link = `nav:#rule/${BRANCH}`;
+            await p.$(`[data-focus="${link}"]`).focus();
+            p.stub.rules.push({ id: "r-new", name: "Annexe", whitelist_enabled: true });
+            p.stub.state.rules.push({ rule_id: "r-new", fqdns: [{ name: "plain.panel.test" }] });
+            await p.f.evaluate(() => new Promise(r => loadRules().always(r)));
+            await p.poll();
+            await p.$("#navRules >> text=Annexe").waitFor({ state: "attached" });
+            assert.strictEqual(await p.focus(), link);
+        }));
+    }
+
+    // --- the compact switcher -------------------------------------------------
+
+    it("700px: a switcher tap opens the section with its list, once", () => on(`#rule/${OFFICE}/sources`, { width: 700 }, async p => {
+        await p.$("#navSwitchTemplates").click();
+        await eventually("no template page", async () => (await p.hash()).startsWith("#template/"));
+        assert.strictEqual(await p.$("#navSwitchTemplates").getAttribute("aria-expanded"), "true");
+        await p.$('#navTemplates [data-focus="nav:#template/t_spareaaaaa"]').click();
+        await eventually("the list stayed open", async () => await p.$("#navSwitchTemplates").getAttribute("aria-expanded") === "false");
+        // A tap the settings page holds back opens no list later on.
+        await p.$("#navSwitchSettings").click();
+        await p.$("#graceInput").fill("60");
+        await p.$("#navSwitchTemplates").click();
+        await eventually("not asked", p.dialogOpen);
+        await p.$("#dialogCancelBtn").click();
+        await p.f.evaluate(() => { discardSettings(); location.hash = "#template/t_spareaaaaa"; }); // the tap's own target
+        await eventually("no template page", async () => await p.$("#pageMain").isVisible());
+        assert.strictEqual(await p.$("#navSwitchTemplates").getAttribute("aria-expanded"), "false", "the held tap opened its list");
+    }));
+
+    // --- the note editor --------------------------------------------------------
+
+    it("a note is typed through polls and saved once", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        await p.menu("fqdn:vpn.panel.test", "edit_note");
+        const input = p.$(".noteInput");
+        await input.waitFor();
+        assert.strictEqual(await input.inputValue(), "Milan VPN");
+        assert.strictEqual(await p.focus(), "note:input:fqdn:vpn.panel.test");
+        await input.fill("Rome\u2028VPN");
+        p.stub.state.rules.find(r => r.rule_id === OFFICE).fqdns[0].note = "changed elsewhere";
+        await p.poll();
+        assert.strictEqual(await input.inputValue(), "Rome\u2028VPN", "the poll wrote over the note");
+        let release;
+        p.stub.answer("/api/source/note", () => new Promise(r => { release = () => r({ ok: true }); }));
+        await input.press("Enter");
+        await eventually("not sent", async () => !!release);
+        await p.$(".noteSave").click();
+        await new Promise(r => setTimeout(r, 150));
+        release();
+        await input.waitFor({ state: "detached" });
+        assert.deepStrictEqual(p.stub.sent("/api/source/note"), [{ rule_id: OFFICE, kind: "fqdn", value: "vpn.panel.test", note: "Rome VPN" }]);
+        await eventually("the focus did not go back to the row", async () => await p.focus() === "menu:fqdn:vpn.panel.test");
+    }));
+
+    it("a refused note keeps what was typed; Escape and another page end it", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        p.stub.answer("/api/source/note", () => ({ status: 400, body: { error: "note too long" } }));
+        await p.menu("static:10.96.0.0/24", "edit_note");
+        await p.$(".noteInput").fill("x");
+        await p.$(".noteInput").press("Enter");
+        await eventually("no toast", async () => (await p.toasts()).includes("note too long"));
+        assert.strictEqual(await p.$(".noteInput").inputValue(), "x");
+        await p.$(".noteInput").press("Escape");
+        assert.strictEqual(await p.$(".noteInput").count(), 0);
+        await p.menu("static:10.96.0.0/24", "edit_note");
+        await p.f.evaluate(id => { location.hash = "#rule/" + id; }, BRANCH);
+        await p.f.evaluate(id => { location.hash = "#rule/" + id; }, OFFICE);
+        await p.$('[data-focus="menu:static:10.96.0.0/24"]').waitFor();
+        assert.strictEqual(await p.$(".noteInput").count(), 0, "the editor came back with the page");
+    }));
+
+    // --- adoption ------------------------------------------------------------------
+
+    it("Adopt sends the preview's revision, the entries' fingerprint and the note", () => on(`#rule/${OFFICE}/whitelist`, {}, async p => {
+        await p.$('[data-focus="adoptnew:10.40.0.7"]').click();
+        await eventually("no dialog", p.dialogOpen);
+        const note = p.$("#dialogBody .adoptNote");
+        assert.strictEqual(await note.inputValue(), "Printer");
+        await note.fill("Printer, floor 2");
+        await p.poll();
+        assert.strictEqual(await note.inputValue(), "Printer, floor 2", "the poll touched the dialog");
+        p.stub.answer("/api/adopt-manual", () => ({ status: 400, body: { error: "note refused" } }));
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("no toast", async () => (await p.toasts()).includes("note refused"));
+        assert.strictEqual(await note.inputValue(), "Printer, floor 2", "a refusal lost the note");
+        p.stub.answer("/api/adopt-manual", () => ({ ok: true, job: "j1" }));
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("not sent", async () => p.stub.sent("/api/adopt-manual").length === 2);
+        const sent = p.stub.sent("/api/adopt-manual")[1], fx = p.stub.fx.previews.adopt_manual;
+        assert.strictEqual(sent.rule_id, OFFICE);
+        assert.strictEqual(sent.cidrs, "10.40.0.7");
+        assert.strictEqual(sent.revision, fx.revision);
+        assert.strictEqual(sent.entries, fx.entries);
+        assert.deepStrictEqual(JSON.parse(sent.notes), { "10.40.0.7": "Printer, floor 2" });
+    }));
+
+    // --- selection, copies and templates ---------------------------------------------
+
+    it("a selection survives a poll and moves to a template", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        await p.$('#fqdnTable .selHit[data-key="fqdn:vpn.panel.test"]').click();
+        await p.poll();
+        assert.ok(await p.$('#fqdnTable .selHit[data-key="fqdn:vpn.panel.test"] input').isChecked());
+        await p.$("#fqdnSelBar button:has-text('Move to template')").click();
+        await eventually("no dialog", p.dialogOpen);
+        await p.pick("totpl:pick", TPL);
+        await p.$("#dialogConfirmBtn:has-text('Next')").click();
+        await p.$("#dialogConfirmBtn:has-text('Confirm')").waitFor();
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("the dialog stayed", async () => !await p.dialogOpen());
+        const [sent] = p.stub.sent("/api/sources/to-template");
+        assert.strictEqual(sent.mode, "move");
+        assert.strictEqual(sent.to, TPL);
+        assert.strictEqual(sent.fqdns, '["vpn.panel.test"]');
+        await eventually("the moved row is still selected", async () => await p.$("#fqdnTable .selBox:checked").count() === 0);
+    }));
+
+    it("a copy waits for its preview and sends the ticked sources", () => on(`#rule/${BRANCH}/sources`, {}, async p => {
+        await p.menu("rulePage", "copy_sources");
+        await eventually("no dialog", p.dialogOpen);
+        assert.ok(await p.$("#dialogConfirmBtn").isDisabled());
+        await p.pick("copy:from", OFFICE);
+        await p.$(".copyPreviewBtn").click();
+        await p.$("#dialogBody .copyPick .selBox").first().waitFor();
+        await p.$("#dialogBody .selHit[data-key='fqdn:vpn.panel.test']").click();
+        await eventually("the pick was not previewed", async () => p.stub.sent("/api/preview").length === 2 && await p.$("#dialogConfirmBtn").isEnabled());
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("not sent", async () => p.stub.sent("/api/copy/sources").length === 1);
+        const [sent] = p.stub.sent("/api/copy/sources");
+        assert.strictEqual(sent.from_rule, OFFICE);
+        assert.ok(!JSON.stringify(sent).includes("vpn.panel.test") && JSON.stringify(sent).includes("plain.panel.test"), JSON.stringify(sent));
+    }));
+
+    it("Save as template opens the template it made", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        await p.menu("rulePage", "template_from_rule");
+        await p.$(".copyName").pressSequentially("Copy");
+        await p.$(".copyName").press("Enter");
+        await eventually("no preview", async () => await p.$("#dialogConfirmBtn").isEnabled());
+        p.stub.answer("/api/template/from-rule", (q, s) => {
+            s.state.templates.push({ id: "t_copyaaaaaa", name: q.name });
+            return { ok: true, id: "t_copyaaaaaa" };
+        });
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("the new template's page did not open", async () => await p.hash() === "#template/t_copyaaaaaa");
+        await p.$(".pageTitle:has-text('Copy')").waitFor();
+    }));
+
+    it("Unpack here and Detach act on the rule, under the preview's revision", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        for (const [item, path] of [["unpack", "/api/template/unpack"], ["detach", "/api/template/detach"]]) {
+            await p.menu("template:" + TPL, item);
+            await eventually("no dialog", p.dialogOpen);
+            await p.$("#dialogConfirmBtn").click();
+            await eventually("the dialog stayed", async () => !await p.dialogOpen());
+            assert.deepStrictEqual(p.stub.sent(path), [{ rule_id: OFFICE, id: TPL, revision: p.stub.fx.previews[item].revision }]);
+        }
+    }));
+
+    // --- the settings page -------------------------------------------------------------
+
+    it("a refused setting is said under its field, once, and stops the save", () => on("#settings", {}, async p => {
+        p.stub.answer("/api/dns-servers", () => ({ status: 400, body: { error: "not a server" } }));
+        await p.$("#intervalInput").fill("60");
+        await p.$("#dnsServersInput").fill("nonsense");
+        await p.$("#graceInput").fill("120");
+        await p.$("#saveSettingsBtn").click();
+        await p.$('[data-field="dns_servers"] .settingResult:has-text("not a server")').waitFor();
+        assert.deepStrictEqual(await p.toasts(), []);
+        assert.strictEqual(await p.focus(), "settings:dns");
+        assert.match(await p.$('[data-field="interval"] .settingResult').textContent(), /Saved/);
+        assert.deepStrictEqual(p.stub.calls.map(c => c.path), ["/api/interval", "/api/dns-servers"]);
+        await p.poll();
+        assert.strictEqual(await p.$("#dnsServersInput").inputValue(), "nonsense", "the poll wrote over the refused value");
+        await p.$("#discardSettingsBtn").click();
+        assert.strictEqual(await p.$("#dnsServersInput").inputValue(), "10.0.0.53");
+    }));
+
+    it("leaving unsaved settings asks, by link and by Back, and Back keeps its history", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        await p.$("#navSettings").click();
+        await p.$("#graceInput").fill("60");
+        await p.f.evaluate(() => history.back());
+        await eventually("Back was not held", p.dialogOpen);
+        await eventually("Back moved", async () => await p.hash() === "#settings");
+        await p.$("#dialogCancelBtn").click();
+        assert.strictEqual(await p.$("#graceInput").inputValue(), "60");
+        // A poll answering between a click and its hashchange does not switch
+        // page behind the guard either.
+        assert.ok(await p.f.evaluate(id => { location.hash = "#rule/" + id; syncRoute(); return document.getElementById("pageSettings").offsetParent !== null; }, BRANCH));
+        await eventually("that click was not held", p.dialogOpen);
+        await p.$("#dialogCancelBtn").click();
+        await eventually("not back on the settings", async () => await p.hash() === "#settings");
+        await p.f.evaluate(() => history.back());
+        await eventually("Back was not held again", p.dialogOpen);
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("Discard did not go back to the rule", async () => await p.hash() === `#rule/${OFFICE}/sources`);
+        // Forward is still the settings page: no entry was rewritten or added.
+        await p.f.evaluate(() => history.forward());
+        await eventually("Forward is lost", async () => await p.hash() === "#settings");
+        await p.$("#graceInput").fill("90");
+        await p.$(`[data-focus="nav:#rule/${BRANCH}"]`).click();
+        await eventually("a link was not held", p.dialogOpen);
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("Discard did not follow the link", async () => (await p.hash()).startsWith(`#rule/${BRANCH}`));
+        assert.deepStrictEqual(p.stub.calls, []);
+    }));
+
+    it("leaving during a save waits for it", () => on("#settings", {}, async p => {
+        const held = [];
+        p.stub.answer("/api/interval", () => new Promise(r => held.push(r)));
+        await p.$("#intervalInput").fill("60");
+        await p.$("#graceInput").fill("120");
+        await p.$("#saveSettingsBtn").click();
+        await eventually("not sent", async () => held.length === 1);
+        await p.$(`[data-focus="nav:#rule/${BRANCH}"]`).click();
+        await eventually("not told", async () => (await p.toasts()).some(x => x.startsWith("Saving the settings")));
+        await eventually("the page changed", async () => await p.hash() === "#settings");
+        assert.strictEqual(await p.dialogOpen(), false);
+        held[0]({ ok: true });
+        await eventually("the change was dropped", async () => (await p.hash()).startsWith(`#rule/${BRANCH}`));
+        assert.deepStrictEqual(p.stub.calls.map(c => c.path), ["/api/interval", "/api/grace"], "the save was cut short");
+    }));
+
+    it("two links in a burst, then Back from unsaved settings: asked once, and the page rests", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        // Both land before the first hashchange is handled.
+        await p.f.evaluate(id => { location.hash = "#rule/" + id; location.hash = "#settings"; }, BRANCH);
+        await p.$("#graceInput").fill("60");
+        await p.f.evaluate(() => { window.moves = 0; window.addEventListener("hashchange", () => window.moves++); history.back(); });
+        await eventually("Back was not held", p.dialogOpen);
+        await new Promise(r => setTimeout(r, 500));
+        const moves = await p.f.evaluate(() => window.moves);
+        assert.ok(moves <= 3, `${moves} hash changes in half a second`);
+        assert.strictEqual(await p.hash(), "#settings");
+        assert.strictEqual(await p.$("#graceInput").inputValue(), "60");
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("Discard did not leave", async () => (await p.hash()).startsWith(`#rule/${BRANCH}`));
+    }));
+
+    it("a save that ends before the held page is back still lets go of it", () => on("#settings", {}, async p => {
+        await p.f.evaluate(id => {
+            settingsSaving = true;
+            location.hash = "#rule/" + id;
+            // Right after the router has held the change, before its undo lands.
+            window.addEventListener("hashchange", () => {
+                settingsSaving = false;
+                const held = settingsLeaveAfterSave;
+                settingsLeaveAfterSave = null;
+                followHeldRoute(held.target, held.move);
+            }, { once: true });
+        }, BRANCH);
+        await new Promise(r => setTimeout(r, 400));
+        assert.strictEqual(await p.hash(), `#rule/${BRANCH}/sources`);
+    }));
+
+    it("a refused setting leaves the focus to who is typing, and to an open dialog", () => on("#settings", {}, async p => {
+        let refuse;
+        p.stub.answer("/api/dns-servers", () => new Promise(r => { refuse = () => r({ status: 400, body: { error: "not a server" } }); }));
+        const save = async () => {
+            refuse = null;
+            await p.$("#saveSettingsBtn").click();
+            await eventually("not sent", async () => !!refuse);
+        };
+        await p.$("#dnsServersInput").fill("nonsense");
+        await save();
+        await p.$("#graceInput").focus();
+        refuse();
+        await p.$('[data-field="dns_servers"] .settingResult:has-text("not a server")').waitFor();
+        assert.strictEqual(await p.f.evaluate(() => document.activeElement.id), "graceInput");
+        await save();
+        await p.f.evaluate(() => openDialog("Help", "<p>text</p>", null, null));
+        refuse();
+        await eventually("still saving", async () => await p.$("#saveSettingsBtn").isEnabled());
+        assert.ok(await p.f.evaluate(() => document.getElementById("dialogBox").contains(document.activeElement)), "the focus went behind the dialog");
+    }));
+
+    // --- import and export ----------------------------------------------------------------
+
+    const importFile = p => p.$("#importFileInput").setInputFiles({ name: "export.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(p.stub.fx.file)) });
+
+    it("an import is reviewed, then confirmed under its hashes; Back changes nothing", () => on("#io", {}, async p => {
+        await importFile(p);
+        await p.$(".importPreviewBtn").click();
+        await p.$(".importConfirmBtn").waitFor();
+        await p.poll();
+        assert.strictEqual(await p.focus(), "io:import");
+        await p.$(".importBackBtn").click();
+        assert.strictEqual(p.stub.sent("/api/import").length, 0);
+        await p.$(".importPreviewBtn").click();
+        await p.$(".importConfirmBtn").click();
+        await eventually("no toast", async () => (await p.toasts()).includes("Imported"));
+        const [sent] = p.stub.sent("/api/import"), pre = p.stub.fx.importPreview;
+        assert.deepStrictEqual([sent.revision, sent.file_hash, sent.params_hash], [pre.revision, pre.file_hash, pre.params_hash]);
+        assert.deepStrictEqual(JSON.parse(sent.file), p.stub.fx.file);
+        await p.$(".importChooseBtn").waitFor();
+    }));
+
+    it("an import whose configuration moved is reviewed again with the same file", () => on("#io", {}, async p => {
+        p.stub.answer("/api/import", () => ({ status: 409, body: { error: "the configuration changed since the preview" } }));
+        await importFile(p);
+        await p.$(".importPreviewBtn").click();
+        await p.$(".importConfirmBtn").click();
+        await p.$(".importReviewAgainBtn").click();
+        await p.$(".importConfirmBtn").waitFor();
+        assert.strictEqual(p.stub.sent("/api/import/preview").length, 2);
+    }));
+
+    it("a refused export says why and downloads nothing", () => on("#io", {}, async p => {
+        p.stub.answer("/api/export", () => ({ status: 400, body: { error: "schema too new" } }));
+        let downloads = 0;
+        p.page.on("download", () => downloads++);
+        await p.$("#exportAllBtn").click();
+        await eventually("no toast", async () => (await p.toasts()).some(x => x.includes("schema too new")));
+        assert.strictEqual(downloads, 0);
+    }));
+
+    // --- the dialog and the page around it ----------------------------------------------
+
+    it("400px high: the dialog stays between Zoraxy's bar and the window's end, scrolled or not", () => on(`#rule/${OFFICE}/sources`, { height: 400 }, async p => {
+        await p.$("#howtoBtn").click();
+        await eventually("no dialog", p.dialogOpen);
+        for (const y of [0, 150, 300, 0]) {
+            await p.page.evaluate(to => window.scrollTo(0, to), y);
+            let at;
+            await eventually(`scrolled ${y}px: ${JSON.stringify(at)}`, async () => {
+                const frame = await p.page.evaluate(() => document.getElementById("pluginContextLoader").getBoundingClientRect().top);
+                const box = await p.f.evaluate(() => { const r = document.getElementById("dialogBox").getBoundingClientRect(); return [r.top, r.bottom]; });
+                at = box.map(v => Math.round(v + frame));
+                return at[0] >= 53 && at[1] <= 400;
+            }).catch(() => assert.fail(`scrolled ${y}px the dialog is at ${at}`));
+            const button = await p.f.evaluate(() => { const r = document.getElementById("dialogCancelBtn").getBoundingClientRect(), b = document.getElementById("dialogBox").getBoundingClientRect(); return [b.bottom - r.bottom, document.getElementById("dialogBody").scrollHeight - document.getElementById("dialogBody").clientHeight]; });
+            assert.ok(button[1] > 0, "the text fits: the test needs a lower window");
+            assert.ok(button[0] >= 0, `the Close button is ${-button[0]}px under the dialog's edge`);
+        }
+    }));
+
+    it("Tab brings a control out of sight into a low dialog", () => on(`#rule/${OFFICE}/sources`, { height: 400 }, async p => {
+        await p.f.evaluate(() => openDialog("Long", '<input id="first">' + "<p>line</p>".repeat(30) + '<input id="last">', "Go", () => {}));
+        await p.$("#first").focus();
+        await p.page.keyboard.press("Tab");
+        assert.strictEqual(await p.focus(), "last");
+        const inside = () => p.f.evaluate(() => { const r = document.activeElement.getBoundingClientRect(), b = document.getElementById("dialogBody").getBoundingClientRect(); return r.top >= b.top && r.bottom <= b.bottom; });
+        assert.ok(await inside(), "the last field is out of sight");
+        await p.page.keyboard.press("Shift+Tab");
+        assert.ok(await inside(), "the first field is out of sight");
+    }));
+
+    for (const [item, key] of [["remove", "fqdn:vpn.panel.test"], ["unpack", "template:" + TPL]]) it(`${item}: a preview that answers late opens nothing over another dialog`, () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        let answer;
+        p.stub.answer("/api/preview", q => new Promise(r => { answer = () => r(p.stub.fx.previews[q.op]); }));
+        await p.menu(key, item);
+        await eventually("not asked", async () => !!answer);
+        await p.$("#howtoBtn").click();
+        const title = await p.$("#dialogTitle").textContent();
+        answer();
+        await new Promise(r => setTimeout(r, 400));
+        assert.strictEqual(await p.$("#dialogTitle").textContent(), title);
+    }));
+
+    it("an Adopt refused after its dialog was dismissed does not take away the next one", () => on(`#rule/${OFFICE}/whitelist`, {}, async p => {
+        let refuse;
+        p.stub.answer("/api/adopt-manual", () => new Promise(r => { refuse = () => r({ status: 409, body: { error: "changed" } }); }));
+        await p.$('[data-focus="adoptnew:10.40.0.7"]').click();
+        await eventually("no dialog", p.dialogOpen);
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("not sent", async () => !!refuse);
+        await p.page.keyboard.press("Escape");
+        await p.$("#howtoBtn").click();
+        refuse();
+        await eventually("no toast", async () => (await p.toasts()).length > 0);
+        assert.ok(await p.dialogOpen(), "the refusal closed another dialog");
+    }));
+
+    it("the legend's marks are the ones the page draws", () => {
+        const look = el => { const c = getComputedStyle(el); return [c.width, c.height, c.backgroundColor, c.borderTopWidth, c.borderTopStyle, c.borderTopColor, c.borderRadius].join(" "); };
+        return Promise.all([false, true].map(dark => on(`#rule/${OFFICE}/whitelist`, { dark }, async p => {
+            await p.$(".ownerDot.ownerManaged").first().waitFor();
+            const used = {};
+            for (const sel of [".ownerManaged", ".ownerAdoptable"]) used[sel] = await p.$("#entriesBody " + sel).first().evaluate(look);
+            used[".green.navDot"] = await p.$("#navRules .green.navDot").first().evaluate(look);
+            await p.$(".navLegendBtn").click();
+            await eventually("no dialog", p.dialogOpen);
+            for (const sel of Object.keys(used)) assert.strictEqual(await p.$("#dialogBody " + sel).first().evaluate(look), used[sel], `${sel}, dark ${dark}`);
+        })));
+    });
+
+    it("the keyboard's focus is drawn on every kind of control", () => Promise.all([false, true].map(dark => on(`#rule/${OFFICE}/sources`, { dark }, async p => {
+        const look = () => p.f.evaluate(() => { const c = getComputedStyle(document.activeElement); return [c.outlineStyle === "none" ? "" : c.outline, c.boxShadow, c.borderTopColor].join("|"); });
+        // A key first: focus moved by script is drawn as the keyboard's only after one.
+        await p.page.keyboard.press("Tab");
+        for (const sel of ["#attachSelect", "#howtoBtn", '[data-focus="menu:rulePage"]', '[data-focus="menu:fqdn:vpn.panel.test"]', "#fqdnTable .selCell .selBox", "#sourceInput", `[data-focus="nav:#rule/${BRANCH}"]`]) {
+            await p.f.evaluate(() => document.activeElement.blur());
+            const rest = await p.$(sel).first().evaluate(el => { const c = getComputedStyle(el); return [c.outlineStyle === "none" ? "" : c.outline, c.boxShadow, c.borderTopColor].join("|"); });
+            await p.$(sel).first().focus();
+            await eventually(`${sel}, dark ${dark}: focus changes nothing (${rest})`, async () => await look() !== rest);
+        }
+    }))));
+
+    // --- navigation -----------------------------------------------------------------------
+
+    it("Sources has one address, and the rule on screen adds no history", () => on(`#rule/${OFFICE}`, {}, async p => {
+        assert.strictEqual(await p.hash(), `#rule/${OFFICE}/sources`);
+        const length = () => p.f.evaluate(() => history.length);
+        const before = await length();
+        await p.$("#ruleTabs >> text=Sources").click();
+        await p.$(`[data-focus="nav:#rule/${OFFICE}"]`).click();
+        await new Promise(r => setTimeout(r, 200));
+        assert.strictEqual(await length(), before);
+        assert.strictEqual(await p.hash(), `#rule/${OFFICE}/sources`);
+        await p.$("#ruleTabs >> text=Effective whitelist").click();
+        await p.$(`[data-focus="nav:#rule/${BRANCH}"]`).click();
+        await eventually("not on the other rule", async () => await p.hash() === `#rule/${BRANCH}/sources`);
+        assert.strictEqual(await length(), before + 2);
+        await p.f.evaluate(() => history.back());
+        await eventually("Back does not return to the tab", async () => await p.hash() === `#rule/${OFFICE}/whitelist`);
+    }));
+
+    it("700px: the page is named once", () => on(`#rule/${OFFICE}/sources`, { width: 700 }, async p => {
+        for (const [route, name] of [[`#rule/${OFFICE}/sources`, "Head office"], [`#template/${TPL}`, "Office"], ["#settings", "Settings"]]) {
+            await p.f.evaluate(h => { location.hash = h; }, route);
+            await eventually(`${route}: "${name}" is not a heading once`, async () => (await p.f.evaluate(n =>
+                [...document.querySelectorAll(".navCompact *, .pageHeading *, #pageSettings h2, #pageSettings h3, #pageSettings .header")].filter(e => e.offsetParent && !e.closest(".navSwitch") &&
+                    [...e.childNodes].some(c => c.nodeType === 3 && c.data.trim() === n)).length, name)) === 1);
+        }
+    }));
+
+    it("a rule list that answers empty forgets no remembered tab", () => on(`#rule/${OFFICE}/whitelist`, {}, async p => {
+        const tabs = () => p.f.evaluate(() => localStorage.getItem("fqdnSync.ruleTab"));
+        const kept = await tabs();
+        assert.match(kept, /whitelist/);
+        p.stub.rules = [];
+        p.stub.state.rules = [];
+        await p.f.evaluate(() => new Promise(r => loadRules().always(r)));
+        await p.poll();
+        assert.strictEqual(await tabs(), kept);
+    }));
+
+    // --- the add box and the note ------------------------------------------------------------
+
+    it("800px: a wrapped \"or\" starts where the row above does", () => on(`#rule/${OFFICE}/sources`, { width: 800 }, async p => {
+        const [group, or] = await p.f.evaluate(() => [".addGroup", ".addOr"].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return { x: r.left, y: r.top }; }));
+        assert.ok(or.y > group.y + 20, "it did not wrap: the test needs another width");
+        assert.strictEqual(or.x, group.x);
+    }));
+
+    for (const width of [400, 1200]) {
+        it(`${width}px: the note's field uses the room of its cell`, () => on(`#rule/${OFFICE}/sources`, { width }, async p => {
+            await p.menu("fqdn:vpn.panel.test", "edit_note");
+            const [input, cell, over] = await p.f.evaluate(() => {
+                const i = document.querySelector(".noteInput"), b = i.closest(".tableScroll");
+                return [i.getBoundingClientRect().width, i.closest("td").getBoundingClientRect().width, b ? b.scrollWidth - b.clientWidth : 0];
+            });
+            assert.ok(input >= Math.min(260, cell - 40), `a field of ${input}px in a cell of ${cell}px (table over by ${over}px)`);
+        }));
+    }
+});

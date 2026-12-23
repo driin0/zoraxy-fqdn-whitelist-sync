@@ -745,6 +745,21 @@ by its working directory reads `/proc`, so it works on Linux only: elsewhere
 the cleanup relies on the process-group kill alone, and the cases of
 `e2e/harness.test.js` that read `/proc` are skipped with a message.
 
+The panel has a browser suite of its own, `e2e/panel/`: the real `www/` in a
+frame like Zoraxy's, against a stub of the plugin's API, at 400, 700 and
+1200 px in both themes. It needs no Zoraxy binary and no network, only
+Playwright with its Chromium and the web assets of a Zoraxy source tree:
+
+```sh
+npx -y playwright install chromium
+ZORAXY_WEB=<dir>/zoraxy-v3.3.5/src/web npx -y -p playwright node --test e2e/panel/panel.test.js
+```
+
+Without either it is skipped with a message that says what is missing. The
+stub's answers, `e2e/panel/fixtures.json`, are recorded from the real plugin
+in a real Zoraxy: after a change to the API, record them again with
+`ZORAXY_BIN=<zoraxy> node e2e/panel/capture.js`.
+
 ## Licence
 
 Copyright (C) 2026 Riccardo Riina (driin0)

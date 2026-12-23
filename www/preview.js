@@ -32,7 +32,7 @@ const PENDING_TEXT = "already due, not caused by this change — the next cycle 
 // is, it is because another source still wants the addresses.
 const REMOVING_OPS = ["sources_remove", "source_remove", "detach", "absorb", "template_delete"];
 
-function prevPlural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+const prevPlural = (n, one, many) => ((typeof module !== "undefined" && module.exports) ? require("./html.js").plural : plural)(n, one, many);
 
 // --- the outcome --------------------------------------------------------------
 //

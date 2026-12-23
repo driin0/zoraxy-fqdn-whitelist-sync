@@ -27,15 +27,9 @@ const srcWorst = l => (srcDeps ? srcDeps.aggregateState : aggregateState)(l);
 const srcHref = r => (srcDeps ? srcDeps.routeHref : routeHref)(r);
 const srcReachedBy = (o, t, self) => (srcDeps ? srcDeps.templatesReachedBy : templatesReachedBy)(o, t, self);
 
-function srcPlural(n, one, many) { return n + " " + (n === 1 ? one : many); }
-
-// An icon and its word are one unit: the Status column is narrow enough that
-// "offline" and "unresolved" were breaking between the two, leaving the icon
-// stranded on its own line. Anything appended after this (the stale age) is
-// free to wrap. text is escaped though every caller passes a literal.
-function statusLabel(icon, text) {
-    return '<span class="statusLabel"><i class="' + icon + ' icon"></i> ' + srcEsc(text) + "</span>";
-}
+const srcPlural = (n, one, many) => (srcDeps ? srcDeps.plural : plural)(n, one, many);
+const srcCell = (state, text) => (srcDeps ? srcDeps.stateCell : stateCell)(state, text);
+const srcErrors = r => (srcDeps ? srcDeps.errorDetails : errorDetails)(r);
 
 // --- addresses --------------------------------------------------------------
 
@@ -100,7 +94,7 @@ function offlineNote(ips) {
 // read the whitelist, is pending: nothing was resolved for this rule.
 function fqdnStatus(fqdn, res) {
     if (!res || res.ListFailed) {
-        return { state: "pending", cls: "status-pending", label: statusLabel("clock outline", "pending"), note: "", addrs: [] };
+        return Object.assign({ state: "pending", note: "", addrs: [] }, srcCell("pending"));
     }
     const ips = (res.Resolved || {})[fqdn] || [];
     const graceLeft = (res.Grace || {})[fqdn];
@@ -109,30 +103,27 @@ function fqdnStatus(fqdn, res) {
         // DNS is failing but the last known IPs are still whitelisted: neither
         // ok nor revoked, and the operator can tell for how long.
         return {
-            state: "grace", cls: "status-grace",
-            label: statusLabel("hourglass half", "grace") + " — " + srcEsc(graceLeft) + " left",
+            state: "grace", cls: srcCell("grace").cls,
+            label: srcCell("grace").label + " — " + srcEsc(graceLeft) + " left",
             note: '<div class="graceNote">DNS failing — last known IPs kept until the window closes.</div>',
             addrs: ips,
         };
     }
     if (offline.length > 0 && ips.length === 0) {
         // Checked before ok, so no routable address left never renders green.
-        return {
-            state: "offline", cls: "status-offline", label: statusLabel("power off", "offline"),
-            note: '<div class="graceNote">' + srcEsc(offlineNote(offline)) + "</div>", addrs: [],
-        };
+        return Object.assign({
+            state: "offline", note: '<div class="graceNote">' + srcEsc(offlineNote(offline)) + "</div>", addrs: [],
+        }, srcCell("offline"));
     }
     if (ips.length > 0) {
-        return { state: "ok", cls: "status-ok", label: statusLabel("check circle", "ok"), note: "", addrs: ips };
+        return Object.assign({ state: "ok", note: "", addrs: ips }, srcCell("ok"));
     }
-    // Unresolved: the reason is the lookup error the reconciler wrote for this
-    // name ("resolve <fqdn>: …", reconciler.go), so an NXDOMAIN says so.
-    const prefix = "resolve " + fqdn + ": ";
-    const err = (res.Errors || []).find(m => String(m).indexOf(prefix) === 0);
-    return {
-        state: "failed", cls: "status-error", label: statusLabel("times circle", "unresolved"),
-        note: err ? '<div class="graceNote">' + srcEsc(String(err).slice(prefix.length)) + "</div>" : "", addrs: [],
-    };
+    // Unresolved: the reason is the lookup error the reconciler gave for this
+    // name, so an NXDOMAIN says so.
+    const err = srcErrors(res).find(e => e.kind === "fqdn" && e.owner === fqdn);
+    return Object.assign({
+        state: "failed", note: err && err.reason ? '<div class="graceNote">' + srcEsc(err.reason) + "</div>" : "", addrs: [],
+    }, srcCell("failed", "unresolved"));
 }
 
 // The status of a provider: {state, cls, label, note, addrs, name}. available
@@ -143,25 +134,27 @@ function providerStatus(id, res, available) {
     const status = ((res && res.Providers) || []).find(p => p.id === id);
     const prefixes = (status && status.prefixes) || [];
     const name = (status && status.name) || srcProviderName(id, available);
-    const out = (state, cls, label, note) => ({ state: state, cls: cls, label: label, note: note, addrs: prefixes, name: name });
+    const out = (state, note, after) => ({
+        state: state, cls: srcCell(state).cls, label: srcCell(state).label + (after || ""), note: note, addrs: prefixes, name: name,
+    });
     if (!status) {
         // handleProviderAdd only triggers a reconcile, it does not wait for
         // one, so the render right after Add lands before any cycle has looked
         // at this provider. Falling into ok would paint ranges as authorised
         // before anything was fetched.
-        return out("pending", "status-pending", statusLabel("clock outline", "pending"), "");
+        return out("pending", "");
     }
     if (status.blocked) {
         // The reconciler refused these ranges because they overlap the
         // never-authorise list, and revoked the ones already whitelisted. The
         // fetch-failure branch below would be false three times over here.
-        return out("blocked", "status-blocked", statusLabel("ban", "blocked"),
+        return out("blocked",
             '<div class="graceNote">Ranges overlapping your never-authorise list were revoked (' +
             srcEsc(status.error) + ") — " +
             (prefixes.length ? "the ranges listed stay authorised." : "nothing is authorised for this provider.") +
             "</div>");
     } else if (!status.error) {
-        return out("ok", "status-ok", statusLabel("check circle", "ok"), "");
+        return out("ok", "");
     } else if (prefixes.length > 0) {
         // last_success empty is not "just refreshed": the provider cache is not
         // persisted across restarts, so these prefixes were carried forward
@@ -171,12 +164,11 @@ function providerStatus(id, res, available) {
         const ageText = confirmed
             ? (status.stale_for ? " — " + srcEsc(status.stale_for) : "")
             : " — not confirmed since the plugin started";
-        return out("stale", "status-stale",
-            statusLabel("hourglass half", "stale") + ageText,
+        return out("stale",
             '<div class="graceNote">Cannot refresh the list (' + srcEsc(status.error) +
-            ") — the ranges it holds stay authorised.</div>");
+            ") — the ranges it holds stay authorised.</div>", ageText);
     }
-    return out("failed", "status-error", statusLabel("times circle", "failed"),
+    return out("failed",
         '<div class="graceNote">' + srcEsc(status.error) + " — nothing is authorised for this provider.</div>");
 }
 
@@ -361,18 +353,6 @@ function rowMenuHTML(row) {
 const SOURCE_ICON = { fqdn: "globe", provider: "cloud", static: "map pin" };
 const SOURCE_NOUN = { fqdn: "addresses", provider: "ranges", static: "addresses" };
 
-// The status cell of a template row: the word of its worst state.
-const STATE_CELL = {
-    ok: ["status-ok", "check circle", "ok"],
-    grace: ["status-grace", "hourglass half", "grace"],
-    stale: ["status-stale", "hourglass half", "stale"],
-    blocked: ["status-blocked", "ban", "blocked"],
-    failed: ["status-error", "times circle", "failed"],
-    error: ["status-error", "times circle", "error"],
-    offline: ["status-offline", "power off", "offline"],
-    pending: ["status-pending", "clock outline", "pending"],
-};
-
 // One source row. sub is the secondary line under the name (HTML, escaped by
 // its builder); actions the ⋯ cell (empty for a template's own sources, which
 // are edited on the template's page); keyPrefix keeps a template's copy of a
@@ -394,7 +374,7 @@ function sourceRowHTML(src, name, st, sub, actions, opts) {
 function sourceSub(kind, value, note, editing) {
     if (kind !== "fqdn" && kind !== "static") return "";
     const label = kind === "fqdn" ? "FQDN" : "Static";
-    if (editing) return label + " · " + noteEditorHTML(kind, value, note);
+    if (editing) return label + noteEditorHTML(kind, value, note);
     if (note) return label + " · " + srcEsc(note);
     return kind === "static" ? label : "";
 }
@@ -441,6 +421,24 @@ function tableBusy(s) {
     return !!(s && (s.menuOpen || (s.noteEditing !== null && s.noteEditing !== undefined)));
 }
 
+// A template's row in either sources table (this one and the template page's):
+// its name, linking to its page unless it is missing, the line under it, how
+// many addresses it holds and its ⋯. What only one table has is given by it:
+// p.toggle before the name, p.kind the Kind cell, p.status the Status cell;
+// p.table names the selection the empty first cell belongs to.
+function templateRowShell(row, p) {
+    const name = row.missing
+        ? srcEsc(row.name)
+        : '<a href="' + srcEsc(srcHref({ kind: "template", id: row.value })) + '" data-focus="link:' + srcEsc(row.value) + '">' +
+          srcEsc(row.name) + "</a>";
+    return '<tr class="srcRow tplRow">' + srcSelCell(p.table || "", "", false, false) +
+        "<td>" + (p.toggle || "") + '<i class="violet clone outline icon"></i> ' + name +
+        (p.sub ? '<div class="graceNote">' + p.sub + "</div>" : "") + "</td>" + (p.kind || "") +
+        "<td>" + (p.addresses > 0 ? srcPlural(p.addresses, "address", "addresses") : '<span class="muted">—</span>') + "</td>" +
+        (p.status || "") +
+        '<td class="rowActions">' + rowMenuHTML(row) + "</td></tr>";
+}
+
 function templateRowHTML(row, opts) {
     const o = opts || {};
     const open = !row.missing && row.sources.length > 0 && !!(o.expandedTemplates && o.expandedTemplates.has(row.value));
@@ -450,28 +448,14 @@ function templateRowHTML(row, opts) {
           ' data-id="' + srcEsc(row.value) + '" data-focus="toggle:' + srcEsc(row.value) + '">' +
           '<i class="caret ' + (open ? "down" : "right") + ' icon"></i></button>'
         : "";
-    const name = row.missing
-        ? srcEsc(row.name)
-        : '<a href="' + srcEsc(srcHref({ kind: "template", id: row.value })) + '" data-focus="link:' + srcEsc(row.value) + '">' +
-          srcEsc(row.name) + "</a>";
     const sub = row.missing
         ? "No longer exists: detach it to repair the rule."
         : "Template · " + srcPlural(row.sources.length, "source", "sources");
-    let status;
-    if (row.missing) {
-        status = '<td class="status-error">' + statusLabel("times circle", "not found") + "</td>";
-    } else if (row.state === null) {
-        status = '<td class="status-pending"><span class="muted">empty</span></td>';
-    } else {
-        const c = STATE_CELL[row.state] || STATE_CELL.pending;
-        status = '<td class="' + c[0] + '">' + statusLabel(c[1], c[2]) + "</td>";
-    }
-    let html = '<tr class="srcRow tplRow">' + srcSelCell("", "", false, false) +
-        "<td>" + toggle + '<i class="violet clone outline icon"></i> ' + name +
-        '<div class="graceNote">' + sub + "</div></td>" +
-        "<td>" + (row.addresses > 0 ? srcPlural(row.addresses, "address", "addresses") : '<span class="muted">—</span>') + "</td>" +
-        status +
-        '<td class="rowActions">' + rowMenuHTML(row) + "</td></tr>";
+    const cell = row.missing ? srcCell("error", "not found") : srcCell(row.state || "pending");
+    const label = !row.missing && row.state === null ? '<span class="muted">empty</span>' : cell.label;
+    let html = templateRowShell(row, {
+        toggle: toggle, sub: sub, addresses: row.addresses, status: '<td class="' + cell.cls + '">' + label + "</td>",
+    });
     if (open) {
         html += row.sources.map(r => {
             const parts = [];
@@ -576,7 +560,7 @@ function renderStaticRow(s, res) {
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-        ownSources, statusLabel, shortenAddress, addressListHTML, offlineNote,
+        ownSources, templateRowShell, shortenAddress, addressListHTML, offlineNote,
         fqdnStatus, providerStatus, sourceStatus, effectiveSources,
         templateRowModel, sourcesTableModel, renderSourcesTable, renderStaticRow,
         sourceSelKey, sourceSelName, sourceSelRows, sourcesSelActions,

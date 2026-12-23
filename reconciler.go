@@ -31,7 +31,10 @@ type ReconcileResult struct {
 	// to name the source that wants them now (see relabelTarget). Stored
 	// keys, not addresses: it could hold several per address.
 	Relabelled []string
-	Errors     []string
+	// Errors are the cycle's errors as text; ErrorDetails the same ones, in
+	// the same order, each saying what it is about. addError writes both.
+	Errors       []string
+	ErrorDetails []ErrorDetail
 	// Notes are facts of this cycle worth saying that are no fault, such as
 	// a marked legacy spelling's text dropped beside the operator's own
 	// entry for the address. The panel lists them under the rule's header.
@@ -63,6 +66,28 @@ type ReconcileResult struct {
 	// wants is who wanted what on this cycle, for relabelTarget; unexported,
 	// so it stays out of the status JSON.
 	wants Wants
+}
+
+// ErrorDetail is one entry of Errors with what the panel needs to place it.
+type ErrorDetail struct {
+	Text string `json:"text"`
+	// Kind ("fqdn", "provider" or "static") and Owner name the source the
+	// error belongs to: its row shows it. Both empty when no source accounts
+	// for it, such as an add Zoraxy refused.
+	Kind  string `json:"kind,omitempty"`
+	Owner string `json:"owner,omitempty"`
+	// Reason is an FQDN's lookup error alone.
+	Reason string `json:"reason,omitempty"`
+	// Note marks a report that is no fault: nothing is missing from the
+	// whitelist because of it.
+	Note bool `json:"note,omitempty"`
+	// Cycle names the templates of a cycle, the closing one repeated.
+	Cycle []string `json:"cycle,omitempty"`
+}
+
+func (r *ReconcileResult) addError(d ErrorDetail) {
+	r.Errors = append(r.Errors, d.Text)
+	r.ErrorDetails = append(r.ErrorDetails, d)
 }
 
 // Wants is who wanted what on one cycle of one rule: what relabelTarget
@@ -343,7 +368,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// its own persistent state.
 	entries, err := r.Client.ListWhitelistIP(rule.RuleID)
 	if err != nil {
-		result.Errors = append(result.Errors, fmt.Sprintf("list %s: %v", rule.RuleID, err))
+		result.addError(ErrorDetail{Text: fmt.Sprintf("list %s: %v", rule.RuleID, err)})
 		result.ListFailed = true
 		// Nothing was seen, so the tracking of what was present is left as
 		// the last cycle that did see the whitelist ended it.
@@ -450,7 +475,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			// Known, and wanting nothing: a marker naming it moves to the
 			// next source that wants the address.
 			wants.Known[fqdn] = map[string]bool{}
-			result.Errors = append(result.Errors, fmt.Sprintf("resolve %s: %v", fqdn, err))
+			result.addError(ErrorDetail{Kind: "fqdn", Owner: fqdn, Reason: err.Error(), Text: fmt.Sprintf("resolve %s: %v", fqdn, err)})
 			continue
 		}
 		// The window is tracked even when there is nothing to keep, so that a
@@ -500,11 +525,11 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			// "revoked" instead of rendering both as a bare failure.
 			result.Resolved[fqdn] = append([]string(nil), kept...)
 			result.Grace[fqdn] = left.Round(time.Minute).String()
-			result.Errors = append(result.Errors, fmt.Sprintf(
-				"resolve %s: %v (keeping last known IPs, %s of grace left)", fqdn, err, left.Round(time.Minute)))
+			result.addError(ErrorDetail{Kind: "fqdn", Owner: fqdn, Reason: err.Error(), Text: fmt.Sprintf(
+				"resolve %s: %v (keeping last known IPs, %s of grace left)", fqdn, err, left.Round(time.Minute))})
 			continue
 		}
-		result.Errors = append(result.Errors, fmt.Sprintf("resolve %s: %v", fqdn, err))
+		result.addError(ErrorDetail{Kind: "fqdn", Owner: fqdn, Reason: err.Error(), Text: fmt.Sprintf("resolve %s: %v", fqdn, err)})
 	}
 
 	// 2b. Provider pass. Deliberately a second explicit pass rather than a
@@ -656,7 +681,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			status.StaleFor = r.now().Sub(st.lastSuccess).Round(time.Minute).String()
 		}
 		if reported != "" {
-			result.Errors = append(result.Errors, fmt.Sprintf("provider %s: %s", id, reported))
+			result.addError(ErrorDetail{Kind: "provider", Owner: id, Text: fmt.Sprintf("provider %s: %s", id, reported)})
 		}
 		result.Providers = append(result.Providers, status)
 	}
@@ -698,7 +723,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			}
 		}
 		if status.Error != "" {
-			result.Errors = append(result.Errors, status.Error)
+			result.addError(ErrorDetail{Kind: "static", Owner: status.CIDR, Text: status.Error})
 		}
 		result.Statics = append(result.Statics, status)
 	}
@@ -748,7 +773,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			comment = relabelledComment(legacy.Comment, owner)
 		}
 		if err := r.Client.AddWhitelistIP(rule.RuleID, ip, comment); err != nil {
-			result.Errors = append(result.Errors, fmt.Sprintf("add %s: %v", ip, err))
+			result.addError(ErrorDetail{Text: fmt.Sprintf("add %s: %v", ip, err)})
 			// A previously present entry whose re-add failed stays tracked as
 			// present, so the add that eventually lands is still reported as
 			// the restore it is. An address never present is not carried.
@@ -786,7 +811,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			continue
 		}
 		if err := r.Client.AddWhitelistIP(rule.RuleID, canonical, relabelledComment(comment, to)); err != nil {
-			result.Errors = append(result.Errors, fmt.Sprintf("relabel %s: %v", canonical, err))
+			result.addError(ErrorDetail{Text: fmt.Sprintf("relabel %s: %v", canonical, err)})
 			continue
 		}
 		canonicalComment[canonical] = relabelledComment(comment, to) // what 3b reads now
@@ -856,7 +881,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			if owner, rest, _ := parseMarker(canonicalComment[canonical]); rest == "" {
 				if legacy, ok := legacyText[canonical]; ok {
 					if err := r.Client.AddWhitelistIP(rule.RuleID, canonical, relabelledComment(legacy.Comment, owner)); err != nil {
-						result.Errors = append(result.Errors, fmt.Sprintf("carry the text of %s to %s: %v", legacy.IP, canonical, err))
+						result.addError(ErrorDetail{Text: fmt.Sprintf("carry the text of %s to %s: %v", legacy.IP, canonical, err)})
 						present[canonical] = true
 						continue
 					}
@@ -878,7 +903,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		}
 		for _, stored := range drop {
 			if err := r.Client.RemoveWhitelistIP(rule.RuleID, stored); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("remove %s: %v", stored, err))
+				result.addError(ErrorDetail{Text: fmt.Sprintf("remove %s: %v", stored, err)})
 				present[canonical] = true
 				continue
 			}
@@ -1014,7 +1039,9 @@ func (r *Reconciler) All(cfg *Config, force bool) []ReconcileResult {
 		eff.Incomplete = reason != ""
 		res := r.Rule(eff)
 		res.IncompleteReason = reason
-		res.Errors = append(res.Errors, flattenErrors(problems)...)
+		for _, d := range flattenErrors(problems) {
+			res.addError(d)
+		}
 		results = append(results, res)
 		configuredRules[rule.RuleID] = true
 		// Bookkeeping follows the effective rule too: an FQDN or a provider
@@ -1069,16 +1096,16 @@ func (r *Reconciler) All(cfg *Config, force bool) []ReconcileResult {
 // flattenErrors describes the template graph's problems for result.Errors.
 // Only an unknown template freezes the rule; a cycle or an over-deep chain is
 // reported and reconciled in full.
-func flattenErrors(p FlattenProblems) []string {
-	var errs []string
+func flattenErrors(p FlattenProblems) []ErrorDetail {
+	var errs []ErrorDetail
 	for _, id := range p.UnknownIDs {
-		errs = append(errs, fmt.Sprintf("template %q not found: removals suspended on this rule until the reference is fixed or removed", id))
+		errs = append(errs, ErrorDetail{Text: fmt.Sprintf("template %q not found: removals suspended on this rule until the reference is fixed or removed", id)})
 	}
 	for _, c := range p.Cycles {
-		errs = append(errs, fmt.Sprintf("templates form a cycle: %s (each template applied once)", strings.Join(c, " → ")))
+		errs = append(errs, ErrorDetail{Cycle: c, Text: fmt.Sprintf("templates form a cycle: %s (each template applied once)", strings.Join(c, " → "))})
 	}
 	if p.TooDeep {
-		errs = append(errs, fmt.Sprintf("templates nested deeper than %d (applied in full)", MaxTemplateDepth))
+		errs = append(errs, ErrorDetail{Note: true, Text: fmt.Sprintf("templates nested deeper than %d (applied in full)", MaxTemplateDepth)})
 	}
 	return errs
 }

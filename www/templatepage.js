@@ -35,10 +35,11 @@ const tpIcon = k => (tpDeps ? tpDeps.SOURCE_ICON : SOURCE_ICON)[k];
 const tpNoun = k => (tpDeps ? tpDeps.SOURCE_NOUN : SOURCE_NOUN)[k];
 const tpDupCount = (o, id, t) => (tpDeps ? tpDeps.ownDuplicateCount : ownDuplicateCount)(o, id, t);
 const tpReachedBy = (o, t, self) => (tpDeps ? tpDeps.templatesReachedBy : templatesReachedBy)(o, t, self);
-const tpUnowned = r => (tpDeps ? tpDeps.unownedErrors : unownedErrors)(r);
+const tpErrors = r => (tpDeps ? tpDeps.errorDetails : errorDetails)(r);
 const tpSyncMessages = m => (tpDeps ? tpDeps.renderSyncMessages : renderSyncMessages)(m);
 
-function tpPlural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+const tpPlural = (n, one, many) => (tpDeps ? tpDeps.plural : plural)(n, one, many);
+const tpRowShell = (r, p) => (tpDeps ? tpDeps.templateRowShell : templateRowShell)(r, p);
 
 function tpRuleName(id, rules) {
     const r = (rules || []).find(x => x.id === id);
@@ -98,23 +99,20 @@ function templateSummary(id, templates, cfgRules, results, available) {
 }
 
 // The faults under the heading: a cycle the reconciler reported on a rule
-// that reaches the template, when the template is on it (the message names
-// templates by name, reconciler.go flattenErrors), each once across rules.
+// that reaches the template, when the template is on it (the error lists the
+// cycle's templates by name, reconciler.go), each once across rules.
 // The depth note names no template and stays on the rules' pages, as does
 // every other unowned fault.
-const TP_CYCLE = /^templates form a cycle: (.+) \(each template applied once\)$/;
-
 function templateSyncMessages(tpl, cfgRules, templates, results) {
     if (!tpl) return [];
     const seen = new Set();
     const out = [];
     tpReaches(tpl.id, cfgRules, templates).forEach(r => {
         const res = (results || []).find(x => x.RuleID === r.ruleId);
-        tpUnowned(res).forEach(m => {
-            const x = TP_CYCLE.exec(m.text);
-            if (!x || seen.has(m.text) || x[1].split(" \u2192 ").indexOf(tpl.name) < 0) return;
-            seen.add(m.text);
-            out.push(m);
+        tpErrors(res).forEach(e => {
+            if (seen.has(e.text) || (e.cycle || []).indexOf(tpl.name) < 0) return;
+            seen.add(e.text);
+            out.push({ text: e.text, fault: true });
         });
     });
     return out;
@@ -218,14 +216,11 @@ function renderTemplateSourcesTable(model, opts) {
     }
     return rows.map(row => {
         if (row.kind === "template") {
-            const name = row.missing
-                ? tpEsc(row.name) + '<div class="graceNote">No longer exists: detach it to repair the template.</div>'
-                : '<a href="' + tpEsc(tpHref({ kind: "template", id: row.value })) + '" data-focus="link:' + tpEsc(row.value) + '">' + tpEsc(row.name) + "</a>";
-            return '<tr class="srcRow tplRow">' + tpSelCell("template", "", false, false) +
-                '<td><i class="violet clone outline icon"></i> ' + name + "</td>" +
-                "<td>Template · " + (row.missing ? "not found" : tpPlural(row.sources, "source", "sources")) + "</td>" +
-                "<td>" + (row.addrs.length > 0 ? tpPlural(row.addrs.length, "address", "addresses") : '<span class="muted">—</span>') + "</td>" +
-                '<td class="rowActions">' + tpRowMenu(row) + "</td></tr>";
+            return tpRowShell(row, {
+                table: "template", addresses: row.addrs.length,
+                sub: row.missing ? "No longer exists: detach it to repair the template." : "",
+                kind: "<td>Template · " + (row.missing ? "not found" : tpPlural(row.sources, "source", "sources")) + "</td>",
+            });
         }
         // The Kind column says which it is: the line under it is the note alone.
         const key = tpSelKey(row.kind, row.value);

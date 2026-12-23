@@ -6,6 +6,11 @@
 // at a time and draws the sidebar. It runs in the browser only — it needs
 // jQuery and the globals of app.js, which it reads at call time, never at load.
 
+// The index of the history entry on screen (settings.js historyMove).
+let historyIndex = 0;
+// The undo of a held route change that has not landed yet (history.go is
+// asynchronous), or null: {then}, what to do once it has.
+let historyUndo = null;
 // The route on screen, or null before the first one is known.
 let currentRoute = null;
 // Whether "Rules without sources" is open. Kept here, not in the DOM, because
@@ -48,7 +53,7 @@ function syncRoute() {
     if (stateCache) {
         const href = routeHref(route);
         if (href !== location.hash && window.history && history.replaceState) {
-            history.replaceState(null, "", href);
+            history.replaceState(history.state, "", href);
         }
     }
     if (!route) return false;
@@ -119,11 +124,12 @@ function applyNavOpen() {
 // the keyboard does not drop the focus.
 function renderNav() {
     const model = navModel();
-    // Once the rules are known, a rule that is gone forgets its tab.
-    if (stateCache) pruneRuleTabs(panelStorage(), model.rules.concat(model.idle).map(r => r.id));
+    // Once the rules are known, a rule that is gone forgets its tab. An empty
+    // list is no reason to: Zoraxy always has its default rule, so that is a
+    // list that could not be read.
+    if (stateCache && rulesLoaded && !rulesUnavailable && rulesCache.length) pruneRuleTabs(panelStorage(), model.rules.concat(model.idle).map(r => r.id));
     drawKeepingFocus($("#navRules"), renderRuleItems(model, currentRoute, navIdleOpen));
     drawKeepingFocus($("#navTemplates"), renderTemplateItems(model, currentRoute));
-    drawKeepingFocus($("#navCurrent"), renderNavCurrent(model, currentRoute));
     applyNavOpen();
     const onSettings = !!currentRoute && currentRoute.kind === "settings";
     $("#navSettings").toggleClass("active", onSettings);
@@ -131,25 +137,46 @@ function renderNav() {
     const onIO = !!currentRoute && currentRoute.kind === "io";
     $("#navIO").toggleClass("active", onIO);
     if (onIO) { $("#navIO").attr("aria-current", "page"); } else { $("#navIO").removeAttr("aria-current"); }
-    renderNavFooter(model);
+    renderNavFooter();
 }
 
-// The countdown moves every second, between the five-second polls.
-function renderNavFooter(model) {
-    const text = footerText(model || navModel());
+// The countdown moves every second, between the five-second polls; the rest
+// of the sidebar only with an answer.
+function renderNavFooter() {
+    const text = footerText(syncTiming(stateCache, Date.now()));
     if (navFooterDrawn === text) return;
     navFooterDrawn = text;
     $("#lastRun").text(text);
 }
 
+// The hash change that ends an undo. It is never judged again: two links in a
+// burst leave an entry without an index, its Back is then undone the wrong
+// way, and undoing the undo would go round for ever. Landed on another page,
+// that one entry becomes the page shown.
+function undoLanded(move) {
+    const then = historyUndo.then;
+    historyUndo = null;
+    historyIndex = move.index;
+    const here = parseRoute(location.hash);
+    if (!here || here.kind !== currentRoute.kind) history.replaceState(history.state, "", routeHref(currentRoute));
+    if (then) then();
+}
+
 function startRouter() {
+    // A reload keeps the entry's index; a first load starts at 0.
+    const at = historyMove(historyIndex, history.state);
+    if (at.known) historyIndex = at.index; else history.replaceState({ fqdnIndex: historyIndex }, "");
     // A change the page refuses to follow yet (the settings page asking about
     // unsaved changes, app.js routeChangeAllowed) is left to it.
     window.addEventListener("hashchange", function () {
+        const move = historyMove(historyIndex, history.state);
+        if (!move.known) history.replaceState({ fqdnIndex: move.index }, "");
+        if (historyUndo) { undoLanded(move); return; }
         // Refused (the settings page asking, or waiting for a save): the tap
         // that set navKeepOpen goes nowhere, and must not open a list on a
         // later navigation to the same target.
-        if (!routeChangeAllowed()) { navKeepOpen = null; return; }
+        if (!routeChangeAllowed(move)) { navKeepOpen = null; return; }
+        historyIndex = move.index;
         navOpen = null;
         if (navKeepOpen && navKeepOpen.href === location.hash) navOpen = navKeepOpen.which;
         navKeepOpen = null;
@@ -181,10 +208,15 @@ function startRouter() {
         navOpen = navOpen === which ? null : which;
         applyNavOpen();
     });
-    // A route change closes the compact list (hashchange, above); the link to
-    // the page already shown changes no route, and left the list open over it.
-    $("#navRules, #navTemplates").on("click", "a.navRule, a.navTemplate", function () {
-        if (this.getAttribute("href") !== location.hash || navOpen === null) return;
+    // The link to the page already shown goes nowhere: it would only add a
+    // history entry (a rule's link names no tab, the address does). It closes
+    // the compact list, as a route change does (hashchange, above). A click
+    // meant for a new tab is the browser's.
+    $("#navRules, #navTemplates").on("click", "a.navRule, a.navTemplate", function (ev) {
+        const to = parseRoute(this.getAttribute("href"));
+        if (ev.ctrlKey || ev.metaKey || ev.shiftKey || !to || !currentRoute || to.kind !== currentRoute.kind || to.id !== currentRoute.id) return;
+        ev.preventDefault();
+        if (navOpen === null) return;
         navOpen = null;
         applyNavOpen();
     });

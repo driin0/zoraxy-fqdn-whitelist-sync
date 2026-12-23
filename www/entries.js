@@ -587,14 +587,10 @@ function entriesRuleGone(rule, known, rules) {
     return !!known && !(rules || []).some(r => r.id === rule);
 }
 
-function renderEntriesGone() {
-    return '<div class="muted">This rule no longer exists in Zoraxy: there is no whitelist to show.</div>';
-}
-
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         renderEntries, renderEntriesError, renderEntriesLoading, comesFrom, entryActions, adoptSelection, adoptDuplicateSpellings, adoptRemoveParam, plainAdoptParams, entriesSelRows, entriesSelNormalise, entriesSelKeys,
         entryToReview, entriesToReviewCount, entriesFilterCounts, filterEntries, entriesRuleFor, entriesFetchOnRender, entriesAnswerApplies,
-        adoptStoredForms, adoptPreviewBusy, entriesKeepOnFailure, countryName, ownerDotHTML, entriesRuleGone, renderEntriesGone,
+        adoptStoredForms, adoptPreviewBusy, entriesKeepOnFailure, countryName, ownerDotHTML, entriesRuleGone,
     };
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1313,7 +1314,7 @@ func TestAdoptAndReleaseButtonsComeBackAfterAFailure(t *testing.T) {
 	}
 	end := strings.Index(src[start:], "\n    });")
 	handler := src[start : start+end]
-	if !regexp.MustCompile(`"Release failed",\s*\(\) => \{ \$btn\.prop\("disabled", false\); if \(ask\) closeDialog\(\); \}\)`).MatchString(handler) {
+	if !regexp.MustCompile(`"Release failed",\s*\(\) => \{ \$btn\.prop\("disabled", false\); if \(ask && seq === dialogSeq\) closeDialog\(\); \}\)`).MatchString(handler) {
 		t.Errorf("the failure path does not re-enable the button:\n%s", handler)
 	}
 }
@@ -1517,24 +1518,24 @@ junk.d["fqdnSync.ruleTab"] = "[1,2]";
 show("junk-array", N.ruleRouteWithTab({kind:"rule", id:"a", tab:null}, junk));
 console.log("parse " + JSON.stringify(N.parseRoute("#rule/a/sources")) + " " + N.routeHref({kind:"rule", id:"a", tab:"sources"}));`)
 	for _, want := range []string{
-		`first {"kind":"rule","id":"a","tab":null}`,
+		`first {"kind":"rule","id":"a","tab":"sources"}`,
 		`explicit-wl {"kind":"rule","id":"a","tab":"whitelist"}`,
 		`stored "{\"a\":\"whitelist\"}"`,
 		`implicit-after-wl {"kind":"rule","id":"a","tab":"whitelist"}`,
-		`other-rule {"kind":"rule","id":"b","tab":null}`,
+		`other-rule {"kind":"rule","id":"b","tab":"sources"}`,
 		`explicit-src {"kind":"rule","id":"a","tab":"sources"}`,
-		`implicit-after-src {"kind":"rule","id":"a","tab":null}`,
+		`implicit-after-src {"kind":"rule","id":"a","tab":"sources"}`,
 		`explicit-wins {"kind":"rule","id":"a","tab":"sources"}`,
 		`tpl {"kind":"template","id":"t"}`,
 		`empty {"kind":"rule","id":null,"tab":null}`,
 		`proto [{"kind":"rule","id":"__proto__","tab":"whitelist"},"sources"]`,
 		`pruned {"a":"sources","b":"whitelist"}`,
 		`throwing {"kind":"rule","id":"a","tab":"whitelist"}`,
-		`throwing-implicit {"kind":"rule","id":"a","tab":null}`,
-		`missing [{"kind":"rule","id":"a","tab":null},{"kind":"rule","id":"a","tab":null}]`,
-		`junk {"kind":"rule","id":"a","tab":null}`,
-		`junk-value {"kind":"rule","id":"a","tab":null}`,
-		`junk-array {"kind":"rule","id":"a","tab":null}`,
+		`throwing-implicit {"kind":"rule","id":"a","tab":"sources"}`,
+		`missing [{"kind":"rule","id":"a","tab":"sources"},{"kind":"rule","id":"a","tab":"sources"}]`,
+		`junk {"kind":"rule","id":"a","tab":"sources"}`,
+		`junk-value {"kind":"rule","id":"a","tab":"sources"}`,
+		`junk-array {"kind":"rule","id":"a","tab":"sources"}`,
 		`parse {"kind":"rule","id":"a","tab":"sources"} #rule/a/sources`,
 	} {
 		if !strings.Contains(out, want+"\n") {
@@ -1553,8 +1554,8 @@ console.log("parse " + JSON.stringify(N.parseRoute("#rule/a/sources")) + " " + N
 	if strings.Index(sync, "ruleRouteWithTab(") > strings.Index(sync, "history.replaceState") {
 		t.Errorf("syncRoute rewrites the hash before the remembered tab is applied:\n%s", sync)
 	}
-	if !strings.Contains(funcBody(t, router, "renderNav"), "pruneRuleTabs(panelStorage(), ") {
-		t.Error("renderNav does not prune the remembered tabs of rules that are gone")
+	if !strings.Contains(funcBody(t, router, "renderNav"), "if (stateCache && rulesLoaded && !rulesUnavailable && rulesCache.length) pruneRuleTabs(panelStorage(), ") {
+		t.Error("renderNav does not prune the remembered tabs once the rules are known, and only then")
 	}
 	if !strings.Contains(funcBody(t, router, "panelStorage"), "try {") {
 		t.Error("panelStorage reaches localStorage without a guard")
@@ -1623,7 +1624,7 @@ const cases = {
   "no-sources": [ok, {rule_id:"r", fqdns:[]}],
   "green": [ok, cfg],
   "listfailed": [{RuleID:"r", ListFailed:true}, cfg],
-  "errors": [{RuleID:"r", Errors:["boom"]}, cfg],
+  "errors": [{RuleID:"r", ErrorDetails:[{text:"boom"}]}, cfg],
   "provider-failed": [{RuleID:"r", Providers:[{id:"cf", error:"timeout", prefixes:[]}]}, cfg],
   "incomplete": [{RuleID:"r", IncompleteReason:"unknown_template"}, cfg],
   "grace": [{RuleID:"r", Grace:{"a.example":"4m"}}, cfg],
@@ -1631,7 +1632,7 @@ const cases = {
   "provider-blocked": [{RuleID:"r", Providers:[{id:"cf", error:"overlaps", blocked:true, prefixes:[]}]}, cfg],
   "static-blocked": [{RuleID:"r", Statics:[{cidr:"192.0.2.0/24", blocked:true, error:"x"}]}, {rule_id:"r", static:[{cidr:"192.0.2.0/24"}]}],
   "offline": [{RuleID:"r", Offline:{"a.example":["192.0.2.1"]}}, cfg],
-  "empty-maps": [{RuleID:"r", Grace:{}, Offline:{"a.example":[]}, Errors:[], Statics:[{cidr:"10.0.0.1/32"}]}, cfg],
+  "empty-maps": [{RuleID:"r", Grace:{}, Offline:{"a.example":[]}, ErrorDetails:[], Statics:[{cidr:"10.0.0.1/32"}]}, cfg],
   "template-only": [ok, {rule_id:"r", templates:["t1"]}],
   "red-over-amber-offline": [{RuleID:"r", ListFailed:true, IncompleteReason:"x", Grace:{"a":"1m"}, Offline:{"b":["192.0.2.1"]}}, cfg],
   "provider-failed-over-grace": [{RuleID:"r", Grace:{"a":"1m"}, Providers:[{id:"cf", error:"e"}]}, cfg],
@@ -1639,7 +1640,7 @@ const cases = {
   "stale-over-offline": [{RuleID:"r", Offline:{"b":["192.0.2.1"]}, Providers:[{id:"cf", error:"e", prefixes:["1.0.0.0/24"]}]}, cfg],
   "offline-beside-ok": [{RuleID:"r", Resolved:{"a.example":["1.2.3.4"], "b.example":[]}, Offline:{"b.example":["192.0.2.1"]}}, {rule_id:"r", fqdns:[{name:"a.example"}, {name:"b.example"}]}],
   "all-fqdns-offline": [{RuleID:"r", Resolved:{"a.example":[], "b.example":[]}, Offline:{"a.example":["192.0.2.1"], "b.example":["0.0.0.0"]}}, {rule_id:"r", fqdns:[{name:"a.example"}, {name:"b.example"}]}],
-  "offline-and-error": [{RuleID:"r", Resolved:{"a.example":[]}, Offline:{"a.example":["192.0.2.1"]}, Errors:["boom"]}, cfg],
+  "offline-and-error": [{RuleID:"r", Resolved:{"a.example":[]}, Offline:{"a.example":["192.0.2.1"]}, ErrorDetails:[{text:"boom"}]}, cfg],
   "offline-and-grace": [{RuleID:"r", Resolved:{"a.example":[], "g.example":["5.5.5.5"]}, Offline:{"a.example":["192.0.2.1"]}, Grace:{"g.example":"4m"}}, cfg],
   "tpl-offline-beside-own-static": [{RuleID:"r", Resolved:{"t.example":[]}, Offline:{"t.example":["192.0.2.1"]}, Statics:[{cidr:"10.0.0.1/32"}]}, {rule_id:"r", templates:["t1"], static:[{cidr:"10.0.0.1/32"}]}],
   "offline-beside-provider": [{RuleID:"r", Resolved:{"a.example":[]}, Offline:{"a.example":["192.0.2.1"]}, Providers:[{id:"cf", prefixes:["1.0.0.0/24"]}]}, cfg],
@@ -1650,7 +1651,7 @@ console.log("worst-words=" + N.worstState(["ok", "offline", "stale", "pending"])
 console.log("worst-red=" + N.worstState(["grace", "failed", "ok"]));
 console.log("worst-dots=" + N.worstState(["green", "amber"]));
 console.log("worst-empty=" + N.worstState([]));
-[["ok", "offline"], ["offline", "offline"], ["offline", "stale"], ["offline", "failed"], ["offline", "pending"], ["green", "offline"], []]
+[["ok", "offline"], ["offline", "offline"], ["offline", "stale"], ["offline", "failed"], ["offline", "pending"], ["ok", "pending"], ["green", "pending", "offline"], ["grace", "pending"], ["green", "offline"], []]
   .forEach(l => console.log("agg " + l.join("+") + "=" + N.aggregateState(l)));`)
 	for _, want := range []string{
 		"pending=pending", "no-sources=pending", "green=green",
@@ -1661,7 +1662,7 @@ console.log("worst-empty=" + N.worstState([]));
 		"offline-beside-ok=green", "all-fqdns-offline=offline", "offline-and-error=red", "offline-and-grace=amber",
 		"tpl-offline-beside-own-static=green", "offline-beside-provider=green",
 		"agg ok+offline=ok", "agg offline+offline=offline", "agg offline+stale=stale", "agg offline+failed=failed",
-		"agg offline+pending=pending", "agg green+offline=green", "agg =null",
+		"agg offline+pending=pending", "agg ok+pending=pending", "agg green+pending+offline=pending", "agg grace+pending=grace", "agg green+offline=green", "agg =null",
 		`severity=["red","amber","offline","green","pending"]`,
 		"worst-words=stale", "worst-red=failed", "worst-dots=amber", "worst-empty=null",
 	} {
@@ -2002,11 +2003,13 @@ const band = D.visibleBand({ fromParent: true, frameTop: 120, parentHeight: 920,
 console.log(JSON.stringify({
   doc,
   tall: D.contentHeight(2400, 900),
-  maxH: D.dialogMaxHeight(doc),
-  top: D.dialogTop(band, D.dialogMaxHeight(doc), doc),
+  maxH: D.dialogMaxHeight(doc, band.height),
+  low: D.dialogMaxHeight(3000, 420),
+  sliver: D.dialogMaxHeight(3000, 200),
+  top: D.dialogTop(band, D.dialogMaxHeight(doc, band.height), doc),
   m,
 }));`)
-	var got struct{ Doc, Tall, MaxH, Top, M float64 }
+	var got struct{ Doc, Tall, MaxH, Low, Sliver, Top, M float64 }
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("decoding %q: %v", out, err)
 	}
@@ -2015,6 +2018,10 @@ console.log(JSON.stringify({
 	}
 	if got.MaxH != 700-2*got.M {
 		t.Errorf("max height = %v, want %v", got.MaxH, 700-2*got.M)
+	}
+	// In a low window it is the band that limits it, down to a usable minimum.
+	if got.Low != 420-2*got.M || got.Sliver != 240 {
+		t.Errorf("max height in a band of 420 / 200 = %v / %v, want %v / 240", got.Low, got.Sliver, 420-2*got.M)
 	}
 	// The tallest dialog fits inside the content: from margin to end - margin.
 	if got.Top != got.M || got.Top+got.MaxH > got.Doc-got.M {
@@ -2110,7 +2117,7 @@ show("full", R.ruleHeaderSummary(cfg, res, null));
 show("review", R.ruleHeaderSummary(cfg, res, 2).toReview);
 show("one", R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"ok.example"}]}, {Resolved:{"ok.example":["1.2.3.4"]}, Desired:{"1.2.3.4/32":"ok.example"}}, 1));
 show("pending", R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"a.example"}]}, null, undefined));
-show("listfailed", R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"a.example"}]}, {ListFailed:true, Errors:["list r: 502"]}, null));
+show("listfailed", R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"a.example"}]}, {ListFailed:true, ErrorDetails:[{text:"list r: 502"}]}, null));
 show("empty", R.ruleHeaderSummary(null, null, null));
 console.log("html " + R.renderRuleHeading("Office", "r/1", R.ruleHeaderSummary(cfg, res, 2)));
 console.log("html-noreview " + R.renderRuleHeading("Office", "r", R.ruleHeaderSummary(cfg, res, 0)));`)
@@ -2294,7 +2301,7 @@ func TestAddRowGroupsTheFieldAndOffersThePickerAsAnAlternative(t *testing.T) {
 	}
 	line := page[start:]
 	line = line[:strings.Index(line, `<p class="muted addHint">`)]
-	re := regexp.MustCompile(`(?s)<div class="addGroup">\s*<input [^>]*id="sourceInput"[^>]*>\s*<input [^>]*id="sourceNoteInput"[^>]*>\s*<button [^>]*id="addSourceBtn"[^>]*>Add</button>\s*</div>\s*(?:<!--.*?-->\s*)*<div class="addOr muted">or</div>\s*(?:<!--.*?-->\s*)*<div [^>]*id="attachSelect"`)
+	re := regexp.MustCompile(`(?s)<div class="addGroup">\s*<input [^>]*id="sourceInput"[^>]*>\s*<input [^>]*id="sourceNoteInput"[^>]*>\s*<button [^>]*id="addSourceBtn"[^>]*>Add</button>\s*</div>\s*(?:<!--.*?-->\s*)*<div class="addAlt">\s*<div class="addOr muted">or</div>\s*(?:<!--.*?-->\s*)*<div [^>]*id="attachSelect"`)
 	if !re.MatchString(line) {
 		t.Errorf("the add row is not group(sourceInput, sourceNoteInput, addSourceBtn), or, attachSelect:\n%s", line)
 	}
@@ -2308,10 +2315,10 @@ func TestAddRowGroupsTheFieldAndOffersThePickerAsAnAlternative(t *testing.T) {
 		".addLine > .addGroup { display: flex; gap: 0; ",
 		".addGroup > #sourceInput { flex: 3 1 14em; min-width: 0; }",
 		".addGroup > #sourceNoteInput { flex: 2 1 9em; min-width: 0; }",
-		// the gap before "or" is wider than the group's (none)
-		".addLine > .addOr { align-self: center; flex: 0 0 auto; margin: 0 0.5em; }",
-		// a narrow frame: the group takes the line, "or" and the picker wrap
-		"@media (max-width: 700px) { .addLine > .addGroup { flex-basis: 100%; } .addLine > .addOr { margin: 0 0.5em 0 0; } }",
+		// "or" and the picker wrap together, level with the group's start
+		".addLine > .addAlt { display: flex; gap: 1em; align-items: center; flex: 0 0 auto; }",
+		// a narrow frame: the group takes the line
+		"@media (max-width: 700px) { .addLine > .addGroup { flex-basis: 100%; } }",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("index.html CSS lacks %q", want)
@@ -2603,13 +2610,13 @@ const base = {RuleID:"r",
   Grace:{"grace.example":"4m"}, Offline:{"phone.example":["192.0.2.1"]},
   Providers:[{id:"p_stale", error:"timeout", prefixes:["8.8.8.0/24"]}],
   Statics:[{cidr:"192.0.2.0/24", blocked:true, error:"static 192.0.2.0/24 overlaps unroutable_cidrs: not authorised"}],
-  Errors:["resolve grace.example: i/o timeout (keeping last known IPs, 4m of grace left)",
-          "provider p_stale: timeout",
-          "static 192.0.2.0/24 overlaps unroutable_cidrs: not authorised"],
+  ErrorDetails:[{text:"resolve grace.example: i/o timeout (keeping last known IPs, 4m of grace left)", kind:"fqdn", owner:"grace.example"},
+          {text:"provider p_stale: timeout", kind:"provider", owner:"p_stale"},
+          {text:"static 192.0.2.0/24 overlaps unroutable_cidrs: not authorised", kind:"static", owner:"192.0.2.0/24"}],
   Desired:{"1.1.1.1/32":"ok.example", "5.5.5.5/32":"grace.example", "8.8.8.0/24":"p_stale"}};
-const failed = Object.assign({}, base, {Errors: base.Errors.concat(["resolve gone.example: NXDOMAIN"])});
+const failed = Object.assign({}, base, {ErrorDetails: base.ErrorDetails.concat([{text:"resolve gone.example: NXDOMAIN", kind:"fqdn", owner:"gone.example", reason:"NXDOMAIN"}])});
 const failedCfg = Object.assign({}, cfg, {fqdns: [{name:"ok.example"}, {name:"gone.example"}]});
-const stray = Object.assign({}, base, {Errors: base.Errors.concat(["add 9.9.9.9: 502 bad gateway"])});
+const stray = Object.assign({}, base, {ErrorDetails: base.ErrorDetails.concat([{text:"add 9.9.9.9: 502 bad gateway"}])});
 const three = (c, res) => {
   const dot = N.ruleDotFromResult(res, c);
   const header = N.worstState(R.ruleHeaderSummary(c, res, null, templates).items.map(i => N.stateLevel(i.state))) || "green";
@@ -2641,7 +2648,7 @@ const templates = [{id:"t1", name:"Home", fqdns:[{name:"gone.example"}, {name:"o
                    {id:"t2", name:"Deep", static:[{cidr:"10.0.0.0/24"}]}];
 const cfg = {rule_id:"r", fqdns:[{name:"ok.example"}], templates:["t1"]};
 const res = {RuleID:"r", Resolved:{"ok.example":["1.1.1.1"]}, Statics:[{cidr:"10.0.0.0/24"}],
-  Errors:["resolve gone.example: NXDOMAIN"], Desired:{"1.1.1.1/32":"ok.example", "10.0.0.0/24":"static"}};
+  ErrorDetails:[{text:"resolve gone.example: NXDOMAIN", kind:"fqdn", owner:"gone.example", reason:"NXDOMAIN"}], Desired:{"1.1.1.1/32":"ok.example", "10.0.0.0/24":"static"}};
 console.log("summary " + JSON.stringify(R.ruleHeaderSummary(cfg, res, null, templates)));
 console.log("effective " + JSON.stringify(S.effectiveSources(cfg, templates).map(s => s.kind + ":" + s.value)));`)
 	for _, want := range []string{
@@ -2665,12 +2672,12 @@ func TestUnownedSyncErrorsAreShown(t *testing.T) {
 const hostile = "<img src=x onerror=alert(1)>";
 const cfg = {rule_id:"r", fqdns:[{name:"ok.example"}, {name:"gone.example"}]};
 const res = {RuleID:"r", Resolved:{"ok.example":["192.0.2.10"]}, Desired:{"192.0.2.10/32":"ok.example"},
-  Errors:["resolve gone.example: lookup gone.example: no such host " + hostile,
-          "add 198.51.100.7/32: 502 bad gateway " + hostile,
-          "templates form a cycle: A → B " + hostile + " → A (each template applied once)"]};
+  ErrorDetails:[{text:"resolve gone.example: lookup gone.example: no such host " + hostile, kind:"fqdn", owner:"gone.example", reason:"lookup gone.example: no such host " + hostile},
+          {text:"add 198.51.100.7/32: 502 bad gateway " + hostile},
+          {text:"templates form a cycle: A → B " + hostile + " → A (each template applied once)", cycle:["A", "B " + hostile, "A"]}]};
 const okCfg = {rule_id:"r", fqdns:[{name:"ok.example"}]};
 const deep = {RuleID:"r", Resolved:{"ok.example":["192.0.2.10"]}, Desired:{"192.0.2.10/32":"ok.example"},
-  Errors:["templates nested deeper than 8 (applied in full)"]};
+  ErrorDetails:[{text:"templates nested deeper than 8 (applied in full)", note:true}]};
 console.log("msgs " + JSON.stringify(R.ruleSyncMessages(res)));
 console.log("items " + JSON.stringify(R.ruleHeaderSummary(cfg, res, null, []).items));
 console.log("dot " + N.ruleDotFromResult(res, cfg));
@@ -2733,7 +2740,7 @@ console.log("row " + S.renderSourcesTable(S.sourcesTableModel(cfg, res, [], [], 
 // the one focus-keeping helper the sidebar uses too.
 func TestEveryFocusableInTheRuleHeaderAndTabsHasAFocusKey(t *testing.T) {
 	out := runRulePageScript(t, `
-const sum = R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"a.example"}]}, {Resolved:{"a.example":["192.0.2.1"]}, Desired:{"192.0.2.1/32":"a.example"}, Errors:["add 198.51.100.1/32: 502"]}, 3, []);
+const sum = R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"a.example"}]}, {Resolved:{"a.example":["192.0.2.1"]}, Desired:{"192.0.2.1/32":"a.example"}, ErrorDetails:[{text:"add 198.51.100.1/32: 502"}]}, 3, []);
 console.log(R.renderRuleHeading("Office", "r", sum, [{text:"add 198.51.100.1/32: 502", fault:true}]));
 console.log(R.renderRuleTabs("r", null, 1, 3));
 console.log(R.renderRuleTabs("r", "whitelist", 1, 3));`)
@@ -2758,8 +2765,8 @@ console.log(R.renderRuleTabs("r", "whitelist", 1, 3));`)
 	if strings.Contains(router, "function drawNavPart") || strings.Contains(router, `getAttribute("data-focus")`) {
 		t.Error("router.js keeps its own copy of the focus-preserving redraw")
 	}
-	if strings.Count(funcBody(t, router, "renderNav"), "drawKeepingFocus(") != 3 {
-		t.Errorf("renderNav does not draw its three parts through drawKeepingFocus:\n%s", funcBody(t, router, "renderNav"))
+	if strings.Count(funcBody(t, router, "renderNav"), "drawKeepingFocus(") != 2 {
+		t.Errorf("renderNav does not draw its two parts through drawKeepingFocus:\n%s", funcBody(t, router, "renderNav"))
 	}
 }
 
@@ -3471,7 +3478,7 @@ const available = [{id:"cloudflare", name:"Cloudflare"}];
 const results = [
   {RuleID:"r1", Resolved:{"ufficio.example.net":["198.51.100.7"], "amm.example.net":["198.51.100.8"]},
    Providers:[{id:"cloudflare", name:"Cloudflare", prefixes:["203.0.113.0/24"]}], Statics:[{cidr:"192.0.2.7/32"}], Desired:{}},
-  {RuleID:"r2", Resolved:{"ufficio.example.net":["198.51.100.7", "198.51.100.9"]}, Errors:["zoraxy refused an add"], Desired:{}},
+  {RuleID:"r2", Resolved:{"ufficio.example.net":["198.51.100.7", "198.51.100.9"]}, ErrorDetails:[{text:"zoraxy refused an add"}], Desired:{}},
   {RuleID:"r3", ListFailed:true, Resolved:{"ufficio.example.net":["198.51.100.66"]}},
   {RuleID:"r4", Resolved:{"amm.example.net":["198.51.100.99"]}, Desired:{}},
 ];
@@ -3795,7 +3802,7 @@ console.log(JSON.stringify(S.dirtyFields(initial, edited)));
 console.log(JSON.stringify(S.savePlan(initial, Object.assign({}, initial))));`)
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	want := `[{"field":"grace","endpoint":"./api/grace","payload":{"seconds":"600"}},` +
-		`{"field":"unroutable","endpoint":"./api/unroutable","payload":{"cidrs":"192.0.2.0/24,,2001:db8::/32, 203.0.113.0/24"}}]`
+		`{"field":"unroutable","endpoint":"./api/unroutable","payload":{"cidrs":"192.0.2.0/24,2001:db8::/32,203.0.113.0/24"}}]`
 	if lines[0] != want {
 		t.Errorf("save plan:\n got %s\nwant %s", lines[0], want)
 	}
@@ -4836,38 +4843,6 @@ func TestDarkTableSeparatorsUseZoraxysDivider(t *testing.T) {
 	}
 }
 
-// The compact sidebar of a narrow frame opens with the page shown: its kind,
-// and its name with the mark the full sidebar gives it — a rule's dot (none
-// for a rule without sources), a template's violet icon. Names are escaped.
-func TestNavCurrentPage(t *testing.T) {
-	out := runNavScript(t, `
-const model = {rules:[{id:"r1", name:"<b>One</b>", dot:"offline", count:1}], idle:[{id:"i", name:"Idle", dot:"pending", count:""}],
-  templates:[{id:"t1", name:"Home", usage:"1 rule"}]};
-console.log("rule " + N.renderNavCurrent(model, {kind:"rule", id:"r1"}));
-console.log("idle " + N.renderNavCurrent(model, {kind:"rule", id:"i"}));
-console.log("tpl " + N.renderNavCurrent(model, {kind:"template", id:"t1"}));
-console.log("set " + N.renderNavCurrent(model, {kind:"settings"}));
-console.log("gone " + N.renderNavCurrent(model, {kind:"rule", id:"x<y"}));
-console.log("none [" + N.renderNavCurrent(model, null) + "]");`)
-	lines := strings.Split(out, "\n")
-	checks := []struct{ line, want string }{
-		{lines[0], `Access rule</div>`}, {lines[0], `aria-label="offline"`}, {lines[0], "&lt;b&gt;One&lt;/b&gt;"},
-		{lines[1], `<span class="navName">Idle</span>`},
-		{lines[2], `Template</div>`}, {lines[2], "violet clone outline icon"}, {lines[2], ">Home<"},
-		{lines[3], ">Settings<"}, {lines[3], "cog icon"},
-		{lines[4], "x&lt;y"},
-		{lines[5], "none []"},
-	}
-	for _, c := range checks {
-		if !strings.Contains(c.line, c.want) {
-			t.Errorf("lacks %q:\n%s", c.want, c.line)
-		}
-	}
-	if strings.Contains(lines[0], "<b>") || strings.Contains(lines[1], "navDot") {
-		t.Errorf("unescaped name, or a dot on a rule without sources:\n%s", out)
-	}
-}
-
 // "Rules without sources" redraws its menu, which dropped
 // the keyboard focus. Every control the sidebar draws carries a data-focus
 // key, and drawKeepingFocus (app.js) puts the focus back by that key after a redraw.
@@ -4894,14 +4869,12 @@ console.log(N.renderTemplateItems(model, {kind:"template", id:"t"}));`)
 
 // Narrow frames: below 760 px the layout's own media rule stacks the columns
 // (Semantic's stackable grid would stack at 767 and keep the whole sidebar);
-// the sidebar is the compact block, the page shown then a Rules / Templates /
-// Settings switcher; every table sits in its own scroll box.
+// the sidebar is a compact Rules / Templates / Settings / Import switcher; every table sits in its own scroll box.
 func TestNarrowFrameLayout(t *testing.T) {
 	b, _ := content.ReadFile("www/index.html")
 	page := string(b)
 	for _, want := range []string{
 		`<div class="ui grid fqdnLayout">`, `@media (max-width: 759.98px)`,
-		`<div class="navCurrent" id="navCurrent"></div>`,
 		`id="navSwitchRules" aria-expanded="false" aria-controls="navRules"`,
 		`id="navSwitchTemplates" aria-expanded="false" aria-controls="navTemplates"`,
 		`href="#settings" id="navSwitchSettings"`,
@@ -4924,8 +4897,9 @@ func TestNarrowFrameLayout(t *testing.T) {
 		t.Error("app.js does not mark the tables wider than their box")
 	}
 	r, _ := content.ReadFile("www/router.js")
-	if !strings.Contains(funcBody(t, string(r), "renderNav"), `renderNavCurrent(model, currentRoute)`) {
-		t.Error("renderNav does not draw the current page of the compact sidebar")
+	// The footer's countdown asks for its two numbers, not for the whole model.
+	if b := funcBody(t, string(r), "renderNavFooter"); !strings.Contains(b, "syncTiming(stateCache, ") || strings.Contains(b, "navModel(") {
+		t.Errorf("the countdown recomputes the sidebar every second:\n%s", b)
 	}
 }
 
@@ -4957,7 +4931,7 @@ func TestNarrowFrameFindingsStayFixed(t *testing.T) {
 	}
 	r, _ := content.ReadFile("www/router.js")
 	start := funcBody(t, string(r), "startRouter")
-	if !strings.Contains(start, `$("#navRules, #navTemplates").on("click", "a.navRule, a.navTemplate"`) || !strings.Contains(start, `this.getAttribute("href") !== location.hash`) {
+	if !strings.Contains(start, `$("#navRules, #navTemplates").on("click", "a.navRule, a.navTemplate"`) || !strings.Contains(start, `to.kind !== currentRoute.kind || to.id !== currentRoute.id`) {
 		t.Errorf("the compact list does not close on the link to the page already shown:\n%s", start)
 	}
 }
@@ -5788,10 +5762,9 @@ func TestNavHasImportExport(t *testing.T) {
 	out := runNavScript(t, `
 const S = require("./www/settings.js");
 console.log(JSON.stringify([N.parseRoute("#io"), N.routeHref({kind: "io"}), N.resolveRoute({kind: "io"}, {rules: [{id: "a"}], idle: [], templates: []})]));
-console.log(N.renderNavCurrent({rules: [], idle: [], templates: []}, {kind: "io"}));
 console.log(S.leaveSettingsDecision({kind: "settings"}, {kind: "io"}, 1, false));`)
 	for _, want := range []string{
-		`[{"kind":"io"},"#io",{"kind":"io"}]`, "Import / export", "ask\n",
+		`[{"kind":"io"},"#io",{"kind":"io"}]`, "ask\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("lacks %q:\n%s", want, out)
@@ -6095,9 +6068,7 @@ const none = {rules:[], idle:[], templates:[]};
 console.log(JSON.stringify(N.resolveRoute({kind:"template", id:null}, none)));
 console.log(JSON.stringify(N.resolveRoute({kind:"rule", id:null, tab:null}, none)));
 console.log(JSON.stringify(N.resolveRoute({kind:"template", id:null}, some)));
-console.log(JSON.stringify(N.resolveRoute({kind:"rule", id:null, tab:null}, some)));
-console.log(N.renderNavCurrent(none, {kind:"template", id:null}));
-console.log(N.renderNavCurrent(none, {kind:"rule", id:null, tab:null}));`)
+console.log(JSON.stringify(N.resolveRoute({kind:"rule", id:null, tab:null}, some)));`)
 	want := []string{
 		`#template {"kind":"template","id":null}`,
 		`#rule {"kind":"rule","id":null,"tab":null}`,
@@ -6105,10 +6076,6 @@ console.log(N.renderNavCurrent(none, {kind:"rule", id:null, tab:null}));`)
 		`{"kind":"rule","id":null,"tab":null}`,
 		`{"kind":"template","id":"t1"}`,
 		`{"kind":"rule","id":"r1","tab":null}`,
-		// The compact header names the section: the page and the list item
-		// already say there is nothing in it.
-		`<div class="navCurrentKicker muted">Section</div><div class="navCurrentName"><i class="violet clone outline icon"></i><span class="navName">Templates</span></div>`,
-		`<div class="navCurrentKicker muted">Section</div><div class="navCurrentName"><span class="navName">Access rules</span></div>`,
 	}
 	got := strings.Split(strings.TrimSpace(out), "\n")
 	if len(got) != len(want) {
@@ -8683,8 +8650,8 @@ console.log(onRule + "|" + $("#attachMenu").html());`)
 // templates, or a fault no template owns, is not this page's.
 func TestTemplateHeadingShowsTheCyclesThatNameIt(t *testing.T) {
 	out := runTemplatePageScript(t, templatePageFixture+`
-results.push({RuleID:"r5", Errors:["templates form a cycle: Cyc1 → Cyc2 → Cyc1 (each template applied once)"]});
-results.push({RuleID:"r7", Errors:["templates form a cycle: Cyc3 → Cyc4 → Cyc3 (each template applied once)", "templates form a cycle: Cyc3 → Cyc4 → Cyc3 (each template applied once)", "templates nested deeper than 8 (applied in full)"]});
+results.push({RuleID:"r5", ErrorDetails:[{text:"templates form a cycle: Cyc1 → Cyc2 → Cyc1 (each template applied once)", cycle:["Cyc1","Cyc2","Cyc1"]}]});
+results.push({RuleID:"r7", ErrorDetails:[{text:"templates form a cycle: Cyc3 → Cyc4 → Cyc3 (each template applied once)", cycle:["Cyc3","Cyc4","Cyc3"]}, {text:"templates form a cycle: Cyc3 → Cyc4 → Cyc3 (each template applied once)", cycle:["Cyc3","Cyc4","Cyc3"]}, {text:"templates nested deeper than 8 (applied in full)", note:true}]});
 const f = P.templateSyncMessages || (() => []);
 const show = id => { const tpl = templates.find(x => x.id === id); return id + " " + JSON.stringify(f(tpl, cfgRules, templates, results)); };
 console.log(show("C1"));
@@ -9523,8 +9490,8 @@ func TestRuleMissingInZoraxyBannerAndErrors(t *testing.T) {
 	out := runSourcesScript(t, `
 console.log("one " + R.ruleMissingHTML(1));
 console.log("many " + R.ruleMissingHTML(3));
-const gone = {RuleID: "gone", ListFailed: true, Errors: ["`+ruleGoneError+`"]};
-const other = {RuleID: "r", ListFailed: true, Errors: ["list r: connection refused"]};
+const gone = {RuleID: "gone", ListFailed: true, ErrorDetails: [{text:"`+ruleGoneError+`"}]};
+const other = {RuleID: "r", ListFailed: true, ErrorDetails: [{text:"list r: connection refused"}]};
 console.log("sum " + JSON.stringify(R.ruleHeaderSummary({rule_id: "gone", fqdns: [{name:"a.example.com"}]}, gone, null, []).items));
 console.log("msgs " + JSON.stringify(R.ruleSyncMessages(gone)));
 console.log("othersum " + JSON.stringify(R.ruleHeaderSummary({rule_id: "r", fqdns: [{name:"a.example.com"}]}, other, null, []).items));
@@ -9679,21 +9646,17 @@ func TestRepaintedButtonsShowFocusAndHover(t *testing.T) {
 
 // A rule Zoraxy no longer lists has no whitelist: once the rule list is
 // known, the Effective whitelist is not fetched (it answered 502 every five
-// seconds), says why once, and its tab is disabled. While the list is
+// seconds) and its tab is disabled. While the list is
 // unknown or failed, the entries are still fetched.
 func TestDeletedRuleStopsFetchingItsWhitelist(t *testing.T) {
 	out := runNodeScript(t, `const E = require("./www/entries.js"); const R = require("./www/rulepage.js");
 const rules = [{id: "default"}, {id: "r2"}];
 console.log("gone " + JSON.stringify([E.entriesRuleGone("x", true, rules), E.entriesRuleGone("r2", true, rules),
   E.entriesRuleGone("x", false, rules), E.entriesRuleGone("x", false, [])]));
-console.log("msg " + E.renderEntriesGone());
 console.log("tabs " + R.renderRuleTabs("x", "whitelist", 3, null, {gone: true}));
 console.log("tabsok " + R.renderRuleTabs("x", "whitelist", 3, null));`)
 	if !strings.Contains(out, "gone [true,false,false,false]") {
 		t.Errorf("entriesRuleGone:\n%s", out)
-	}
-	if m := lineWith(out, "msg "); !strings.Contains(m, "This rule no longer exists in Zoraxy: there is no whitelist to show.") {
-		t.Errorf("message:\n%s", m)
 	}
 	tabs := lineWith(out, "tabs ")
 	if !strings.Contains(tabs, `<a class="item disabled" role="tab" aria-selected="false" aria-disabled="true">Effective whitelist</a>`) ||
@@ -9705,7 +9668,7 @@ console.log("tabsok " + R.renderRuleTabs("x", "whitelist", 3, null));`)
 	}
 	app := appJS(t)
 	if b := funcBody(t, app, "loadEntries"); !strings.Contains(b, "entriesRuleGone(rule, rulesLoaded && !rulesUnavailable, rulesCache)") ||
-		!strings.Contains(b, "renderEntriesGone()") || strings.Index(b, "entriesRuleGone(") > strings.Index(b, "apiGet(") {
+		!strings.Contains(b, `drawIfChanged($("#entriesBody"), "")`) || strings.Index(b, "entriesRuleGone(") > strings.Index(b, "apiGet(") {
 		t.Errorf("loadEntries does not stop before fetching a deleted rule:\n%s", b)
 	}
 	if !strings.Contains(funcBody(t, app, "loadRules"), "rulesLoaded = true") {
@@ -9717,7 +9680,7 @@ console.log("tabsok " + R.renderRuleTabs("x", "whitelist", 3, null));`)
 // refusal under the stale note, as previewDanger's does.
 func TestForgetReviewAgainKeepsTheDialog(t *testing.T) {
 	b := funcBody(t, appJS(t), "forgetRule")
-	for _, want := range []string{"function forgetRule(rule, rerunning)", "forgetRule(rule, true)", "if (rerunning && seq !== dialogSeq) return;",
+	for _, want := range []string{"function forgetRule(rule, rerunning)", "forgetRule(rule, true)", "if (seq !== dialogSeq) return;",
 		"function (err) { if (rerunning && seq === dialogSeq) reviewFailed(err); }"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("forgetRule lacks %s:\n%s", want, b)
@@ -9737,7 +9700,6 @@ func TestSidebarNamesKeepTheirDescenders(t *testing.T) {
 	css := string(b)
 	for _, re := range []string{
 		`\.fqdnSidebar \.navName \{[^}]*overflow: hidden;[^}]*padding: 0\.15em 0; margin: -0\.15em 0;`,
-		`\.navCurrentName > \.navName \{[^}]*overflow: hidden;[^}]*padding: 0\.15em 0; margin: -0\.15em 0;`,
 	} {
 		if !regexp.MustCompile(re).MatchString(css) {
 			t.Errorf("index.html lacks a rule matching %s", re)
@@ -9972,5 +9934,197 @@ func TestDarkSelectedFieldTextIsReadable(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "html body.darkTheme input::selection, html body.darkTheme textarea::selection { background-color: #2f5f9e; color: #ffffff; }") {
 		t.Error("index.html leaves the dark theme's selected field text to Semantic")
+	}
+}
+
+// A held route change puts the browser back on the settings entry
+// instead of rewriting the entry it landed on. Each entry of the panel
+// carries its index in history.state; one without it is new, made by a link.
+func TestHeldRouteChangeReturnsToTheSettingsEntry(t *testing.T) {
+	out := runSettingsScript(t, `
+console.log(JSON.stringify([
+  S.historyMove(3, null),
+  S.historyMove(3, {}),
+  S.historyMove(3, {fqdnIndex: 2}),
+  S.historyMove(3, {fqdnIndex: 5}),
+  S.historyMove(3, {fqdnIndex: 3}),
+  S.historyMove(3, {fqdnIndex: "x"}),
+]));`)
+	want := `[{"index":4,"delta":1,"known":false},{"index":4,"delta":1,"known":false},{"index":2,"delta":-1,"known":true},` +
+		`{"index":5,"delta":2,"known":true},{"index":3,"delta":0,"known":true},{"index":4,"delta":1,"known":false}]`
+	if strings.TrimSpace(out) != want {
+		t.Errorf("history moves:\n got %s\nwant %s", out, want)
+	}
+
+	// Run for real against a fake history: Back with unsaved settings.
+	app := appJS(t)
+	body := funcBody(t, app, "routeChangeAllowed")
+	run := func(state, hash string) string {
+		return strings.TrimSpace(runSettingsScript(t, `
+const { leaveSettingsDecision, unsavedLabel } = S;
+const calls = [];
+const location = { h: "`+hash+`", get hash() { return this.h; }, set hash(v) { calls.push("hash " + v); } };
+const history = { state: `+state+`, go: d => { calls.push("go " + d); location.h = "#settings"; }, replaceState: () => calls.push("replace") };
+const window = { history };
+const currentRoute = {kind: "settings"};
+let settingsSaving = false, settingsLeaveAfterSave = null, confirm = null, historyUndo = null;
+const parseRoute = h => ({kind: "rule", id: "a", tab: null}), routeHref = () => "#settings";
+const settingsDirtyCount = () => 1, esc = s => s, notify = () => {}, closeDialog = () => {}, discardSettings = () => {};
+function openDialog(t, b, l, ok) { confirm = ok; }
+`+funcBody(t, app, "followHeldRoute")+body+`
+const move = S.historyMove(3, history.state);
+const allowed = routeChangeAllowed(move);
+confirm(); // before the undo has landed: it waits
+calls.push("landed");
+const then = historyUndo.then;
+historyUndo = null;
+then();
+console.log(JSON.stringify([allowed].concat(calls)));`))
+	}
+	if got := run(`{fqdnIndex: 2}`, "#rule/a"); got != `[false,"go 1","landed","go -1"]` {
+		t.Errorf("Back held, then discarded: %s", got)
+	}
+	if got := run(`null`, "#rule/a"); got != `[false,"go -1","landed","hash #rule/a"]` {
+		t.Errorf("a link held, then discarded: %s", got)
+	}
+
+	b, _ := content.ReadFile("www/router.js")
+	router := string(b)
+	start := funcBody(t, router, "startRouter")
+	for _, want := range []string{"historyMove(historyIndex, history.state)", "routeChangeAllowed(move)", "historyIndex = move.index"} {
+		if !strings.Contains(start, want) {
+			t.Errorf("wiring: startRouter lacks %s", want)
+		}
+	}
+	// Rewriting a hash in place keeps the entry's index.
+	if strings.Contains(router, "history.replaceState(null") {
+		t.Error("router.js drops the entry's index when it rewrites the hash")
+	}
+}
+
+// A refused setting is explained once, under its field, and the field
+// takes the focus so that it is on screen; no toast repeats it. toastFor
+// returning null means the caller shows the error itself.
+func TestARefusedSettingIsShownOnce(t *testing.T) {
+	src := appJS(t)
+	out := runNodeScript(t, jqStub+`
+const said = [];
+let answer = null;
+function notify(m) { said.push(m); }
+function ajaxBody(d) { return { data: d }; }
+function apiError(r) { return r && r.error ? r.error : null; }
+function apiErrorFromXHR(x) { return x.msg; }
+$.cjax = o => answer(o);
+$.extend = Object.assign;
+`+funcBody(t, src, "apiPost")+`
+const failed = [];
+const fail = e => failed.push(e);
+answer = o => o.error({ status: 400, msg: "bad value" }, "error");
+apiPost("u", {}, () => {}, "Save failed", fail, () => null);
+apiPost("u", {}, () => {}, "Save failed", fail);
+apiPost("u", {}, () => {}, "Save failed", fail, e => "said: " + e);
+answer = o => o.success({ error: "refused" });
+apiPost("u", {}, () => {}, "Save failed", fail, () => null);
+answer = o => o.error({ status: 0, msg: "no answer from the plugin" }, "error");
+apiPost("u", {}, () => {}, "Save failed", fail, () => null);
+apiPost("u", {}, () => {}, "Save failed", fail);
+console.log(JSON.stringify({ said, failed: failed.length }));`)
+	if want := `{"said":["bad value","said: bad value","Save failed"],"failed":6}`; strings.TrimSpace(out) != want {
+		t.Errorf("toasts:\n got %s\nwant %s", strings.TrimSpace(out), want)
+	}
+	save := funcBody(t, src, "runSettingsSave")
+	if !strings.Contains(save, "() => null") {
+		t.Error("wiring: a refused setting is still said in a toast as well")
+	}
+	if !strings.Contains(save, "focusRefusedSetting(") {
+		t.Error("wiring: a refused setting is not brought on screen")
+	}
+}
+
+// settings.js shares one global scope with every other module.
+func TestSettingsHelpersCarryTheModulesPrefix(t *testing.T) {
+	b, _ := content.ReadFile("www/settings.js")
+	for _, old := range []string{"function listItems(", "function normalSetting("} {
+		if strings.Contains(string(b), old) {
+			t.Errorf("settings.js declares the unprefixed global %s", old)
+		}
+	}
+}
+
+// A template row whose sources are ok but for one no cycle has checked
+// yet is pending, not ok: the unchecked source must not hide.
+func TestATemplateRowWithAnUncheckedSourceIsPending(t *testing.T) {
+	out := runSourcesScript(t, `
+const templates = [{id:"t1", name:"Home", fqdns:[{name:"ok.example"}], providers:["cf"]}];
+const res = p => ({RuleID:"r", Resolved:{"ok.example":["1.1.1.1"]}, Providers:p});
+console.log(S.templateRowModel("t1", templates, res([]), []).state);
+console.log(S.templateRowModel("t1", templates, res([{id:"cf", prefixes:["8.8.8.0/24"]}]), []).state);`)
+	if out != "pending\nok\n" {
+		t.Errorf("states: %q", out)
+	}
+}
+
+// One table says how each word of the status vocabulary looks, and every
+// status cell is drawn from it.
+func TestOneMappingDrawsEveryStatus(t *testing.T) {
+	out := runNodeScript(t, `
+const H = require("./www/html.js"), N = require("./www/nav.js");
+console.log(JSON.stringify([Object.keys(N.STATE_LEVEL).sort(), Object.keys(H.STATE_CELL).sort()]));
+console.log(JSON.stringify([H.stateCell("ok"), H.stateCell("failed", "not <found>")]));`)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	var words [][]string
+	if err := json.Unmarshal([]byte(lines[0]), &words); err != nil {
+		t.Fatal(err)
+	}
+	// suspended is a rule's, shown in the header only: no source row has it.
+	for _, w := range words[0] {
+		if w != "suspended" && !slices.Contains(words[1], w) {
+			t.Errorf("the state %q has no cell", w)
+		}
+	}
+	want := `[{"cls":"status-ok","label":"<span class=\"statusLabel\"><i class=\"check circle icon\"></i> ok</span>"},` +
+		`{"cls":"status-error","label":"<span class=\"statusLabel\"><i class=\"times circle icon\"></i> not &lt;found&gt;</span>"}]`
+	if lines[1] != want {
+		t.Errorf("cells:\n got %s\nwant %s", lines[1], want)
+	}
+	for _, f := range []string{"www/sources.js", "www/statics.js"} {
+		b, _ := content.ReadFile(f)
+		if strings.Contains(string(b), `"status-`) {
+			t.Errorf("%s restates how a state looks", f)
+		}
+	}
+}
+
+// One plural for the whole panel.
+func TestOnePluralHelper(t *testing.T) {
+	entries, err := content.ReadDir("www")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		b, _ := content.ReadFile("www/" + e.Name())
+		if n := strings.Count(string(b), `(n === 1 ? one : many)`); n != 0 && e.Name() != "html.js" {
+			t.Errorf("%s has a plural helper of its own", e.Name())
+		}
+	}
+}
+
+// The header lists the first few sync messages and counts the rest;
+// faults come before notes, so a note never hides a fault.
+func TestSyncMessagesAreCapped(t *testing.T) {
+	out := runSourcesScript(t, `
+const m = n => Array.from({length: n}, (_, i) => ({text: "add 10.0.0." + i + ": 502", fault: true}));
+console.log("twelve " + R.renderSyncMessages(m(12)));
+console.log("five " + R.renderSyncMessages(m(5)));
+console.log("mixed " + R.renderSyncMessages([{text:"a note", fault:false}].concat(m(5))));`)
+	twelve, five, mixed := lineWith(out, "twelve "), lineWith(out, "five "), lineWith(out, "mixed ")
+	if strings.Count(twelve, `class="mono"`) != 5 || !strings.Contains(twelve, "and 7 more") {
+		t.Errorf("twelve messages: %s", twelve)
+	}
+	if strings.Count(five, `class="mono"`) != 5 || strings.Contains(five, "more") {
+		t.Errorf("five messages: %s", five)
+	}
+	if strings.Contains(mixed, "a note") || !strings.Contains(mixed, "and 1 more") {
+		t.Errorf("a note took a fault's place: %s", mixed)
 	}
 }

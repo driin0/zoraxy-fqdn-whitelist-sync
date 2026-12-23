@@ -31,12 +31,12 @@ const SETTINGS_FIELDS = [
 // A list field is a textarea for the never-authorise list: a line break is
 // read as a comma, which is what the operator meant by it. The server's
 // ParseCIDRList splits on commas and drops blanks.
-function listItems(v) {
+function settingsListItems(v) {
     return String(v == null ? "" : v).split(/[,\n]/).map(s => s.trim()).filter(s => s !== "");
 }
 
-function normalSetting(f, v) {
-    return f.list ? listItems(v).join(", ") : String(v == null ? "" : v).trim();
+function settingsNormal(f, v) {
+    return f.list ? settingsListItems(v).join(", ") : String(v == null ? "" : v).trim();
 }
 
 // The form's values from an /api/state answer, as the fields show them.
@@ -53,19 +53,19 @@ function settingsFromState(state) {
 // The fields whose edited value differs from the stored one, in page order.
 function dirtyFields(initial, edited) {
     return SETTINGS_FIELDS
-        .filter(f => normalSetting(f, (edited || {})[f.key]) !== normalSetting(f, (initial || {})[f.key]))
+        .filter(f => settingsNormal(f, (edited || {})[f.key]) !== settingsNormal(f, (initial || {})[f.key]))
         .map(f => f.key);
 }
 
 // [{field, endpoint, payload}] for the changed fields, in page order. The
-// payload is what the per-field Save sent before, the value as typed (a list
-// field's line breaks become commas).
+// payload is the value as typed; a list field sends its items, without the
+// blanks and line breaks between them.
 function savePlan(initial, edited) {
     const changed = dirtyFields(initial, edited);
     return SETTINGS_FIELDS.filter(f => changed.includes(f.key)).map(f => {
         const raw = String(edited[f.key] == null ? "" : edited[f.key]);
         const payload = {};
-        payload[f.param] = f.list ? raw.replace(/\r?\n/g, ",") : raw;
+        payload[f.param] = f.list ? settingsListItems(raw).join(",") : raw;
         return { field: f.key, endpoint: f.endpoint, payload: payload };
     });
 }
@@ -96,7 +96,7 @@ function runSavePlan(plan, run, done) {
 // address, sentinels included: it is confirmed first. Mirrors ParseCIDRList,
 // so separator-only input counts as empty.
 function clearingUnroutableNeedsConfirmation(stored, edited) {
-    return (stored || []).length > 0 && listItems(edited).length === 0;
+    return (stored || []).length > 0 && settingsListItems(edited).length === 0;
 }
 
 // Whether a route change away from the settings page must ask first.
@@ -114,6 +114,18 @@ function leavingWithUnsavedChangesAsks(from, to, dirtyCount) {
 function leaveSettingsDecision(from, to, dirtyCount, saving) {
     if (saving && from && from.kind === "settings" && (!to || to.kind !== "settings")) return "wait";
     return leavingWithUnsavedChangesAsks(from, to, dirtyCount) ? "ask" : "go";
+}
+
+// Where a hash change moved in the browser's history. Every entry the router
+// has settled on carries its index in history.state (fqdnIndex); here is the
+// index of the entry on screen. An entry without one is new: a link made it,
+// right after this one, dropping whatever was ahead. Anything else is Back or
+// Forward. delta is how far it moved, so going back by it undoes the move.
+function historyMove(here, state) {
+    const at = state && Number.isInteger(state.fqdnIndex) ? state.fqdnIndex : null;
+    return at === null
+        ? { index: here + 1, delta: 1, known: false }
+        : { index: at, delta: at - here, known: true };
 }
 
 // What the form holds after a poll. The polled state becomes the baseline; a
@@ -136,7 +148,7 @@ function unsavedLabel(n) {
 // Restore built-in ranges: the built-in list added to what the field holds,
 // keeping the operator's own ranges first. It fills, never saves.
 function withBuiltInRanges(current, defaults) {
-    const have = listItems(current);
+    const have = settingsListItems(current);
     const add = (defaults || []).filter(d => !have.includes(d));
     return { value: have.concat(add).join(", "), added: add.length };
 }
@@ -180,7 +192,7 @@ function settingHelpHTML(key) {
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         SETTINGS_FIELDS, SETTINGS_HELP, settingsFromState, dirtyFields, savePlan, runSavePlan,
-        clearingUnroutableNeedsConfirmation, leavingWithUnsavedChangesAsks, leaveSettingsDecision, settingsAfterPoll,
+        clearingUnroutableNeedsConfirmation, leavingWithUnsavedChangesAsks, leaveSettingsDecision, historyMove, settingsAfterPoll,
         unsavedLabel, withBuiltInRanges, settingResultHTML, settingHelpHTML,
     };
 }
