@@ -54,7 +54,8 @@ up on its own.
 
 ## Requirements
 
-Zoraxy v3.3.3 or later. Verified against v3.3.5 and v3.3.6-rc1.
+Zoraxy v3.3.3 or later. Verified against v3.3.3, v3.3.4,
+v3.3.5 and v3.3.6-rc1.
 
 Builds are published for `linux/amd64`, `linux/386`, `linux/arm`,
 `linux/arm64`, `linux/mipsle`, `linux/riscv64` and `windows/amd64` — the
