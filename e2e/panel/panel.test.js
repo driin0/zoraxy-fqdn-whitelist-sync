@@ -717,6 +717,27 @@ describe("the panel's wiring, in a browser", opts, () => {
         assert.strictEqual(await p.$(".rowMenu.active").count(), 0);
     }));
 
+    it("a menu opened again starts afresh, not from the item it was left on", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        const at = box => p.f.evaluate(s => { const i = document.querySelector(s + " > .menu > .item.selected"); return i && i.dataset.value; }, box);
+        for (const [box, moves] of [['[data-focus="menu:static:10.96.0.0/24"]', 1], ["#attachSelect", 2]]) {
+            const opened = () => p.$(`${box} > .menu.visible:not(.animating)`).waitFor();
+            const closed = () => p.$(`${box}:not(.visible):not(.active) > .menu:not(.visible):not(.animating)`).waitFor({ state: "attached" });
+            await p.$(box).focus();
+            await p.page.keyboard.press("Enter");
+            await opened();
+            const first = await at(box);
+            for (let i = 0; i < moves; i++) await p.page.keyboard.press("ArrowDown");
+            assert.notStrictEqual(await at(box), first, `${box}: the arrows did not move`);
+            await p.page.keyboard.press("Escape");
+            await closed();
+            await p.page.keyboard.press("Enter");
+            await opened();
+            assert.strictEqual(await at(box), first, `${box}: it starts from the item it was left on`);
+            await p.page.keyboard.press("Escape");
+            await closed();
+        }
+    }));
+
     it("the menus say to assistive technology what they are, open or closed, and where the arrows are", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
         for (const sel of ['[data-focus="menu:fqdn:vpn.panel.test"]', "#attachSelect"]) {
             const box = p.$(sel);

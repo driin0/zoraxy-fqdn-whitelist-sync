@@ -434,9 +434,12 @@ function initRowMenus($t) {
             showOnFocus: false,
             // An arrow moves the highlight and picks nothing (selects.js).
             selectOnKeydown: false,
-            // Opened from the keyboard, Enter acts on the first item at once.
+            // Opened from the keyboard, Enter acts on the first item at once:
+            // always the first, not the one the last opening ended on, which
+            // could be Remove.
             onShow: function () {
-                if ($dd.find(".menu .item.selected").length === 0) $dd.find(".menu .item:not(.disabled)").first().addClass("selected");
+                $dd.find(".menu .item.selected").removeClass("selected");
+                $dd.find(".menu .item:not(.disabled)").first().addClass("selected");
                 menuAriaOpen($dd);
             },
             onHide: function () { menuAriaClosed($dd); },
@@ -828,7 +831,12 @@ function populateAttachDropdown(choices, pageKind) {
         });
         initMenuAria($("#attachSelect"));
         $("#attachSelect").dropdown({
-            onShow: function () { menuAriaOpen($("#attachSelect")); },
+            // No item is current until an arrow or the pointer reaches one,
+            // whatever the last opening ended on.
+            onShow: function () {
+                $("#attachSelect").find(".menu .item.selected").removeClass("selected");
+                menuAriaOpen($("#attachSelect"));
+            },
             onHide: function () { menuAriaClosed($("#attachSelect")); },
             action: function (text, value) {
                 $("#attachSelect").dropdown("hide");
