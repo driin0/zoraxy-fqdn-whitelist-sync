@@ -69,6 +69,10 @@ function outcomeAddrs(items) {
     return '<ul class="outcomeAddrs">' + items.map(v => "<li>" + escPrev(v) + "</li>").join("") + "</ul>";
 }
 
+// Whether the rule has sources whose addresses no result tells yet: it may
+// still change on the next cycle, or not (a name can never resolve).
+function ruleUnknown(r) { return (r.unresolved_fqdns || []).length + (r.unpredictable || []).length > 0; }
+
 // Why nothing changes, one clause. opts.count is how many objects the change
 // acts on (Its / Their), opts.op the operation.
 function sameClause(p, o) {
@@ -82,7 +86,7 @@ function sameClause(p, o) {
         if (o.ownerRuleName) {
             const r = escPrev(o.ownerRuleName);
             return removing
-                ? r + " still gets " + (many ? "them" : "it") + " from another source, so nothing is added or removed."
+                ? r + " keeps the same sources, so nothing is added or removed."
                 : r + " already has everything it brings, so nothing is added or removed.";
         }
         if (o.op === "unpack_all") return "Every rule and template that uses it keeps the same sources, so nothing is added or removed.";
@@ -90,9 +94,12 @@ function sameClause(p, o) {
         if (o.ownerTemplate || o.op === "sources_to_template" || o.op === "import") return "No rule gains or loses an address.";
         return "This reaches no rule yet, so nothing is added or removed.";
     }
+    // An import's settings re-evaluate every rule: it need not bring any
+    // address to them.
+    if (o.op === "import") return "No rule gains or loses an address.";
     if (rules.length > 1) {
         const where = "each of the " + rules.length + " rules it reaches.";
-        if (removing) return (many ? "Their addresses are also wanted by other sources on " : "Its addresses are also wanted by other sources on ") + where;
+        if (removing) return "No entry depends only on " + (many ? "them" : "it") + ", on " + where;
         return "Every address " + (o.op === "attach" ? "this template brings" : many ? "they bring" : "it brings") + " is already on " + where;
     }
     const r = rules[0];
@@ -103,7 +110,9 @@ function sameClause(p, o) {
         : after === 1 ? "so the rule keeps its 1 entry." : "so the rule keeps all " + after + " entries.";
     if (o.op === "absorb") return "The template still brings every source removed here, " + keeps;
     if (removing) {
-        return (many ? "Their addresses are also wanted by other sources on " : "Its addresses are also wanted by another source on ") + name + ", " + keeps;
+        // Not "its addresses are wanted by another source": it may have none
+        // (a name that never resolved), and the preview does not say which.
+        return "No entry on " + name + " depends only on " + (many ? "them" : "it") + ", " + keeps;
     }
     return "Every address " + (o.op === "attach" ? "this template brings" : many ? "they bring" : "it brings") + " is already on " + name + ", " + keeps;
 }
@@ -158,7 +167,7 @@ function outcomeTableHTML(rules, o) {
         if (removed > 0) change.push('<span class="outcomeMinus">− ' + removed + "</span>");
         let cell;
         if (change.length) cell = change.join(" ") + (due > 0 ? ' <span class="muted">(and ' + due + " already due)</span>" : "");
-        else cell = '<span class="muted">unchanged' + (due > 0 ? " (" + due + " already due)" : "") + "</span>";
+        else cell = '<span class="muted">' + (ruleUnknown(r) && !REMOVING_OPS.includes(o.op) ? "not known yet" : "unchanged") + (due > 0 ? " (" + due + " already due)" : "") + "</span>";
         const before = entriesBefore(r), after = r.entries_after == null ? 0 : r.entries_after;
         return "<tr><td>" + escPrev(previewRuleName(r.rule_id, o)) + "</td><td>" + cell + '</td><td class="outcomeNum">' +
             (before === after ? String(after) : before + " → " + after) + "</td></tr>";
@@ -175,9 +184,10 @@ function previewOutcomeHTML(p, opts) {
     const rules = p.rules || [];
     if (p.no_whitelist_change || !rules.some(ruleChanges)) {
         const pending = !REMOVING_OPS.includes(o.op) &&
-            rules.some(r => (r.unresolved_fqdns || []).length + (r.unpredictable || []).length > 0);
-        return outcomeBox("same", pending
-            ? "<b>The whitelist stays the same for now.</b> What it brings is not resolved yet: see below."
+            rules.some(ruleUnknown);
+        // Not a ✓: the addresses may arrive a few seconds after Confirm.
+        return outcomeBox(pending ? "change" : "same", pending
+            ? "<b>The whitelist may change on the next cycle.</b> Some addresses are not known yet: see below."
             : "<b>The whitelist stays the same.</b> " + sameClause(p, o)) + (rules.length > 1 ? outcomeTableHTML(rules, o) : "");
     }
     return rules.length === 1 ? oneRuleOutcome(rules[0], o) : severalRulesOutcome(rules, o);
@@ -199,7 +209,7 @@ function previewNotesHTML(p, opts) {
             html += '<div class="graceNote"><i class="pause circle icon"></i> Removals suspended on ' + name + ": nothing it holds is removed.</div>";
         }
         const unresolved = r.unresolved_fqdns || [];
-        if (unresolved.length > 0) html += '<div class="graceNote">Not resolved yet' + on + " — resolved on the first cycle:</div>" + outcomeAddrs(unresolved);
+        if (unresolved.length > 0) html += '<div class="graceNote">Not resolved yet' + on + " — looked up on the next cycle:</div>" + outcomeAddrs(unresolved);
         const unpredictable = r.unpredictable || [];
         if (unpredictable.length > 0) {
             html += '<div class="graceNote"><i class="exclamation triangle icon"></i> Outcome unknown' + on +

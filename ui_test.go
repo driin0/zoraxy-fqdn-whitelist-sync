@@ -1111,7 +1111,7 @@ console.log(P.renderPreview(p, {ruleName, adoption:{templateName:"Whitelist Lavo
 		"Rule &lt;one&gt;", "r_unknown",
 		"10.0.0.1/32", "10.0.0.2/32", "192.0.2.9", "<b>1 of 2 rules changes</b> on the next cycle.", "Rule &lt;one&gt; gains:", "Rule &lt;one&gt; loses:",
 		"Removals suspended on r_unknown",
-		"new.example.com", "resolved on the first cycle",
+		"new.example.com", "looked up on the next cycle",
 		"cloudflare", "dyn.example.com",
 		"198.51.100.1/32", "already due, not caused by this change",
 		"198.51.100.2/32", "grace",
@@ -7578,7 +7578,7 @@ console.log("mixed " + P.renderPreview({revision: "v", no_whitelist_change: fals
 	if !strings.Contains(lineWith(out, "several "), "is already on each of the 2 rules it reaches.") {
 		t.Errorf("several:\n%s", lineWith(out, "several "))
 	}
-	if r := lineWith(out, "removal "); !strings.Contains(r, "<b>The whitelist stays the same.</b> Its addresses are also wanted by another source on Two") || strings.Contains(r, "brings") {
+	if r := lineWith(out, "removal "); !strings.Contains(r, "<b>The whitelist stays the same.</b> No entry on Two depends only on it") || strings.Contains(r, "brings") {
 		t.Errorf("removal:\n%s", r)
 	}
 	if u := lineWith(out, "unused "); !strings.Contains(u, "<b>The whitelist stays the same.</b> No rule gains or loses an address.") {
@@ -9184,6 +9184,8 @@ console.log("mixed " + P.renderPreview({revision:"v", no_whitelist_change:false,
 console.log("sameseveral " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h"), rule("i"), rule("m")]}, {ruleName:rn, op:"attach"}));
 console.log("samepending " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h", {pending_removals:["203.0.113.60/32"], entries_after:8})]}, {ruleName:rn, op:"detach"}));
 console.log("unresolved " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h", {unresolved_fqdns:["new.example.com"]})]}, {ruleName:rn, op:"source_add"}));
+console.log("unknownseveral " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h", {unpredictable:["provider:cloudflare"]}), rule("i")]}, {ruleName:rn, op:"attach"}));
+console.log("importsettings " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h")]}, {ruleName:rn, op:"import"}));
 console.log("norule-attach " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[]}, {ruleName:rn, op:"attach", ownerRuleName:"Home"}));
 console.log("norule-remove " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[]}, {ruleName:rn, op:"sources_remove", ownerRuleName:"Home", count:2}));
 console.log("norule-tpl " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[]}, {ruleName:rn, op:"sources_remove", ownerTemplate:true}));
@@ -9195,10 +9197,10 @@ console.log("duerows " + P.renderPreview({revision:"v", no_whitelist_change:fals
 console.log("intro " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h")]}, {ruleName:rn, op:"sources_remove", intro:"<p>INTRO</p>"}));
 `)
 	same := lineWith(out, "same ")
-	if want := "same " + outcomeSameOpen + `<span class="outcomeText"><b>The whitelist stays the same.</b> Its addresses are also wanted by another source on Home, so the rule keeps all 9 entries.</span></div>`; !strings.HasPrefix(same, want) {
+	if want := "same " + outcomeSameOpen + `<span class="outcomeText"><b>The whitelist stays the same.</b> No entry on Home depends only on it, so the rule keeps all 9 entries.</span></div>`; !strings.HasPrefix(same, want) {
 		t.Errorf("nothing changes:\n got %s\nwant %s", same, want)
 	}
-	if !strings.Contains(lineWith(out, "samemany "), "Their addresses are also wanted by other sources on Home, so the rule keeps all 9 entries.") {
+	if !strings.Contains(lineWith(out, "samemany "), "No entry on Home depends only on them, so the rule keeps all 9 entries.") {
 		t.Errorf("several sources removed, nothing changes:\n%s", lineWith(out, "samemany "))
 	}
 	loses := lineWith(out, "loses ")
@@ -9241,7 +9243,7 @@ console.log("intro " + P.renderPreview({revision:"v", no_whitelist_change:true, 
 	}
 	mixed := lineWith(out, "mixed ")
 	at := strings.Index(mixed, "Home loses 1 address")
-	for _, want := range []string{"Removals suspended on Home: nothing it holds is removed.", "Not resolved yet — resolved on the first cycle:", "new.example.com",
+	for _, want := range []string{"Removals suspended on Home: nothing it holds is removed.", "Not resolved yet — looked up on the next cycle:", "new.example.com",
 		"Outcome unknown until the next cycle (no recent result to predict from):", "cloudflare (provider)",
 		"Kept only by a DNS grace window — removed when it ends:", "203.0.113.50/32",
 		"Removals already due, not caused by this change — the next cycle removes them anyway:", "203.0.113.60/32"} {
@@ -9264,18 +9266,27 @@ console.log("intro " + P.renderPreview({revision:"v", no_whitelist_change:true, 
 		strings.Contains(s, "Show the addresses") {
 		t.Errorf("sameseveral:\n%s", s)
 	}
-	if s := lineWith(out, "samepending "); !strings.Contains(s, "<b>The whitelist stays the same.</b> Its addresses are also wanted by another source on Home, so this change adds and removes nothing there.") ||
+	if s := lineWith(out, "samepending "); !strings.Contains(s, "<b>The whitelist stays the same.</b> No entry on Home depends only on it, so this change adds and removes nothing there.") ||
 		!strings.Contains(s, "203.0.113.60/32") {
 		t.Errorf("samepending:\n%s", s)
 	}
-	if s := lineWith(out, "unresolved "); !strings.Contains(s, "<b>The whitelist stays the same for now.</b> What it brings is not resolved yet: see below.") {
+	if s := lineWith(out, "unresolved "); !strings.HasPrefix(s, "unresolved "+outcomeChangeOpen) ||
+		!strings.Contains(s, "<b>The whitelist may change on the next cycle.</b> Some addresses are not known yet: see below.") {
 		t.Errorf("unresolved:\n%s", s)
+	}
+	// A rule whose new addresses are not known yet is not "unchanged".
+	if s := lineWith(out, "unknownseveral "); !strings.Contains(s, `<tr><td>Home</td><td><span class="muted">not known yet</span></td>`) ||
+		!strings.Contains(s, `<tr><td>Italy and France</td><td><span class="muted">unchanged</span></td>`) {
+		t.Errorf("unknownseveral:\n%s", s)
+	}
+	if s := lineWith(out, "importsettings "); !strings.Contains(s, "<b>The whitelist stays the same.</b> No rule gains or loses an address.") {
+		t.Errorf("importsettings:\n%s", s)
 	}
 	// An attach whose template brings nothing new reaches no rule in the
 	// preview, yet it reaches its owner: seen on real Zoraxy, 20/12/2026.
 	for p, want := range map[string]string{
 		"norule-attach ":    "<b>The whitelist stays the same.</b> Home already has everything it brings, so nothing is added or removed.",
-		"norule-remove ":    "<b>The whitelist stays the same.</b> Home still gets them from another source, so nothing is added or removed.",
+		"norule-remove ":    "<b>The whitelist stays the same.</b> Home keeps the same sources, so nothing is added or removed.",
 		"norule-tpl ":       "<b>The whitelist stays the same.</b> No rule gains or loses an address.",
 		"norule-unpackall ": "<b>The whitelist stays the same.</b> Every rule and template that uses it keeps the same sources, so nothing is added or removed.",
 		"norule-delete ":    "<b>The whitelist stays the same.</b> No rule uses the template, so nothing is added or removed.",
