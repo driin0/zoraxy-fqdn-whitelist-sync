@@ -5548,6 +5548,12 @@ const long = "0.0.0.0/8, 127.0.0.0/8, 192.0.2.0/24";
 console.log("same " + review(rep([set("interval_seconds", "30", "30"), set("unroutable_cidrs", long, long)])));
 console.log("skipped " + review(rep([], {skipped: [{entry: "x", reason: "bad"}]})));
 console.log("rule " + review(rep([], {rule: {added: none, already_present: Object.assign({}, none, {fqdns: [{name: "a.example.com"}]}), note_conflicts: [], skipped: [], shortened_notes: []}, kept: none})));
+const C = require("./www/copy.js");
+const pickOf = copy => { const items = C.pickItems(copy, {}); return {items: items, sel: C.pickDefault(items)}; };
+const ruleReview = (word, added, present) => { const c = {added: added, already_present: present, note_conflicts: [], skipped: [], shortened_notes: []};
+  console.log(word + " " + review(rep([], {rule: c, kept: none}), [], {params: {scope: "rule", from_rule: "a", rule_id: "b"}, pick: pickOf(c)})); };
+ruleReview("picks", Object.assign({}, none, {fqdns: [{name: "a.example.com"}]}), none);
+ruleReview("nopicks", none, Object.assign({}, none, {fqdns: [{name: "a.example.com"}]}));
 console.log("list " + review(rep([set("unroutable_cidrs", long, "0.0.0.0/8, 10.9.0.0/16, 127.0.0.0/8"), set("provider_interval_seconds", "", "1")]), [{rule_id: "r", added: [], removed: [], entries_after: 2}]));
 console.log("order " + review(rep([set("dns_servers", "192.0.2.1, 192.0.2.2", "192.0.2.2, 192.0.2.1")])));
 console.log("cleared " + review(rep([set("dns_servers", "192.0.2.1", "")])));`)
@@ -5569,6 +5575,15 @@ console.log("cleared " + review(rep([set("dns_servers", "192.0.2.1", "")])));`)
 	}
 	if s := lineWith(out, "rule "); strings.Contains(s, "Nothing to add to the rule") || strings.Index(s, "importRuleTable") < strings.Index(s, "io:fold-rule") {
 		t.Errorf("rule: the table is not folded:\n%s", s)
+	}
+	// With sources to pick, the list above says what is added: the table of
+	// both sides is folded. With none, there is no list of dead boxes.
+	if s := lineWith(out, "picks "); !strings.Contains(s, "importPick") || !strings.Contains(s, "side by side</summary>") ||
+		strings.Index(s, "importRuleTable") < strings.Index(s, "io:fold-rule") {
+		t.Errorf("picks:\n%s", s)
+	}
+	if s := lineWith(out, "nopicks "); strings.Contains(s, "importPick") || !strings.Contains(s, "Nothing to import.") {
+		t.Errorf("nopicks:\n%s", s)
 	}
 	if s := lineWith(out, "list "); !strings.Contains(s, "Never authorise: + 10.9.0.0/16, − 192.0.2.0/24</li>") || !strings.Contains(s, "→ 1 second</li>") ||
 		!strings.Contains(s, "No rule gains or loses an address.") || strings.Contains(s, "127.0.0.0/8") {

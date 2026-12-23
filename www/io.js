@@ -272,6 +272,7 @@ function renderImportReport(preview, opts) {
     }
 
     let sameTable = "";
+    const ruleAdds = !!rule && setSize(rule.added) > 0;
     if (rule) {
         const items = set => ioP("copySetItems")(set, names);
         // In both: the target's note, which is the one kept (note_conflicts
@@ -292,10 +293,11 @@ function renderImportReport(preview, opts) {
             "</tr></thead><tbody>" + KIND_ROWS.map(k =>
             "<tr><td><b>" + k[1] + "</b></td><td>" + kindCell(added, k[0], "+") + "</td><td>" + kindCell(kept, k[0], "") +
                 "</td><td>" + kindCell(both, k[0], "") + "</td></tr>").join("") + "</tbody></table></div>";
-        if (added.length > 0) html += table;
+        // With a pick list above, the table would only repeat what is ticked.
+        if (added.length > 0 && !o.picks) html += table;
         else {
-            if (kept.length + both.length > 0) sameTable = table;
-            if (!nothing) html += "<p><b>Nothing to add to the rule.</b></p>";
+            if (added.length + kept.length + both.length > 0) sameTable = table;
+            if (!nothing && added.length === 0) html += "<p><b>Nothing to add to the rule.</b></p>";
         }
         html += ioP("noteConflictsHTML")(rule.note_conflicts);
     }
@@ -318,7 +320,7 @@ function renderImportReport(preview, opts) {
     const same = sameTemplates.map(t => "<li>" + ioEsc(t.name) + pulledIn(t) + "</li>")
         .concat(sameSettings.map(s => '<li class="importDiff">' + label(s) + ": " + settingValue(s.name, s.current) + "</li>"));
     if (same.length > 0) html += importFold("same", "Already identical: " + counts.join(" and "), "<ul>" + same.join("") + "</ul>");
-    if (sameTable) html += importFold("rule", "The rule's sources, unchanged", sameTable);
+    if (sameTable) html += importFold("rule", ruleAdds ? "The file's rule and the one here, side by side" : "The rule's sources, unchanged", sameTable);
     return html + "</div>";
 }
 
@@ -523,13 +525,14 @@ function renderImportReview(s, c) {
     const changes = importChanges(p);
     const listed = s.pick && s.pick.items && s.pick.items.length > 0 ? s.pick : null;
     // A rule with nothing to pick (every row already here, or coming with
-    // it) keeps Import as it was: its gate is the change itself.
+    // it) shows no list, whose boxes would tick nothing, and Import's gate is
+    // the change itself.
     const pick = listed && listed.items.some(ioC("pickable")) ? listed : null;
     const confirm = pick ? ioC("pickConfirm")("import", pick.items, pick.sel) : { label: "Import", enabled: true, reason: "" };
     const ready = changes && confirm.enabled && !s.pickPending && !s.busy;
-    const pickHTML = listed
+    const pickHTML = pick
         ? '<div class="importPick"><div><b>Sources of the rule</b> <span class="muted">— untick what should not come over; ' +
-            "the templates it uses always come with it</span></div>" + ioC("pickListHTML")("importpick", listed.items, listed.sel, !!s.busy) + "</div>"
+            "the templates it uses always come with it</span></div>" + ioC("pickListHTML")("importpick", pick.items, pick.sel, !!s.busy) + "</div>"
         : "";
     return '<div class="importWhat">' + what + "</div>" + pickHTML +
         (s.pickPending ? '<div class="muted importPickPending">Previewing the selection…</div>' : "") +
