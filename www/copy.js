@@ -47,7 +47,7 @@ function ruleMenuHTML() {
     const item = (value, label, hint) => '<div class="item" data-value="' + value + '">' + cpEsc(label) +
         '<div class="muted ruleMenuHint">' + cpEsc(hint) + "</div></div>";
     return '<div class="ui icon basic floating dropdown button rowMenu ruleMenu" tabindex="0" role="button" aria-haspopup="true"' +
-        ' aria-label="Rule actions" title="Rule actions" data-focus="menu:rulePage" data-kind="rulePage" data-value="" data-name="">' +
+        ' aria-label="Rule actions" data-focus="menu:rulePage" data-kind="rulePage" data-value="" data-name="">' +
         '<i class="ellipsis horizontal icon"></i><div class="left menu">' +
         '<div class="header">Bring in</div>' +
         item("copy_sources", "Add sources from another rule…", "FQDNs, providers, statics and templates, merged") +

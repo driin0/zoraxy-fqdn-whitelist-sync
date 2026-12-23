@@ -2364,8 +2364,9 @@ func TestRowButtonsKeepRowsCompact(t *testing.T) {
 		// leave it to the one above.
 		"body .ui.table .entryNotes > .entryActions > .ui.button { margin-left: 0; margin-right: 0; }",
 		"body .ui.table .tplToggle.ui.button { margin-left: 0; margin-right: 0.4em; box-shadow: none; }",
-		// The compact whitelist pads its cells 7 px: its box drops less.
-		".ui.compact.table .selHit { padding-top: 7.5px; }",
+		// The compact whitelist pads its cells 7 px: its box drops less,
+		// centred on the first line (17 px down) like the rows' buttons.
+		".ui.compact.table .selHit, .ui.compact.table .selCell > .selOff { padding-top: 9px; }",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("index.html CSS lacks %q", want)
@@ -3082,7 +3083,7 @@ console.log(E.renderEntries({rule_id:"r", state:"analysed", analysed:true, entri
 		t.Errorf("the candidate's button is not labelled Adopt:\n%s", view)
 	}
 	if strings.Count(view, `class="selHit"`) != 1 ||
-		!regexp.MustCompile(`<label class="selHit" data-sel="entries" data-key="192\.0\.2\.7"><span class="ui fitted checkbox"><input type="checkbox" data-focus="sel:entries:192\.0\.2\.7"[^>]*>`).MatchString(view) {
+		!regexp.MustCompile(`<label class="selHit" data-sel="entries" data-key="192\.0\.2\.7"><input type="checkbox" class="selBox" data-focus="sel:entries:192\.0\.2\.7"[^>]*>`).MatchString(view) {
 		t.Errorf("the candidate's box is wrong:\n%s", view)
 	}
 	if strings.Count(view, "adoptBtn") != 1 || !strings.Contains(view, `adoptBtn" data-cidr="198.51.100.1/32"`) {
@@ -3128,7 +3129,7 @@ console.log("stale " + E.renderEntries(v2, {selected:["192.0.2.7", "192.0.2.8"]}
 console.log("none " + JSON.stringify(E.adoptSelection(null, ["192.0.2.7"])));`)
 	lines := strings.Split(out, "\n")
 	ticked := func(l, ip string) bool {
-		return regexp.MustCompile(`data-sel="entries" data-key="` + regexp.QuoteMeta(ip) + `"><span class="ui fitted checkbox"><input[^>]*\bchecked\b`).MatchString(l)
+		return regexp.MustCompile(`data-sel="entries" data-key="` + regexp.QuoteMeta(ip) + `"><input type="checkbox" class="selBox"[^>]*\bchecked\b`).MatchString(l)
 	}
 	if !ticked(lines[0], "192.0.2.7") || !ticked(lines[0], "192.0.2.9") || ticked(lines[0], "192.0.2.8") ||
 		!strings.Contains(lines[0], ">2 selected<") {
@@ -4195,9 +4196,17 @@ const DARK = Object.assign({}, LIGHT, declared("body.darkTheme"));
 // rgba(0,0,0,.87) in light, taken over white (#212121, the lightest it gets
 // on any lighter ground, so the measure is a floor), and darktheme.css's
 // --text_color (#fafafa), which it forces on every segment and span, in dark.
+// field is a text field's fill: Fomantic's white, darktheme.css's
+// --theme_bg_active (#202024) in dark. label is a basic button's ink:
+// Fomantic's rgba(0,0,0,.6) (#666666 over white, darker over any tint, so a
+// floor) in light, darktheme.css's forced #ffffff in dark. checkmark is the
+// stroke of the selection box's tick and dash, written into its SVG (white
+// light, the dark panel's #121214 dark: white measures 2.9 on the dark
+// --fqdn-focus fill); TestEveryMenuTriggerStylesItsOpenState holds the
+// sheet to these two.
 const GROUND = {
-  light: { panel: "#ffffff", cell: "#ffffff", highlight: "#543ab7", secondary: "#4b4b4b", ink: "#212121", menu: "#ffffff", warning: "#fffaf3" },
-  dark:  { panel: "#121214", cell: "#2a2a2d", highlight: "#5583ee", secondary: "#94959c", ink: "#fafafa", menu: "#1a1a1e", warning: "#202024" },
+  light: { panel: "#ffffff", cell: "#ffffff", highlight: "#543ab7", secondary: "#4b4b4b", ink: "#212121", menu: "#ffffff", warning: "#fffaf3", field: "#ffffff", label: "#666666", checkmark: "#ffffff" },
+  dark:  { panel: "#121214", cell: "#2a2a2d", highlight: "#5583ee", secondary: "#94959c", ink: "#fafafa", menu: "#1a1a1e", warning: "#202024", field: "#202024", label: "#ffffff", checkmark: "#121214" },
 };
 // The dialog's overlay, read from the sheet: the dimmed page is the ground
 // the dialog's boundary is seen against.
@@ -4253,7 +4262,6 @@ const PAIRS = [
   // panel or the dialog, whose fill is the panel's own ground; and the ring
   // that marks the focused one
   ["picker border", SHAPE, "--fqdn-edge", ["panel"]],
-  ["picker focus ring", SHAPE, "--fqdn-press", ["panel"]],
   // the settings page's changed-field ring
   ["changed-field ring", SHAPE, "--fqdn-dirty", ["panel"]],
   // the links in a refused delete's dialog: text on the dialog's fill, which
@@ -4300,8 +4308,41 @@ const PAIRS = [
   // the repainted buttons' keyboard ring (an outline on the ground around
   // the button: the panel, a dialog, the warning banner) and their hover: a
   // white inner ring on the green fill, a doubled edge on the basic red
-  ["repainted button focus ring", SHAPE, "--fqdn-press", ["panel", "cell", "warning"]],
   ["green button hover ring", SHAPE, "--fqdn-on-fill", [P => P["--fqdn-go"]]],
+  // the states audit (20/12/2026), made quieter after a review: a
+  // hovered or open trigger (basic button, ⋯) darkens its 1px edge to
+  // --fqdn-hover-edge over the --fqdn-tint fill; a picker, whose edge at rest
+  // is already --fqdn-edge, darkens it to --fqdn-hover, as does a hovered
+  // tab's line, a reach chip and a selection box's ring. The edges stand on
+  // the grounds a control sits on and on the tint itself.
+  ["trigger hover / open edge", SHAPE, "--fqdn-hover-edge", ["panel", "cell", "review", "warning", "--fqdn-tint"]],
+  ["picker hover / open edge, tab line, chip and box ring", SHAPE, "--fqdn-hover", ["panel", "cell", "review", "warning", "--fqdn-tint"]],
+  // the text on the tint: a menu item's (the dialog's ink) and a basic
+  // button's label
+  ["menu item text on the hover tint", TEXT, "ink", ["--fqdn-tint"]],
+  ["basic button label on the hover tint", TEXT, "label", ["--fqdn-tint"]],
+  // the grey Fomantic button keeps its #e0e1e2 fill on both themes
+  ["hover edge on the grey button", SHAPE, "--fqdn-ring-on-grey", ["#e0e1e2"]],
+  // the keyboard's one outline around any button or picker, and its ring
+  // around a selection box (white in both themes, on the ground around it)
+  ["keyboard focus outline", SHAPE, "--fqdn-focus", ["panel", "cell", "review", "warning"]],
+  // a field's focus: a second pixel inside its border, on the field's fill
+  ["field focus ring", SHAPE, "--fqdn-focus", ["field"]],
+  // the one current menu item (hovered or keyboard-selected) and a hovered
+  // sidebar item: a 3px bar on the tint (menu items) or the ground
+  ["menu / sidebar item bar", SHAPE, "--fqdn-focus", ["menu", "panel", "--fqdn-tint"]],
+  // ... and on a dark selection menu's current item, whose fill is
+  // darktheme.css's --theme_highlight (#5583ee): the item's own white ink
+  ["bar on the current item's highlight", SHAPE, "--fqdn-on-fill", ["highlight"]],
+  // the selection boxes (native checkboxes, drawn by the panel): the edge of
+  // an empty box on every ground a row can have, the ticked or partly
+  // ticked fill (--fqdn-focus, measured by "keyboard focus outline" on the
+  // same grounds), and the tick on that fill
+  ["selection box edge", SHAPE, "--fqdn-focus-edge", ["panel", "cell", "review", "warning"]],
+  ["selection box tick on its fill", SHAPE, "checkmark", ["--fqdn-focus"]],
+  // a mouse-focused basic button in dark, whose border darktheme.css takes
+  // off: an inset edge on the grounds a button stands on
+  ["focused button edge (dark)", SHAPE, "--fqdn-focus-edge", ["panel", "cell", "review", "warning"]],
 ];
 
 function measure(name, P) {
@@ -4402,7 +4443,8 @@ const pickerRule = (want, prop) => ruleList.some(m => {
 });
 for (const cls of [".fqdnSelect", ".fqdnPicker"]) {
   if (!pickerRule(cls, /border[^;]*var\(\s*--fqdn-edge/)) console.log("FAIL no rule draws the border of " + cls + " with --fqdn-edge on both themes");
-  if (!pickerRule(cls + "[tabindex]:focus", /box-shadow[^;]*var\(\s*--fqdn-press/)) console.log("FAIL no focus ring on " + cls + " in --fqdn-press");
+  if (!pickerRule(cls + "[tabindex]:focus-visible", /outline:[^;]*var\(\s*--fqdn-focus/)) console.log("FAIL no keyboard outline on " + cls + " in --fqdn-focus");
+  if (ruleList.some(m => m[1].includes(cls + "[tabindex]:focus") && !m[1].includes(":focus-visible") && /box-shadow/.test(m[2]))) console.log("FAIL " + cls + " draws a ring on any focus, the mouse's included");
 }
 // The segmented control's frame is the measured edge on both themes, and
 // its focus rings the measured pairs above.
@@ -4410,7 +4452,7 @@ if (!pickerRule(".entriesFilter", /^\s*border:[^;]*var\(\s*--fqdn-edge/)) consol
 if (!pickerRule(".entriesFilter > .ui.button:focus-visible", /inset 0 0 0 2px var\(\s*--fqdn-press/)) console.log("FAIL no focus ring on a plain segment in --fqdn-press");
 if (!pickerRule(".entriesFilter > .ui.blue.button:focus-visible", /inset 0 0 0 2px var\(\s*--fqdn-on-fill/)) console.log("FAIL no focus ring on the pressed segment in --fqdn-on-fill");
 for (const m of ruleList) {
-  if (/attachSelect|fqdnPicker|fqdnSelect/.test(m[1]) && /--button_border_color/.test(m[2])) console.log("FAIL " + m[1].replace(/\s+/g, " ").trim() + " paints a picker with --button_border_color (2.51 dark, 1.35 light)");
+  if (/attachSelect|fqdnPicker|fqdnSelect/.test(m[1].replace(/:not\([^)]*\)/g, "")) && /--button_border_color/.test(m[2])) console.log("FAIL " + m[1].replace(/\s+/g, " ").trim() + " paints a picker with --button_border_color (2.51 dark, 1.35 light)");
 }
 
 for (const [name, P] of [["light", LIGHT], ["dark", DARK]]) {
@@ -4459,6 +4501,348 @@ func TestPanelColoursPassContrast(t *testing.T) {
 	}
 	if testing.Verbose() {
 		t.Log("\n" + out)
+	}
+}
+
+// Every control that opens something keeps a visible state while it is open,
+// the one it shows under the pointer: on Zoraxy v3.3.5 an open ⋯ was marked
+// only by Fomantic's .active, which nothing drew, and in dark the focused
+// trigger also lost its border, so with the pointer elsewhere the ⋯ of an
+// open menu read as a bare glyph (states audit, 20/12/2026). Every dropdown
+// in www/ is one of the known triggers, every aria-expanded belongs to a
+// known control, and each trigger's open state is painted in the same rule
+// as a hover, with the measured --fqdn-hover; the disclosure carets show it
+// by turning. The menu items' hover and keyboard selection, the dark focus
+// border and the keyboard outline are rules of their own.
+func TestEveryMenuTriggerStylesItsOpenState(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatalf("reading embedded index.html: %v", err)
+	}
+	page := string(b)
+	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(page[strings.Index(page, "<style>"):strings.Index(page, "</style>")], "")
+	type rule struct {
+		sels []string
+		body string
+	}
+	var rules []rule
+	for _, m := range regexp.MustCompile(`([^{}]+)\{([^}]*)\}`).FindAllStringSubmatch(css, -1) {
+		var sels []string
+		for _, x := range strings.Split(m[1], ",") {
+			sels = append(sels, strings.Join(strings.Fields(x), " "))
+		}
+		rules = append(rules, rule{sels, m[2]})
+	}
+	// The rule that paints sel with prop and colour, and whether the same
+	// rule also paints a :hover.
+	find := func(sel, colour string) (found, withHover bool) {
+		for _, r := range rules {
+			if !strings.Contains(r.body, "var("+colour) {
+				continue
+			}
+			hit, hover := false, false
+			for _, x := range r.sels {
+				if strings.Contains(x, sel) {
+					hit = true
+				}
+				if strings.HasSuffix(x, ":hover") {
+					hover = true
+				}
+			}
+			if hit {
+				return true, hover
+			}
+		}
+		return false, false
+	}
+
+	var src strings.Builder
+	entries, err := content.ReadDir("www")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".js") || strings.HasSuffix(e.Name(), ".html") {
+			b, _ := content.ReadFile("www/" + e.Name())
+			text := string(b)
+			// the markup only: the sheet's own selectors name these too
+			if i, j := strings.Index(text, "<style>"), strings.Index(text, "</style>"); i >= 0 && j > i {
+				text = text[:i] + text[j:]
+			}
+			src.WriteString(text + "\n")
+		}
+	}
+	all := src.String()
+
+	// Every Fomantic dropdown the panel draws is a known trigger.
+	// trigger -> the open state's selector and the edge it darkens to (the
+	// same rule paints its hover)
+	triggers := map[string][2]string{
+		"rowMenu":    {".ui.basic.button.rowMenu.active", "--fqdn-hover-edge"},                  // a row's ⋯, the rule's and the template's
+		"fqdnPicker": {".ui.basic.dropdown.button.fqdnPicker.active[tabindex]", "--fqdn-hover"}, // the attach picker
+		"fqdnSelect": {".ui.selection.dropdown.fqdnSelect.active[tabindex]", "--fqdn-hover"},    // the selection pickers (selects.js)
+	}
+	for _, m := range regexp.MustCompile(`class="ui [^"]*\bdropdown\b[^"]*"`).FindAllString(all, -1) {
+		known := false
+		for cls := range triggers {
+			if strings.Contains(m, cls) {
+				known = true
+			}
+		}
+		if !known {
+			t.Errorf("%s is a dropdown that is none of the known menu triggers: give it an open state and add it here", m)
+		}
+	}
+	for cls, tr := range triggers {
+		for _, colour := range []string{tr[1], "--fqdn-tint"} {
+			found, hover := find(tr[0], colour)
+			if !found {
+				t.Errorf("no rule paints the open %s (%s) with %s", cls, tr[0], colour)
+			} else if !hover {
+				t.Errorf("the open %s (%s) is not painted in the same rule as a hover", cls, tr[0])
+			}
+		}
+	}
+
+	// Every aria-expanded in www/ is one of these call sites, by its text.
+	// Each line is the whole of what an operator can open: a site that is not
+	// listed here has no open state the sheet knows of.
+	sites := map[string]string{
+		`$("#navSwitchRules").attr("aria-expanded", navOpen === "rules" ? "true" : "false");`:                                                                                     "switcher",
+		`$("#navSwitchTemplates").attr("aria-expanded", navOpen === "templates" ? "true" : "false");`:                                                                             "switcher",
+		`<a class="item" href="#" role="button" id="navSwitchRules" aria-expanded="false" aria-controls="navRules">Rules</a>`:                                                     "switcher",
+		`<a class="item" href="#" role="button" id="navSwitchTemplates" aria-expanded="false" aria-controls="navTemplates">Templates</a>`:                                         "switcher",
+		`<button class="ui basic button" type="button" id="exportRuleToggle" data-focus="io:export-rule" aria-expanded="false" aria-controls="exportRuleForm">One rule…</button>`: "export",
+		`$(this).attr("aria-expanded", open ? "true" : "false");`:                                                                                                                 "export", // its click handler, checked below
+		`' role="combobox" aria-haspopup="listbox" aria-expanded="false"' + name + ' aria-controls="' + seEsc(id + "Menu") + '"' +`:                                               "select",
+		`if ($dd.attr("aria-expanded") === "true" && it && it.id) $dd.attr("aria-activedescendant", it.id);`:                                                                      "select",
+		`$dd.attr("aria-expanded", "true");`:  "select",
+		`$dd.attr("aria-expanded", "false");`: "select",
+		`? '<button class="ui mini basic icon button tplToggle" type="button" aria-expanded="' + open + '"' +`:                 "caret",
+		`html += '<a class="item navIdleToggle" href="#" role="button" data-focus="nav:idle" aria-expanded="' + open + '">' +`: "caret",
+		`navIdleOpen = $(this).attr("aria-expanded") !== "true";`:                                                              "read",
+	}
+	for _, line := range strings.Split(all, "\n") {
+		if l := strings.TrimSpace(line); strings.Contains(l, "aria-expanded") {
+			if _, ok := sites[l]; !ok {
+				t.Errorf("an aria-expanded outside the known call sites: %s", l)
+			}
+		}
+	}
+	if !regexp.MustCompile(`\$\("#exportRuleToggle"\)\.on\("click", function \(\) \{[^}]*\$\(this\)\.attr\("aria-expanded", open \? "true" : "false"\);`).MatchString(all) {
+		t.Error(`$(this).attr("aria-expanded", …) is no longer One rule…'s click handler`)
+	}
+	// The two disclosure toggles show their state by turning their caret.
+	caret := `'<i class="caret ' \+ \(open \? "down" : "right"\) \+ ' icon"></i>`
+	for name, re := range map[string]string{
+		"tplToggle":     `button tplToggle" type="button" aria-expanded="' \+ open \+ '"'[^;]*?` + caret,
+		"navIdleToggle": `item navIdleToggle"[^\n]*aria-expanded="' \+ open \+ '">' \+\s*` + caret,
+	} {
+		if !regexp.MustCompile(re).MatchString(all) {
+			t.Errorf("%s no longer turns its caret with its aria-expanded: give its open state a rule", name)
+		}
+	}
+	for name, sel := range map[string]string{
+		"switcher": `.ui.secondary.pointing.menu.navSwitch > .item[aria-expanded="true"]`,
+		"export":   `.ui.basic.button:not(.tplToggle):not(.fqdnPicker)[aria-expanded="true"]`,
+	} {
+		colour := "--fqdn-hover"
+		if name == "export" {
+			colour = "--fqdn-hover-edge"
+		}
+		found, hover := find(sel, colour)
+		if !found || !hover {
+			t.Errorf("%s: no rule paints %s with %s beside a hover (found %v, with hover %v)", name, sel, colour, found, hover)
+		}
+	}
+
+	// The rest of the audit's cues, by rule.
+	for _, c := range []struct{ sel, colour, why string }{
+		{".ui.dropdown .menu > .item.item:not(.disabled):not(.active):hover", "--fqdn-tint", "a hovered menu item's tint"},
+		{".ui.dropdown .menu > .item.item:not(.disabled):not(.active):hover", "--fqdn-focus", "a hovered menu item's bar"},
+		{".ui.dropdown .menu > .item.item:not(.active).selected", "--fqdn-focus", "the keyboard's item, the same cue"},
+		{"body.darkTheme .ui.selection.dropdown .menu > .item.active:hover", "--fqdn-on-fill", "a hovered current item on the dark highlight"},
+		{"body.darkTheme .ui.selection.dropdown .menu > .item.active.selected", "--fqdn-on-fill", "the keyboard on the current item, dark highlight"},
+		{"body.darkTheme .ui.basic.button:not(.red):not(.fqdnPicker):not(.active):not([aria-expanded=\"true\"]):focus:not(:hover)", "--fqdn-focus-edge", "a mouse-focused basic button's edge in dark"},
+		{".fqdnSidebar .ui.menu a.item:not(.active):hover", "--fqdn-focus", "a hovered sidebar item"},
+		{".ui.secondary.pointing.menu > .item:not(.active):hover", "--fqdn-hover", "a hovered tab"},
+		{".ui.button:not(.entriesFilter > *):not(.disabled):focus-visible", "--fqdn-focus", "a button's keyboard focus"},
+		{".ui.dropdown.fqdnSelect[tabindex]:focus-visible", "--fqdn-focus", "a selection picker's keyboard focus"},
+		{".selHit:hover input.selBox:not(:disabled)", "--fqdn-hover", "a hovered selection box"},
+		{"input.selBox:focus-visible", "--fqdn-focus", "a focused selection box"},
+		{"input.selBox:checked", "--fqdn-focus", "a ticked selection box's fill"},
+		{"input.selBox:indeterminate", "--fqdn-focus", "the header box, some selected"},
+		{"input.selBox", "--fqdn-focus-edge", "a selection box's edge"},
+		{".ui.form input:not([type=\"checkbox\"]):not([readonly]):focus", "--fqdn-focus", "a focused field"},
+		{".ui.button:not(.basic):not(.green):not(.blue):not(.red):not(:disabled):hover", "--fqdn-ring-on-grey", "a hovered grey button"},
+	} {
+		if found, _ := find(c.sel, c.colour); !found {
+			t.Errorf("%s: no rule paints %s with %s", c.why, c.sel, c.colour)
+		}
+	}
+	// Zoraxy's dark sheet takes a focused basic button's border off: the
+	// panel never overrides it (an unmeasured colour, !important). The edge
+	// it draws instead is an inset ring, not important, measured.
+	for _, r := range rules {
+		for _, x := range r.sels {
+			// The only borders drawn on focus are the six action buttons' own,
+			// in dark: a border drawn in light, where a basic button has none
+			// at rest, grew it by 2 px (measured on v3.3.5).
+			if strings.Contains(x, ":focus") && strings.Contains(r.body, "--button_border_color") && !regexp.MustCompile(`^body\.darkTheme #[A-Za-z]+:focus$`).MatchString(x) {
+				t.Errorf("%s repaints a focused button with Zoraxy's --button_border_color", x)
+			}
+			if strings.Contains(x, ":focus:not(:hover)") && strings.Contains(r.body, "!important") {
+				t.Errorf("%s: the mouse-focused edge must not be important", x)
+			}
+			// the keyboard's selected item has a cue of its own: no rule hides it under the pointer
+			if strings.Contains(x, ":not(:hover) > .item.selected") {
+				t.Errorf("%s hides the keyboard's selected item while the pointer is in the menu", x)
+			}
+		}
+	}
+	// Quiet cues: no menu item wears a box ring, no
+	// trigger, picker or basic button a ring of 2px on hover or while open,
+	// and the keyboard's outline is one 2px line 1px out.
+	for _, r := range rules {
+		for _, x := range r.sels {
+			if strings.Contains(x, ".dropdown") && strings.Contains(x, ".item") && strings.Contains(x, ".menu") && strings.Contains(r.body, "inset 0 0 0") {
+				t.Errorf("%s draws a box ring around a menu item", x)
+			}
+			if (strings.Contains(x, ".active") || strings.Contains(x, "aria-expanded") || strings.HasSuffix(x, ":hover")) &&
+				(strings.Contains(x, ".basic") || strings.Contains(x, "fqdnSelect") || strings.Contains(x, "fqdnPicker")) &&
+				!strings.Contains(x, ".red") && !strings.Contains(x, ".green") && !strings.Contains(x, ".label") && strings.Contains(r.body, "0 0 0 2px") {
+				t.Errorf("%s: a 2px ring on hover or while open", x)
+			}
+		}
+	}
+	if !strings.Contains(css, "outline: 2px solid var(--fqdn-focus, #1678c2); outline-offset: 1px;") {
+		t.Error("the keyboard's outline is not one 2px line in --fqdn-focus, offset 1px")
+	}
+	// The selection box's tick and dash are SVG strokes in the colours the
+	// guard measures as "checkmark": white in light, #121214 in dark.
+	for _, c := range []struct{ sel, stroke string }{
+		{"html body:not(.darkTheme) .selHit input.selBox:checked", "stroke='%23ffffff'"},
+		{"html body:not(.darkTheme) .selHit input.selBox:indeterminate", "stroke='%23ffffff'"},
+		{"html body.darkTheme .selHit input.selBox:checked", "stroke='%23121214'"},
+		{"html body.darkTheme .selHit input.selBox:indeterminate", "stroke='%23121214'"},
+	} {
+		ok := false
+		for _, r := range rules {
+			for _, x := range r.sels {
+				if x == c.sel && strings.Contains(r.body, c.stroke) {
+					ok = true
+				}
+			}
+		}
+		if !ok {
+			t.Errorf("no rule %s draws its mark with %s", c.sel, c.stroke)
+		}
+	}
+	// A selection box clicked with the pointer takes the focus (so Esc
+	// clears its table) but shows no keyboard outline: Chrome counts that
+	// scripted focus as :focus-visible. The class goes at the next key.
+	if !strings.Contains(css, "input.selBox:focus-visible:not(.selPointer)") ||
+		!strings.Contains(all, `if (ev.detail > 0) $(document.activeElement).filter("input.selBox").addClass("selPointer");`) ||
+		!strings.Contains(all, `$(document).on("keydown", "input.selPointer", function () { $(this).removeClass("selPointer"); });`) {
+		t.Error("a selection box clicked with the pointer draws the keyboard's outline")
+	}
+	// One current item in a menu: the pointer's item becomes the keyboard's.
+	if !strings.Contains(all, `$(document).on("mouseenter", ".ui.dropdown > .menu > .item:not(.disabled)", function () {`) ||
+		!strings.Contains(all, `$(this).addClass("selected").siblings(".item.selected").removeClass("selected");`) {
+		t.Error("hovering a menu item no longer makes it the selected one: two items can look current")
+	}
+	// A menu trigger's tooltip covered its own open menu: the ⋯ carry an
+	// aria-label and no title.
+	for _, m := range regexp.MustCompile(`<div class="ui [^"]*dropdown button rowMenu[^>]*`).FindAllString(all, -1) {
+		if strings.Contains(m, "title=") {
+			t.Errorf("a ⋯ trigger still has a title tooltip: %s", m)
+		}
+	}
+	// One keyboard outline for every button: the green, the basic red and the
+	// selection bar's buttons no longer carry a --fqdn-press outline of their own.
+	if strings.Contains(css, "outline: 2px solid var(--fqdn-press") {
+		t.Error("a button still draws its keyboard outline in --fqdn-press, not the measured --fqdn-focus")
+	}
+}
+
+// The grey ring on hover is for Fomantic's plain grey button only, whose
+// fill (#e0e1e2) is the same on both themes; it excludes basic, green, blue
+// and red. Any other coloured Fomantic button would wear it on its own
+// fill, unmeasured, so the panel draws none.
+func TestNoUnmeasuredColouredButtons(t *testing.T) {
+	entries, err := content.ReadDir("www")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`class="ui [^"]*\b(orange|teal|primary|secondary|positive|negative|yellow|olive|violet|purple|pink|brown|grey|black)\b[^"]*\bbuttons?\b`)
+	for _, e := range entries {
+		b, _ := content.ReadFile("www/" + e.Name())
+		for _, m := range re.FindAllString(string(b), -1) {
+			t.Errorf("%s: %s is a coloured Fomantic button the hover rings do not measure", e.Name(), m)
+		}
+	}
+}
+
+// No menu opens because the focus came back to its trigger. The dialog
+// gives the focus back to the control that opened it; Fomantic's default
+// showOnFocus then reopened the attach picker after a Cancel.
+// Every dropdown the panel initialises turns it off, and one
+// that can be opened from the keyboard opens on Enter and Space itself.
+func TestNoMenuReopensWhenFocusReturns(t *testing.T) {
+	entries, err := content.ReadDir("www")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inits := 0
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".js") {
+			continue
+		}
+		b, _ := content.ReadFile("www/" + e.Name())
+		src := string(b)
+		for _, loc := range regexp.MustCompile(`\.dropdown\(\{`).FindAllStringIndex(src, -1) {
+			inits++
+			// the object literal, to its closing "});"
+			body := src[loc[1]:]
+			if i := strings.Index(body, "\n    });"); i >= 0 {
+				body = body[:i]
+			}
+			if j := strings.Index(body, "\n        });"); j >= 0 && !strings.Contains(body[:j], "showOnFocus") {
+				body = body[:j]
+			}
+			if !strings.Contains(body, "showOnFocus: false") {
+				t.Errorf("%s: a dropdown initialised without showOnFocus: false opens when the focus returns to it:\n%s", e.Name(), body)
+			}
+		}
+	}
+	if inits < 3 {
+		t.Errorf("found %d dropdown inits, want the row menus', the attach picker's and the selects' (3)", inits)
+	}
+	body := funcBody(t, appJS(t), "populateAttachDropdown")
+	if !regexp.MustCompile(`\$\("#attachSelect"\)\.on\("keydown"`).MatchString(appJS(t)) {
+		t.Errorf("the attach picker no longer opens on Enter and Space from the keyboard:\n%s", body)
+	}
+}
+
+// The tables' separators in dark: Fomantic draws a cell's top and left
+// edges in rgba(34,36,38,.1), which vanishes on the dark cell (#2a2a2d), so
+// the body had no row and no column lines; Zoraxy
+// does not repaint them. They take Zoraxy's own --divider_color,
+// header and body alike; colour only, so no row grows.
+func TestDarkTableSeparatorsUseZoraxysDivider(t *testing.T) {
+	b, _ := content.ReadFile("www/index.html")
+	css := string(b)
+	for _, want := range []string{
+		"html body.darkTheme .ui.table > tbody > tr > td { border-top-color: var(--divider_color, #3e3e42); }",
+		"html body.darkTheme .ui.celled.table > thead > tr > th, html body.darkTheme .ui.celled.table > tbody > tr > td { border-left-color: var(--divider_color, #3e3e42); }",
+		"html body.darkTheme .ui.table > thead > tr > th { border-bottom-color: var(--divider_color, #3e3e42); }",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	if regexp.MustCompile(`(?s)darkTheme \.ui\.(celled\.)?table >[^{]*\{[^}]*border-(top|left|bottom)(-width)?:`).MatchString(css) {
+		t.Error("a dark separator rule changes a border's width, which moves the rows")
 	}
 }
 
@@ -6231,8 +6615,8 @@ console.log("b3 " + selBarHTML("entries", 3, 1, [{id:"adopt", label:"Adopt <x>",
 	on := get("on")
 	for _, want := range []string{
 		`<td class="selCell"><label class="selHit" data-sel="rule" data-key="fqdn:a&lt;b&quot;">`,
-		`<span class="ui fitted checkbox"><input type="checkbox"`,
-		`data-focus="sel:rule:fqdn:a&lt;b&quot;"`, `aria-label="Select fqdn:a&lt;b&quot;"`, " checked", `<span class="box"></span>`,
+		`<input type="checkbox" class="selBox"`,
+		`data-focus="sel:rule:fqdn:a&lt;b&quot;"`, `aria-label="Select fqdn:a&lt;b&quot;"`, " checked",
 	} {
 		if !strings.Contains(on, want) {
 			t.Errorf("selected cell lacks %q:\n%s", want, on)
@@ -6253,7 +6637,7 @@ console.log("b3 " + selBarHTML("entries", 3, 1, [{id:"adopt", label:"Adopt <x>",
 	hnone, hsome, hall, hempty := get("hnone"), get("hsome"), get("hall"), get("hempty")
 	for _, h := range []string{hnone, hsome, hall, hempty} {
 		if !strings.Contains(h, `<label class="selHit selAll" data-sel="entries" data-all="true">`) ||
-			!strings.Contains(h, `data-focus="sel:entries:*"`) || !strings.Contains(h, `ui fitted checkbox`) || strings.Contains(h, "<td") || strings.Contains(h, "<th") {
+			!strings.Contains(h, `data-focus="sel:entries:*"`) || !strings.Contains(h, `class="selBox"`) || strings.Contains(h, "<td") || strings.Contains(h, "<th") {
 			t.Errorf("header box:\n%s", h)
 		}
 	}
@@ -6354,7 +6738,7 @@ console.log("tplEmpty " + P.renderTemplateSourcesTable(P.templatePageModel({id:"
 			t.Errorf("rule: no box for %s:\n%s", key, rule)
 		}
 	}
-	if strings.Count(rule, " checked") != 1 || !regexp.MustCompile(`data-key="fqdn:many\.example"><span class="ui fitted checkbox"><input[^>]*\bchecked\b`).MatchString(rule) {
+	if strings.Count(rule, " checked") != 1 || !regexp.MustCompile(`data-key="fqdn:many\.example"><input type="checkbox" class="selBox"[^>]*\bchecked\b`).MatchString(rule) {
 		t.Errorf("rule: the selection is not drawn:\n%s", rule)
 	}
 	if got := get("rows"); got != `[{"key":"template:A","selectable":false},{"key":"template:gone","selectable":false},{"key":"fqdn:many.example","selectable":true},{"key":"provider:cloudflare","selectable":true},{"key":"static:192.0.2.0/24","selectable":true}]` {
@@ -6374,7 +6758,7 @@ console.log("tplEmpty " + P.renderTemplateSourcesTable(P.templatePageModel({id:"
 	tpl := get("tpl")
 	everyRow("tpl", tpl, 5)
 	if strings.Count(tpl, `class="selHit"`) != 4 || strings.Contains(tpl, `data-key="template:`) ||
-		!regexp.MustCompile(`data-sel="template" data-key="static:10\.0\.0\.0/24"><span class="ui fitted checkbox"><input[^>]*\bchecked\b`).MatchString(tpl) {
+		!regexp.MustCompile(`data-sel="template" data-key="static:10\.0\.0\.0/24"><input type="checkbox" class="selBox"[^>]*\bchecked\b`).MatchString(tpl) {
 		t.Errorf("template table:\n%s", tpl)
 	}
 	if !strings.Contains(tpl, `aria-label="Select 10.0.0.0/24"`) || !strings.Contains(tpl, `aria-label="Select Cloudflare (provider)"`) {
@@ -6430,8 +6814,8 @@ console.log("keys " + JSON.stringify(E.entriesSelKeys(fixture)));`)
 			t.Errorf("a row does not start with the selection cell: %.120s", body[tr[0]:])
 		}
 	}
-	if strings.Count(all, `class="selHit"`) != 2 || !regexp.MustCompile(`data-sel="entries" data-key="192\.0\.2\.7"><span class="ui fitted checkbox"><input[^>]*\bchecked\b`).MatchString(all) ||
-		regexp.MustCompile(`data-key="192\.0\.2\.8"><span class="ui fitted checkbox"><input[^>]*\bchecked\b`).MatchString(all) {
+	if strings.Count(all, `class="selHit"`) != 2 || !regexp.MustCompile(`data-sel="entries" data-key="192\.0\.2\.7"><input type="checkbox" class="selBox"[^>]*\bchecked\b`).MatchString(all) ||
+		regexp.MustCompile(`data-key="192\.0\.2\.8"><input type="checkbox" class="selBox"[^>]*\bchecked\b`).MatchString(all) {
 		t.Errorf("the candidates' boxes:\n%s", all)
 	}
 	if !strings.Contains(all, `<thead><tr><th class="selCell"><label class="selHit selAll" data-sel="entries" data-all="true">`) || !strings.Contains(all, `data-indeterminate="true"`) {
@@ -8177,7 +8561,7 @@ const $ = function (sel) {
     prop(k, v) { if (v === undefined) return e.props[k]; e.props[k] = v; return api; },
     attr(k, v) { if (v === undefined) return e.attrs[k]; e.attrs[k] = v; return api; },
     toggleClass(c, on) { e.classes[c] = !!on; return api; },
-    toggle() { return api; }, remove() { return api; }, trigger() { return api; },
+    toggle() { return api; }, remove() { return api; }, trigger() { return api; }, on() { return api; },
     find(s) { return $(String(sel) + " " + s); }, first() { return api; },
     dropdown() { return api; }, removeClass() { return api; }, addClass() { return api; },
   };
@@ -9281,7 +9665,8 @@ func TestRepaintedButtonsShowFocusAndHover(t *testing.T) {
 	b, _ := content.ReadFile("www/index.html")
 	css := string(b)
 	for _, re := range []string{
-		`html body \.ui\.green\.button:not\(\.basic\):focus-visible, html body \.ui\.basic\.red\.button:focus-visible, html body \.ui\.button\.selAct:focus-visible \{[^}]*outline: 2px solid var\(--fqdn-press, #1678c2\);[^}]*outline-offset: 2px;`,
+		// one keyboard outline for every button, the repainted ones included
+		`html body \.ui\.button:not\(\.entriesFilter > \*\):not\(\.disabled\):focus-visible,[^{]*\{[^}]*outline: 2px solid var\(--fqdn-focus, #1678c2\); outline-offset: 1px;`,
 		`html body \.ui\.green\.button:not\(\.basic\):hover \{[^}]*box-shadow: inset 0 0 0 2px var\(--fqdn-on-fill, #ffffff\)`,
 		`html body \.ui\.basic\.red\.button:not\(:disabled\):hover \{[^}]*box-shadow: 0 0 0 2px var\(--fqdn-bad, #c81e1e\) inset !important;`,
 	} {
@@ -9290,7 +9675,7 @@ func TestRepaintedButtonsShowFocusAndHover(t *testing.T) {
 		}
 	}
 	out := runNodeScript(t, panelGuardScript)
-	for _, want := range []string{"SEEN dark repainted button focus ring #1678c2 on #121214 ", "SEEN light repainted button focus ring #1678c2 on #fffaf3 ",
+	for _, want := range []string{"SEEN dark keyboard focus outline #4d9de0 on #121214 ", "SEEN light keyboard focus outline #1678c2 on #fffaf3 ",
 		"SEEN dark green button hover ring #ffffff on #1a7f37 "} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the guard does not measure %q", want)

@@ -34,6 +34,8 @@
             --fqdn-owner: #0f7b8a; --fqdn-owner-ring: #858585;
             --fqdn-same-tint: #eef7f0; --fqdn-same-edge: #5b8f69; --fqdn-change-tint: #fff4e5; --fqdn-change-edge: #a8782a;
             --fqdn-menu-head: #262626; --fqdn-go: #1a7f37; --fqdn-hint: #6b6b6b;
+            --fqdn-hover: #595959; --fqdn-focus: #1678c2; --fqdn-ring-on-grey: #595959; --fqdn-focus-edge: #858585;
+            --fqdn-hover-edge: #858585; --fqdn-tint: #eeeeee;
         }
         body.darkTheme {
             --fqdn-ok: #21ba45; --fqdn-warn: #f2711c; --fqdn-bad: #f26d6d; --fqdn-idle: #94959c;
@@ -42,6 +44,8 @@
             --fqdn-owner: #4fb3c0; --fqdn-owner-ring: #8b8b92;
             --fqdn-same-tint: #1d2b21; --fqdn-same-edge: #4f8f5f; --fqdn-change-tint: #33270f; --fqdn-change-edge: #9a7430;
             --fqdn-menu-head: #c4c5ca; --fqdn-hint: #94959c;
+            --fqdn-hover: #b4b4b8; --fqdn-focus: #4d9de0; --fqdn-focus-edge: #8b8b92;
+            --fqdn-hover-edge: #9d9da3; --fqdn-tint: #2e2e34;
         }
         .fqdnSyncBanner {
             background: var(--theme_background, linear-gradient(60deg, #4b5563, #1f2937));
@@ -166,12 +170,6 @@
         .reachChips { display: flex; flex-wrap: wrap; gap: 0.4em; margin: 0.3em 0 0.4em; }
         body .ui.basic.label.reachChip { display: inline-flex; align-items: center; gap: 0.4em; margin: 0; }
         body .ui.basic.label.reachChip > .navDot { margin: 0; }
-        body .pageHeader .rowMenu:focus,
-        body .pageHeader .tplRenameBtn:focus,
-        body .pageHeader .tplRenameSave:focus,
-        body .pageHeader .tplRenameCancel:focus {
-            border: 1px solid var(--button_border_color, #dedede) !important;
-        }
 
         /* The effective whitelist (entries.js): the caption and the filter on
            one line, Adopt and Release at the end of the notes cell. */
@@ -228,8 +226,8 @@
         body .ui.table .entryNotes > .entryActions > .ui.button { margin-left: 0; margin-right: 0; }
         /* The selection (selection.js), the first column of the three
            selectable tables. The hit target is the label filling the cell,
-           40 x 40 px at least; the box in it is Zoraxy's Fomantic fitted
-           checkbox, unrestyled. Every row carries the cell, empty when the
+           40 x 40 px at least; the box in it is a native checkbox the panel
+           draws itself (below). Every row carries the cell, empty when the
            row cannot be selected, so the second column starts at one edge on
            every row. No padding of its own: the label is the cell. */
         html body .ui.table th.selCell, html body .ui.table td.selCell { padding: 0; width: 40px; height: 40px; position: relative; }
@@ -238,19 +236,44 @@
         html body .ui.table th.selCell::before, html body .ui.table td.selCell::before { content: ""; display: block; width: 40px; height: 40px; }
         /* The label fills the whole cell, however tall the row (a static with
            its note, a wrapped address list): a click anywhere in it selects.
-           The box stays in the top 40 px, beside the row's first line. */
-        .selHit {
+           The box is centred across the cell and, down it, on the row's first
+           line, where the row's buttons are: a cell pads 11 px and its line is
+           20 px, so the line's middle is 21 px down and a 16 px box starts at
+           13. The header box is centred in its cell. A disabled row's box
+           (.selOff) sits where an enabled one would. */
+        .selCell > .selOff, .selHit {
             position: absolute; inset: 0;
             display: flex; align-items: flex-start; justify-content: center;
-            min-width: 40px; min-height: 40px; margin: 0; padding-top: 11px; box-sizing: border-box;
-            cursor: pointer; -webkit-user-select: none; user-select: none;
+            min-width: 40px; min-height: 40px; margin: 0; padding-top: 13px; box-sizing: border-box;
+            -webkit-user-select: none; user-select: none;
         }
+        .selHit { cursor: pointer; }
         /* The compact table (the effective whitelist) pads its cells 7 px,
-           not 11: there the box drops by 4 px less to stay on the first
-           line, measured 3.5 px under it on v3.3.5 before. The label still
-           fills the 40 x 40 px cell. */
-        .ui.compact.table .selHit { padding-top: 7.5px; }
-        .selHit .ui.fitted.checkbox .box { cursor: pointer; }
+           not 11: its first line's middle is 17 px down. */
+        .ui.compact.table .selHit, .ui.compact.table .selCell > .selOff { padding-top: 9px; }
+        .ui.table th.selCell > .selHit { align-items: center; padding-top: 0; }
+        /* The box: Fomantic's checkbox was a bright white square on the dark
+           theme (its fill is white on both), and sat at the top of the cell.
+           Drawn here instead, 16 px: an edge in --fqdn-focus-edge on the
+           row's own ground (3.12-5.53 on every ground a row has, both themes),
+           filled with --fqdn-focus when ticked or partly ticked, the tick or
+           the dash stroked in white light and the dark panel's #121214 dark
+           ("selection box tick on its fill", 4.67 / 6.43). Hover darkens the
+           edge (--fqdn-hover); the keyboard's outline is every control's. */
+        html body .ui.table .selCell input.selBox[type="checkbox"] {
+            -webkit-appearance: none; appearance: none; display: block;
+            width: 16px; height: 16px; margin: 0; flex: none; box-sizing: border-box;
+            border: 1.5px solid var(--fqdn-focus-edge, #858585); border-radius: 3px;
+            background: transparent center / 12px 12px no-repeat; cursor: pointer;
+        }
+        html body .ui.table .selCell input.selBox[type="checkbox"]:disabled { opacity: 0.45; cursor: default; }
+        html body .ui.table .selHit:hover input.selBox:not(:disabled) { border-color: var(--fqdn-hover, #595959); }
+        html body .ui.table .selCell input.selBox:checked, html body .ui.table .selCell input.selBox:indeterminate { background-color: var(--fqdn-focus, #1678c2); border-color: var(--fqdn-focus, #1678c2); }
+        html body .ui.table .selCell input.selBox:focus-visible:not(.selPointer) { outline: 2px solid var(--fqdn-focus, #1678c2); outline-offset: 1px; }
+        html body:not(.darkTheme) .selHit input.selBox:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.3l2.5 2.5 5-5.4' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+        html body:not(.darkTheme) .selHit input.selBox:indeterminate { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6h7' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"); }
+        html body.darkTheme .selHit input.selBox:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.3l2.5 2.5 5-5.4' fill='none' stroke='%23121214' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+        html body.darkTheme .selHit input.selBox:indeterminate { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6h7' fill='none' stroke='%23121214' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"); }
         /* The bar: above its table and outside the box that scrolls the table
            sideways, so a narrow frame scrolling the table keeps it in view
            (sticky inside that box did nothing: its containing block was the
@@ -372,13 +395,17 @@
         details.addrs[open] > summary { margin-bottom: 0.45em; }
         /* Zoraxy's dark theme sets .ui.basic.button:focus { border:none }, so a
            clicked (still-focused) button looks borderless. ID specificity wins
-           over that rule and keeps our action buttons outlined on focus. */
-        #discardSettingsBtn:focus,
-        #restoreUnroutableBtn:focus,
-        #refreshBtn:focus,
-        #howtoBtn:focus,
-        #dialogCancelBtn:focus,
-        #prepareRollbackBtn:focus {
+           over that rule and keeps these action buttons outlined on focus, in
+           dark only: in light they have no border at rest, and one drawn on
+           focus grew them by 2 px (measured on v3.3.5). The class-scoped rules that did the same for the ⋯, the
+           caret and the rename buttons lost to darktheme.css in dark and only
+           grew the buttons in light: removed. */
+        body.darkTheme #discardSettingsBtn:focus,
+        body.darkTheme #restoreUnroutableBtn:focus,
+        body.darkTheme #refreshBtn:focus,
+        body.darkTheme #howtoBtn:focus,
+        body.darkTheme #dialogCancelBtn:focus,
+        body.darkTheme #prepareRollbackBtn:focus {
             border: 1px solid var(--button_border_color, #dedede) !important;
         }
         /* Every picker -- the selection dropdowns (selects.js, .fqdnSelect)
@@ -389,9 +416,8 @@
            dropdowns (transparent) and basic buttons on focus, and its
            --button_border_color, which the attach button wore before,
            measures 2.51 dark and 1.35 light; Semantic's light edge is about
-           1.3. The focused picker adds a ring inside it in the measured press
-           colour ("picker focus ring"), since the border no longer changes
-           on focus. [tabindex] lifts the class selectors over darktheme.css's
+           1.3. Its hover, open and keyboard states are the quiet cues of the
+           states block at the end of the sheet. [tabindex] lifts the class selectors over darktheme.css's
            without an id: the dropdowns at (0,4,2) over its (0,3,1); the
            attach button, also .basic, at (0,5,2) over its basic-button
            border, body.darkTheme .ui.basic.button:not(.red) (0,5,1), and at
@@ -406,10 +432,6 @@
             border: 1px solid var(--fqdn-edge, #8a8a8a) !important;
         }
         html body .ui.basic.dropdown.fqdnPicker[tabindex] { box-shadow: none !important; }
-        html body .ui.dropdown.fqdnSelect[tabindex]:focus,
-        html body .ui.basic.dropdown.fqdnPicker[tabindex]:focus {
-            box-shadow: 0 0 0 1px var(--fqdn-press, #1678c2) inset !important;
-        }
         /* Input + Save on one row, both full-bordered siblings.
            Semantic's default .ui.button margin:0 .25em 0 0 (not overridden by
            Zoraxy) would leave Save short of full-width elements — zero it.
@@ -510,10 +532,6 @@
         /* rem, not em: inside a mini button Semantic's .78em header came out
            at 8.6 px, the confirmation question unreadable beside its answers. */
         body .ui.table .rowMenu.ui.dropdown .menu > .header { text-transform: none; white-space: normal; max-width: 22em; font-size: 0.92857143rem; }
-        body .ui.table .rowMenu:focus,
-        body .ui.table .tplToggle:focus {
-            border: 1px solid var(--button_border_color, #dedede) !important;
-        }
         .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
         /* The one dialog (dialog.js). The box is placed in document coordinates
            from the band of the frame the operator can see, so it is absolute,
@@ -601,7 +619,6 @@
            warning banner; >= 3.48). */
         html body .ui.green.button:not(.basic):hover { box-shadow: inset 0 0 0 2px var(--fqdn-on-fill, #ffffff); }
         html body .ui.basic.red.button:not(:disabled):hover { box-shadow: 0 0 0 2px var(--fqdn-bad, #c81e1e) inset !important; }
-        html body .ui.green.button:not(.basic):focus-visible, html body .ui.basic.red.button:focus-visible, html body .ui.button.selAct:focus-visible { outline: 2px solid var(--fqdn-press, #1678c2); outline-offset: 2px; }
         html body:not(.darkTheme) .ui.basic.green.button:not(:disabled) { color: var(--fqdn-ok, #1a7f37) !important; box-shadow: 0 0 0 1px var(--fqdn-ok, #1a7f37) inset !important; }
         html body:not(.darkTheme) .ui.selection.dropdown > .default.text { color: var(--fqdn-hint, #6b6b6b); }
         html body:not(.darkTheme) input[type="text"]:not([readonly]):not([hidden])::placeholder, html body:not(.darkTheme) textarea:not([readonly]):not([hidden]):not([disabled])::placeholder { color: var(--fqdn-hint, #6b6b6b); }
@@ -735,12 +752,144 @@
             .fqdnSidebar:not(.navOpenTemplates) .navTemplatesExtra,
             .fqdnSidebar .navSettingsBlock { display: none; }
         }
+        /* The tables' separators in dark: Fomantic draws a cell's top and
+           left edges in rgba(34,36,38,.1), measured invisible on the dark cell
+           (#2a2a2d) and the dark header (#202024), so the body had neither row
+           nor column lines; darktheme.css does not repaint them. They follow
+           Zoraxy's own palette, --divider_color (#3e3e42 on v3.3.5 and
+           v3.3.6-rc1): decoration, so no 3:1 is asked
+           (1.34 on the cell, 1.52 on the header, annotated). Colour only: no row grows. Light
+           keeps Fomantic's. */
+        html body.darkTheme .ui.table > tbody > tr > td { border-top-color: var(--divider_color, #3e3e42); }
+        html body.darkTheme .ui.celled.table > thead > tr > th, html body.darkTheme .ui.celled.table > tbody > tr > td { border-left-color: var(--divider_color, #3e3e42); }
+        html body.darkTheme .ui.table > thead > tr > th { border-bottom-color: var(--divider_color, #3e3e42); }
         /* Crisper dividers in dark (native plain .ui.divider falls back to a faint line) */
         body.darkTheme .ui.divider { border-top-color: var(--divider_color, #3e3e42) !important; }
         /* The divider before a picker's New template…: Semantic's
            rgba(34, 36, 38, 0.1) vanishes on the dark menu, whose items
            Zoraxy separates with --divider_color; the divider takes it too. */
         body .ui.dropdown.fqdnSelect .menu > .divider { border-top-color: var(--divider_color, rgba(34, 36, 38, 0.15)); }
+
+        /* --- Interactive states (the states audit, 20/12/2026, Zoraxy v3.3.5,
+           both themes, measured in the browser as the change of each pixel
+           between the control at rest and in the state: a cue counts when it
+           changes its pixels by 3:1 or more, WCAG 1.4.11 / 2.4.13).
+           Measured before, and fixed here:
+           - hover on every basic button, picker, tab, sidebar item and menu
+             item: Fomantic's cues are tints and a darker edge, 1.0-2.9 on
+             white, and in dark darktheme.css's hover (the panel's own
+             #121214 under the button, opacity .8) measured 1.02-1.56;
+           - an open menu's trigger: Fomantic marks it .active and nothing
+             else draws it, and in dark the focused trigger lost its border
+             (darktheme.css's basic-button :focus takes it off), so a ⋯ whose
+             menu was open read as a plain glyph once the pointer left it;
+           - a menu's items: Fomantic's hover and keyboard .selected are
+             rgba(0,0,0,.05) and .03, 1.36 / 1.34 on white and 1.02 on the
+             dark menu (dark hover only read through the lighter fill of a
+             nested hint: no cue on a one-line item);
+           - keyboard focus on a basic button in light (Fomantic's edge goes
+             from .15 to .35 black: 2.02-2.2) and on a checkbox (1.23 light,
+             1.02 dark); a field's focus border (#8a8a8a to the press blue,
+             1.35 light; #555 to #5583ee, 2.09 dark).
+           The cues, quiet (the first round, reviewed: rings of
+           2px on every hover, a blue box around the keyboard's menu item and
+           a double frame on the open ⋯ read as far too loud): a hovered or
+           open trigger darkens its 1px edge over a light tint, a picker its
+           border; the one current menu item (the pointer's, which app.js makes
+           the keyboard's .selected too) has the tint and a 3px bar; keyboard
+           focus alone draws one 2px outline, 1px out. Measured by
+           TestPanelColoursPassContrast against the grounds and the tint.
+           Left as Zoraxy paints them, annotated: darktheme.css's hover
+           opacity .8 on basic buttons, its #555555 border at rest, and its
+           focus rule that takes that border off (a focused button outside a
+           table is 2px smaller in dark). */
+        /* Triggers (basic buttons, the ⋯, One rule…): hover and open. In
+           light Fomantic draws a basic button's edge as an inset shadow; in
+           dark darktheme.css draws a 1px border, which this repaints in the
+           measured edge (the open ⋯ is focused, where darktheme.css takes the
+           border off: put back at the same 1px, so nothing moves). The
+           segments and the pickers have their own. */
+        html body:not(.darkTheme) .ui.basic.button:not(.red):not(.green):not(.fqdnPicker):not(.entriesFilter > *):not(:disabled):hover,
+        html body:not(.darkTheme) .ui.basic.button.rowMenu.active,
+        html body:not(.darkTheme) .ui.basic.button:not(.tplToggle):not(.fqdnPicker)[aria-expanded="true"] {
+            box-shadow: inset 0 0 0 1px var(--fqdn-hover-edge, #858585) !important;
+            background-color: var(--fqdn-tint, #eeeeee) !important;
+        }
+        html body.darkTheme .ui.basic.button:not(.red):not(.fqdnPicker):not(.entriesFilter > *):not(:disabled):hover,
+        html body.darkTheme .ui.basic.button.rowMenu.active,
+        html body.darkTheme .ui.basic.button:not(.tplToggle):not(.fqdnPicker)[aria-expanded="true"] {
+            border: 1px solid var(--fqdn-hover-edge, #858585) !important;
+            box-shadow: none !important;
+            background-color: var(--fqdn-tint, #eeeeee) !important;
+        }
+        /* A plain (grey) Fomantic button keeps its #e0e1e2 fill on both
+           themes, which Fomantic darkens on hover: a 1px edge serves both. */
+        html body .ui.button:not(.basic):not(.green):not(.blue):not(.red):not(:disabled):hover {
+            box-shadow: inset 0 0 0 1px var(--fqdn-ring-on-grey, #595959) !important;
+        }
+        html body:not(.darkTheme) .ui.basic.green.button:not(:disabled):hover { box-shadow: 0 0 0 2px var(--fqdn-ok, #1a7f37) inset !important; background-color: var(--fqdn-tint, #eeeeee) !important; }
+        /* The segmented control keeps its separators under the edge. */
+        html body .ui.buttons.entriesFilter > .ui.button:not(.blue):hover {
+            box-shadow: -1px -1px 0 0 var(--fqdn-edge, #8a8a8a), inset 0 0 0 1px var(--fqdn-hover-edge, #858585) !important;
+            background-color: var(--fqdn-tint, #eeeeee) !important;
+        }
+        /* The pickers: their measured edge darkens over the tint, on hover and
+           while open. */
+        html body .ui.basic.dropdown.button.fqdnPicker[tabindex]:hover,
+        html body .ui.basic.dropdown.button.fqdnPicker.active[tabindex],
+        html body .ui.selection.dropdown.fqdnSelect[tabindex]:hover,
+        html body .ui.selection.dropdown.fqdnSelect.active[tabindex] {
+            border-color: var(--fqdn-hover, #595959) !important;
+            background-color: var(--fqdn-tint, #eeeeee) !important;
+        }
+        /* darktheme.css takes a focused basic button's border off
+           (body.darkTheme .ui.basic.button:focus, important), left as Zoraxy
+           draws it: a button clicked and left (focused, the pointer gone)
+           wears an inset edge instead, measured on every ground a button
+           stands on. An open trigger has its border back, above. */
+        html body.darkTheme .ui.basic.button:not(.red):not(.fqdnPicker):not(.active):not([aria-expanded="true"]):focus:not(:hover) { box-shadow: inset 0 0 0 1px var(--fqdn-focus-edge, #858585); }
+        /* The keyboard's one outline, on every button and picker, never on a
+           mouse click (:focus-visible). */
+        html body .ui.button:not(.entriesFilter > *):not(.disabled):focus-visible,
+        html body .ui.dropdown.button.rowMenu:focus-visible,
+        html body .ui.basic.dropdown.fqdnPicker[tabindex]:focus-visible,
+        html body .ui.dropdown.fqdnSelect[tabindex]:focus-visible {
+            outline: 2px solid var(--fqdn-focus, #1678c2); outline-offset: 1px;
+        }
+        /* Menu items: one current item, the tint and a 3px bar. The pointer's
+           item is the keyboard's .selected too (app.js), so it is only ever
+           one. The tint is important against darktheme.css's own hover fill
+           of a selection menu's items, (0,6,1). */
+        html body .ui.dropdown .menu > .item.item:not(.disabled):not(.active):hover,
+        html body .ui.dropdown .menu > .item.item:not(.active).selected,
+        html body:not(.darkTheme) .ui.dropdown .menu > .item.active:hover,
+        html body:not(.darkTheme) .ui.dropdown .menu > .item.active.selected {
+            background-color: var(--fqdn-tint, #eeeeee) !important;
+            box-shadow: inset 3px 0 0 var(--fqdn-focus, #1678c2);
+        }
+        /* A dark selection menu's current item is darktheme.css's
+           --theme_highlight fill (#5583ee), kept: the bar takes the item's
+           white ink there (the focus blue measures 1.6 on it). */
+        html body.darkTheme .ui.selection.dropdown .menu > .item.active:hover,
+        html body.darkTheme .ui.selection.dropdown .menu > .item.active.selected { box-shadow: inset 3px 0 0 var(--fqdn-on-fill, #ffffff); }
+        /* Sidebar items, the same bar; the selected one is main.css's
+           gradient, left as it is. */
+        html body .fqdnSidebar .ui.menu a.item:not(.active):hover { box-shadow: inset 3px 0 0 var(--fqdn-focus, #1678c2); }
+        /* Tabs and the compact switcher: a line under the hovered item, and
+           under a switcher item whose list is open. */
+        html body .ui.secondary.pointing.menu > .item:not(.active):hover,
+        html body .ui.secondary.pointing.menu.navSwitch > .item[aria-expanded="true"] {
+            box-shadow: inset 0 -2px 0 var(--fqdn-hover, #595959);
+        }
+        /* Fields: a second pixel of the focus colour inside the border. */
+        html body .ui.form input:not([type="checkbox"]):not([readonly]):focus,
+        html body .ui.form textarea:not([readonly]):focus { box-shadow: inset 0 0 0 1px var(--fqdn-focus, #1678c2) !important; }
+        html body .ui.form .settingField.settingDirty input:focus,
+        html body .ui.form .settingField.settingDirty textarea:focus { box-shadow: 0 0 0 2px var(--fqdn-dirty, #e06c00), inset 0 0 0 1px var(--fqdn-focus, #1678c2) !important; }
+        /* Links: underlined on hover; Clear, underlined already, thickens. */
+        html body a[href]:not(.item):not(.ui):not([role="button"]):hover { text-decoration: underline; }
+        html body .selBar a.selClear[href][role="button"]:hover { text-decoration-thickness: 2px; }
+        body .reachChips > a.ui.basic.label.reachChip:hover { box-shadow: inset 0 0 0 1px var(--fqdn-hover, #595959) !important; }
     </style>
 </head>
 <body>

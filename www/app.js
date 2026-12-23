@@ -383,6 +383,13 @@ function saveNoteEdit($row) {
     }, "Saving the note failed", () => { noteSaving = false; });
 }
 
+// One current item in a menu: the item under the pointer becomes the one
+// the keyboard's arrows move from (Fomantic's .selected), so the menu never
+// shows two items as current.
+$(document).on("mouseenter", ".ui.dropdown > .menu > .item:not(.disabled)", function () {
+    $(this).addClass("selected").siblings(".item.selected").removeClass("selected");
+});
+
 // Each row's ⋯ is a Semantic dropdown. Every item closes it: Remove and
 // Detach ask in the panel's dialog (rowMenuPick), never inside the menu.
 function initRowMenus($t) {
@@ -776,11 +783,23 @@ function populateAttachDropdown(choices, pageKind) {
         // A button that opens a menu: picking an item attaches it at once, and
         // the button keeps its own label (a custom action replaces Semantic's,
         // which would write the item's text into the button).
+        // The dialog an attach opens gives the focus back to the picker on
+        // Cancel or Confirm; opening on focus reopened the menu then.
+        // Off, as on the row menus and the selects;
+        // Enter and Space open it from the keyboard, ArrowDown still does.
+        $("#attachSelect").on("keydown", function (ev) {
+            if ((ev.key === "Enter" || ev.key === " ") && !$(this).hasClass("visible")) {
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+                $(this).dropdown("show");
+            }
+        });
         $("#attachSelect").dropdown({
             action: function (text, value) {
                 $("#attachSelect").dropdown("hide");
                 attachChoice(value);
             },
+            showOnFocus: false,
         });
         attachDropdownReady = true;
     } else {
@@ -2242,7 +2261,11 @@ $(function () {
         const focusKey = $hit.find("input").attr("data-focus");
         redrawSelection(table);
         focusSelBox(focusKey);
+        // Chrome counts that scripted focus as :focus-visible; a pointer's
+        // click shows no keyboard outline (index.html), until the next key.
+        if (ev.detail > 0) $(document.activeElement).filter("input.selBox").addClass("selPointer");
     });
+    $(document).on("keydown", "input.selPointer", function () { $(this).removeClass("selPointer"); });
     $(document).on("click", ".selClear", function (ev) {
         ev.preventDefault();
         clearSelection($(this).attr("data-sel"), true);

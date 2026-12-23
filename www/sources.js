@@ -337,7 +337,7 @@ function detachDialog(name, owner) {
 function rowMenuHTML(row) {
     const label = (row.kind === "template" || row.kind === "templatePage" ? "template " : "") + row.name;
     return '<div class="ui icon basic mini floating dropdown button rowMenu" tabindex="0" role="button" aria-haspopup="true"' +
-        ' aria-label="Actions for ' + srcEsc(label) + '" title="Actions"' +
+        ' aria-label="Actions for ' + srcEsc(label) + '"' +
         ' data-focus="menu:' + srcEsc(row.kind + ":" + row.value) + '"' +
         ' data-kind="' + srcEsc(row.kind) + '" data-value="' + srcEsc(row.value) + '" data-name="' + srcEsc(row.name) + '"' +
         (row.missing ? ' data-missing="true"' : "") + ">" +

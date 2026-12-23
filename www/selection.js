@@ -86,8 +86,8 @@ const selEsc = s => ((typeof module !== "undefined" && module.exports) ? require
 // nest in the hit label). It needs no Semantic JS: app.js's one click handler
 // on .selHit decides, and the redraw paints the state.
 function selBoxHTML(table, focusKey, ariaLabel, attrs) {
-    return '<span class="ui fitted checkbox"><input type="checkbox" data-focus="sel:' + selEsc(table) + ":" + selEsc(focusKey) +
-        '" aria-label="' + selEsc(ariaLabel) + '"' + attrs + '><span class="box"></span></span>';
+    return '<input type="checkbox" class="selBox" data-focus="sel:' + selEsc(table) + ":" + selEsc(focusKey) +
+        '" aria-label="' + selEsc(ariaLabel) + '"' + attrs + ">";
 }
 
 // The first cell of a row: a label filling the cell around the box, the hit
