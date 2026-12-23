@@ -213,8 +213,8 @@ function refsParams(refs) {
     return { fqdns: JSON.stringify(r.fqdns || []), providers: JSON.stringify(r.providers || []), statics: JSON.stringify(r.statics || []) };
 }
 
-// The sources a dialog acts on, one per line with its kind and, for a
-// static, its note.
+// The sources a dialog acts on, one per line with its kind and its
+// note, if it has one.
 function sourceListHTML(sources) {
     return '<ul class="copyItems">' + (sources || []).map(s =>
         '<li><span class="muted">' + cpEsc(SRC_KIND[s.kind] || s.kind) + "</span> " + cpEsc(s.name) +
@@ -363,9 +363,13 @@ function removeDialog(sources, owner) {
 
 // --- absorbing the sources a template already brings ----------------------------
 
+// A source in a list of notes that differ: its kind and value, since one
+// value may be of two kinds only by accident and never the same source.
+function noteKey(d) { return d.kind + ":" + d.value; }
+
 // The owner's own sources the template already brings (dups, SourceRefs from
 // the attach preview or api/template/duplicates) under one box, ticked: the
-// whitelist does not change, the own list only gets shorter. The statics it
+// whitelist does not change, the own list only gets shorter. The sources it
 // brings under another note (noteDiffers) are listed apart, each with both
 // notes and its own box, unticked: removing one here makes the template's
 // note the one shown. listed: the plain duplicates are already listed above
@@ -374,8 +378,8 @@ function removeDialog(sources, owner) {
 function absorbHTML(dups, noteDiffers, ctx) {
     const c = ctx || {};
     const nd = noteDiffers || [];
-    const apart = new Set(nd.map(d => d.cidr));
-    const plain = (dups || []).filter(d => !(d.kind === "static" && apart.has(d.value)));
+    const apart = new Set(nd.map(noteKey));
+    const plain = (dups || []).filter(d => !apart.has(noteKey(d)));
     if (plain.length === 0 && nd.length === 0) return "";
     let html = '<div class="absorbChoices">';
     if (plain.length > 0) {
@@ -385,9 +389,9 @@ function absorbHTML(dups, noteDiffers, ctx) {
         if (!c.listed) html += sourceListHTML(plain.map(d => dupSource(d, c)));
     }
     if (nd.length > 0) {
-        html += "<div>Statics " + cpEsc(c.templateName) + " brings under another note: removed here, its note is the one shown.</div>" +
-            nd.map(d => '<label class="absorbChoice"><input type="checkbox" class="absorbNote" data-cidr="' + cpEsc(d.cidr) + '"' +
-                ' data-focus="absorb:note:' + cpEsc(d.cidr) + '"> ' + cpEsc(d.cidr) +
+        html += "<div>Sources " + cpEsc(c.templateName) + " brings under another note: removed here, its note is the one shown.</div>" +
+            nd.map(d => '<label class="absorbChoice"><input type="checkbox" class="absorbNote" data-key="' + cpEsc(noteKey(d)) + '"' +
+                ' data-focus="absorb:note:' + cpEsc(noteKey(d)) + '"> ' + cpEsc(d.value) +
                 ' <span class="muted">here «' + cpEsc(d.own_note) + "», in the template «" + cpEsc(d.template_note) + "»</span></label>").join("");
     }
     return html + '<p class="muted">The whitelist stays the same either way.</p></div>';
@@ -400,12 +404,12 @@ function dupSource(d, ctx) {
 }
 
 // What the confirmation absorbs: the plain duplicates when their box is
-// ticked, and each static with another note whose own box is (ticked, its
-// cidrs).
+// ticked, and each source with another note whose own box is (ticked, their
+// noteKeys).
 function absorbRefs(dups, noteDiffers, allTicked, ticked) {
-    const apart = new Set((noteDiffers || []).map(d => d.cidr));
+    const apart = new Set((noteDiffers || []).map(noteKey));
     const pick = new Set(ticked || []);
-    const chosen = (dups || []).filter(d => (d.kind === "static" && apart.has(d.value)) ? pick.has(d.value) : !!allTicked);
+    const chosen = (dups || []).filter(d => apart.has(noteKey(d)) ? pick.has(noteKey(d)) : !!allTicked);
     return sourceRefs(chosen);
 }
 
@@ -437,7 +441,7 @@ function pickItems(report, opts) {
     const listOf = (set, kind) => {
         const s = set || {};
         if (kind === "template") return (s.templates || []).map(v => ({ value: v, text: name(o.templateName, v), note: "" }));
-        if (kind === "fqdn") return (s.fqdns || []).map(v => ({ value: v, text: v, note: "" }));
+        if (kind === "fqdn") return (s.fqdns || []).map(f => ({ value: f.name, text: f.name, note: f.note || "" }));
         if (kind === "provider") return (s.providers || []).map(v => ({ value: v, text: name(o.providerName, v), note: "" }));
         return (s.static || []).map(e => ({ value: e.cidr, text: e.cidr, note: e.note || "" }));
     };

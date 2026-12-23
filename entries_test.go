@@ -241,7 +241,7 @@ func TestAnalyseOrdersTwoSpellingsStably(t *testing.T) {
 // findings that need a desired set are or are not there.
 func TestAnalyseReportsItsState(t *testing.T) {
 	ips := []WhitelistEntry{ipEntry("203.0.113.7/32", MarkerPrefix+"x.example.com")}
-	withSources := RuleConfig{FQDNs: []string{"x.example.com"}}
+	withSources := RuleConfig{FQDNs: fq("x.example.com")}
 	for _, tc := range []struct {
 		name string
 		res  *ReconcileResult
@@ -292,7 +292,7 @@ func viewOf(t *testing.T, cfg *Config, rule RuleConfig, ips []WhitelistEntry, re
 
 func TestAnalyseNamesWhoWantsAnEntryNow(t *testing.T) {
 	cfg := &Config{}
-	rule := RuleConfig{FQDNs: []string{"home.example.com"}, Providers: []string{"cloudflare"}, Static: []StaticEntry{{CIDR: "10.0.0.1"}}}
+	rule := RuleConfig{FQDNs: fq("home.example.com"), Providers: []string{"cloudflare"}, Static: []StaticEntry{{CIDR: "10.0.0.1"}}}
 	res := &ReconcileResult{Desired: map[string]string{
 		"203.0.113.7/32":  "home.example.com",
 		"173.245.48.0/20": "cloudflare",
@@ -331,10 +331,10 @@ func TestAnalyseNamesWhoWantsAnEntryNow(t *testing.T) {
 
 func TestAnalyseShowsTemplatePaths(t *testing.T) {
 	cfg := &Config{Templates: []TemplateConfig{
-		{ID: "t_l", Name: "Lavoro", Templates: []string{"t_a"}, FQDNs: []string{"l.example.com"}},
-		{ID: "t_a", Name: "Lavoro Amm", FQDNs: []string{"amm.example.com", "both.example.com"}},
+		{ID: "t_l", Name: "Lavoro", Templates: []string{"t_a"}, FQDNs: fq("l.example.com")},
+		{ID: "t_a", Name: "Lavoro Amm", FQDNs: fq("amm.example.com", "both.example.com")},
 	}}
-	rule := RuleConfig{Templates: []string{"t_l"}, FQDNs: []string{"both.example.com"}}
+	rule := RuleConfig{Templates: []string{"t_l"}, FQDNs: fq("both.example.com")}
 	res := &ReconcileResult{Desired: map[string]string{
 		"203.0.113.1/32": "amm.example.com", "203.0.113.2/32": "both.example.com", "203.0.113.3/32": "l.example.com",
 	}}
@@ -355,7 +355,7 @@ func TestAnalyseShowsTemplatePaths(t *testing.T) {
 
 // A rule whose sources all come from templates is not "without sources".
 func TestAnalyseDecidesNoSourcesOnTheEffectiveRule(t *testing.T) {
-	cfg := &Config{Templates: []TemplateConfig{{ID: "t_a", Name: "A", FQDNs: []string{"a.example.com"}}}}
+	cfg := &Config{Templates: []TemplateConfig{{ID: "t_a", Name: "A", FQDNs: fq("a.example.com")}}}
 	if v := viewOf(t, cfg, RuleConfig{Templates: []string{"t_a"}}, nil, nil); v.State != StateBeforeFirstCycle {
 		t.Errorf("state = %q, want before_first_cycle", v.State)
 	}
@@ -368,8 +368,8 @@ func TestAnalyseDecidesNoSourcesOnTheEffectiveRule(t *testing.T) {
 // source that does, the view carries the owner's own paths beside the
 // wanting source's, so the panel can say how the owner reaches the rule.
 func TestAnalyseCarriesTheOwnersOwnPaths(t *testing.T) {
-	cfg := &Config{Templates: []TemplateConfig{{ID: "t_aaaaaaaaaa", Name: "Lavoro", FQDNs: []string{"tpl.example.com"}}}}
-	rule := RuleConfig{FQDNs: []string{"home.example.com"}, Templates: []string{"t_aaaaaaaaaa"}}
+	cfg := &Config{Templates: []TemplateConfig{{ID: "t_aaaaaaaaaa", Name: "Lavoro", FQDNs: fq("tpl.example.com")}}}
+	rule := RuleConfig{FQDNs: fq("home.example.com"), Templates: []string{"t_aaaaaaaaaa"}}
 	res := &ReconcileResult{Desired: map[string]string{"203.0.113.7/32": "home.example.com", "203.0.113.8/32": "home.example.com"}}
 	ips := []WhitelistEntry{
 		ipEntry("203.0.113.7/32", MarkerPrefix+"tpl.example.com"),

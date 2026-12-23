@@ -31,7 +31,7 @@ type ExportRule struct {
 	RuleID    string        `json:"rule_id"`
 	Name      string        `json:"name"`
 	Templates []string      `json:"templates"`
-	FQDNs     []string      `json:"fqdns"`
+	FQDNs     []FQDNEntry   `json:"fqdns"`
 	Providers []string      `json:"providers"`
 	Static    []StaticEntry `json:"static"`
 }
@@ -66,7 +66,7 @@ func cloneTemplate(t TemplateConfig) TemplateConfig {
 		ID:        t.ID,
 		Name:      t.Name,
 		Templates: cloneStrings(t.Templates),
-		FQDNs:     cloneStrings(t.FQDNs),
+		FQDNs:     cloneFQDNs(t.FQDNs),
 		Providers: cloneStrings(t.Providers),
 		Static:    cloneStatics(t.Static),
 	}
@@ -116,7 +116,7 @@ func exportRule(r RuleConfig, name string) ExportRule {
 		RuleID:    r.RuleID,
 		Name:      name,
 		Templates: cloneStrings(r.Templates),
-		FQDNs:     cloneStrings(r.FQDNs),
+		FQDNs:     cloneFQDNs(r.FQDNs),
 		Providers: cloneStrings(r.Providers),
 		Static:    cloneStatics(r.Static),
 	}

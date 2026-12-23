@@ -128,7 +128,7 @@ test("unpacking a template everywhere leaves both rules' whitelists as they were
     const shared = (await k.post("/api/template/create", { name: "Shared" })).id;
     await k.previewAndApply("/api/source/add", "source_add",
         { template_id: shared, kind: "static", value: "10.50.0.0/24", note: "Lab & bench" });
-    await k.previewAndApply("/api/source/add", "source_add", { template_id: shared, kind: "fqdn", value: SHARED_FQDN });
+    await k.previewAndApply("/api/source/add", "source_add", { template_id: shared, kind: "fqdn", value: SHARED_FQDN, note: "Lab gateway" });
     for (const r of [C, D]) await k.previewAndApply("/api/template/attach", "attach", { rule_id: r, id: shared });
     await k.cycle();
 
@@ -148,7 +148,7 @@ test("unpacking a template everywhere leaves both rules' whitelists as they were
     for (const r of [C, D]) {
         const rs = st.rules.find(x => x.rule_id === r);
         assert.deepStrictEqual(rs.templates || [], [], `${r} still refers to the template`);
-        assert.ok((rs.fqdns || []).includes(SHARED_FQDN), `${r} did not receive the FQDN`);
+        assert.deepStrictEqual(rs.fqdns, [{ name: SHARED_FQDN, note: "Lab gateway" }], `${r} did not receive the FQDN with its note`);
         assert.ok((rs.static || []).some(s => s.cidr === "10.50.0.0/24" && s.note === "Lab & bench"),
             `${r} did not receive the static with its note`);
     }
@@ -160,6 +160,20 @@ test("unpacking a template everywhere leaves both rules' whitelists as they were
         assert.deepStrictEqual(result.Removed || [], [], `the cycle after the unpack removed from ${r}`);
         assert.deepStrictEqual(sorted(await zx.whitelist(r)), listings[r], `${r}'s whitelist changed across the unpack`);
     }
+});
+
+test("copying a rule's sources carries an FQDN's note, and the target keeps its own", opts, async () => {
+    const [A, B] = [await fresh("src"), await fresh("dst")];
+    const both = "both.copy.test";
+    for (const [rule_id, value, note] of [[A, SHARED_FQDN, "Lab gateway"], [A, both, "theirs"], [B, both, "ours"]]) {
+        await k.post("/api/fqdn/add", { rule_id, fqdn: value, note });
+    }
+    const { preview } = await k.previewAndApply("/api/copy/sources", "copy_sources", { from_rule: A, rule_id: B });
+    assert.deepStrictEqual(preview.copy.added.fqdns, [{ name: SHARED_FQDN, note: "Lab gateway" }]);
+    assert.deepStrictEqual(preview.copy.note_conflicts, [{ kind: "fqdn", value: both, kept: "ours", discarded: "theirs" }]);
+    assert.deepStrictEqual((await ruleState(B)).fqdns, [{ name: both, note: "ours" }, { name: SHARED_FQDN, note: "Lab gateway" }]);
+    await k.cycle();
+    assert.deepStrictEqual(await comments(B, "10.52.0.1/32"), [`fqdn-sync:${SHARED_FQDN}`], "the note reached Zoraxy's comment");
 });
 
 test("save as template takes the rule's sources and manual entries, and attaching it brings them to another rule", opts, async () => {

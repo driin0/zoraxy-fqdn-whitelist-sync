@@ -114,7 +114,7 @@ func newFakeClient() *fakeClient {
 func TestReconcileAddsNewResolvedIP(t *testing.T) {
 	client := newFakeClient()
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.113.7"}}}
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if !reflect.DeepEqual(res.Added, []string{"203.0.113.7/32"}) {
 		t.Errorf("added = %v, want [203.0.113.7/32]", res.Added)
@@ -130,7 +130,7 @@ func TestReconcileRemovesStaleManagedIP(t *testing.T) {
 		{EntryType: 1, IP: "203.0.113.7", Comment: "fqdn-sync:a.example.com"},
 	}
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.113.9"}}}
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if !reflect.DeepEqual(res.Added, []string{"203.0.113.9/32"}) {
 		t.Errorf("added = %v, want [203.0.113.9/32]", res.Added)
@@ -147,7 +147,7 @@ func TestReconcileNeverTouchesUnmanagedEntries(t *testing.T) {
 		{EntryType: 1, IP: "192.168.1.0/24", Comment: ""},
 	}
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.113.7"}}}
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if len(res.Removed) != 0 {
 		t.Errorf("removed = %v, want none (static entries must be untouched)", res.Removed)
@@ -163,7 +163,7 @@ func TestReconcileFailClosedRemovesIPWhenResolutionFails(t *testing.T) {
 		{EntryType: 1, IP: "203.0.113.7", Comment: "fqdn-sync:a.example.com"},
 	}
 	resolver := &fakeResolver{fail: map[string]bool{"a.example.com": true}}
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if !reflect.DeepEqual(res.Removed, []string{"203.0.113.7"}) {
 		t.Errorf("removed = %v, want [203.0.113.7] (fail-closed)", res.Removed)
@@ -183,7 +183,7 @@ func TestReconcileIsolatesFailingFQDN(t *testing.T) {
 		m:    map[string][]string{"b.example.com": {"198.51.100.2"}},
 		fail: map[string]bool{"a.example.com": true},
 	}
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com", "b.example.com"}})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com", "b.example.com")})
 
 	if !reflect.DeepEqual(res.Removed, []string{"203.0.113.7/32"}) {
 		t.Errorf("removed = %v, want only a's IP", res.Removed)
@@ -199,7 +199,7 @@ func TestReconcileNoOpWhenStable(t *testing.T) {
 		{EntryType: 1, IP: "203.0.113.7/32", Comment: "fqdn-sync:a.example.com"},
 	}
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.113.7"}}}
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if len(res.Added) != 0 || len(res.Removed) != 0 {
 		t.Errorf("added=%v removed=%v, want no changes", res.Added, res.Removed)
@@ -215,7 +215,7 @@ func TestReconcileDedupsSharedIP(t *testing.T) {
 		"a.example.com": {"203.0.113.7"},
 		"b.example.com": {"203.0.113.7"},
 	}}
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com", "b.example.com"}})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com", "b.example.com")})
 
 	if !reflect.DeepEqual(res.Added, []string{"203.0.113.7/32"}) {
 		t.Errorf("added = %v, want single [203.0.113.7/32]", res.Added)
@@ -231,7 +231,7 @@ func TestReconcileDoesNotClobberCollidingAdminIP(t *testing.T) {
 		{EntryType: 1, IP: "203.0.113.7", Comment: "static office server"},
 	}
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.113.7"}}}
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if len(res.Added) != 0 {
 		t.Errorf("added = %v, want none (admin IP already present)", res.Added)
@@ -270,8 +270,8 @@ func TestReconcileAllHandlesMultipleRulesIndependently(t *testing.T) {
 	cfg := &Config{
 		IntervalSeconds: 300,
 		Rules: []RuleConfig{
-			{RuleID: "default", FQDNs: []string{"a.example.com"}},
-			{RuleID: "admin", FQDNs: []string{"c.example.com"}},
+			{RuleID: "default", FQDNs: fq("a.example.com")},
+			{RuleID: "admin", FQDNs: fq("c.example.com")},
 		},
 	}
 	results := NewReconciler(client, resolver, 0).All(cfg, false)
@@ -291,7 +291,7 @@ func TestReconcileWritesIPv4AsCIDR(t *testing.T) {
 	client := newFakeClient()
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.113.7"}}}
 
-	NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if !reflect.DeepEqual(client.added, []string{"203.0.113.7/32"}) {
 		t.Errorf("added = %v, want [203.0.113.7/32] — a bare IPv4 relies on wildcard matching only", client.added)
@@ -302,7 +302,7 @@ func TestReconcileWritesIPv6AsCIDR(t *testing.T) {
 	client := newFakeClient()
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"2001:db8::1"}}}
 
-	NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if !reflect.DeepEqual(client.added, []string{"2001:db8::1/128"}) {
 		t.Errorf("added = %v, want [2001:db8::1/128] — Zoraxy never matches a bare IPv6", client.added)
@@ -319,7 +319,7 @@ func TestReconcileMigratesBareManagedEntryToCIDR(t *testing.T) {
 	}
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.113.7"}}}
 
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if !reflect.DeepEqual(res.Added, []string{"203.0.113.7/32"}) {
 		t.Errorf("Added = %v, want [203.0.113.7/32]", res.Added)
@@ -339,7 +339,7 @@ func TestReconcileLeavesExistingCIDREntryAlone(t *testing.T) {
 	}
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.113.7"}}}
 
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if len(res.Added) != 0 || len(res.Removed) != 0 {
 		t.Errorf("Added = %v, Removed = %v, want no churn on an already-correct entry", res.Added, res.Removed)
@@ -360,7 +360,7 @@ func TestReconcileDropsBareDuplicateOfAdminCIDREntry(t *testing.T) {
 		"host.example.com": {"1.2.3.4"},
 	}}
 
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"host.example.com"}})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("host.example.com")})
 
 	if len(res.Added) != 0 {
 		t.Errorf("Added = %v, want none — the address is already authorised by the admin entry", res.Added)
@@ -397,7 +397,7 @@ func TestGraceKeepsLastKnownIPsWhileWindowIsOpen(t *testing.T) {
 	}
 	clock := time.Unix(1_700_000_000, 0)
 	r := graceReconciler(client, &failingResolver{err: networkErr()}, time.Hour, &clock)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}
 
 	r.Rule(rule) // first failure starts the window
 	clock = clock.Add(30 * time.Minute)
@@ -421,7 +421,7 @@ func TestGraceExpiresAndFailsClosed(t *testing.T) {
 	}
 	clock := time.Unix(1_700_000_000, 0)
 	r := graceReconciler(client, &failingResolver{err: networkErr()}, time.Hour, &clock)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}
 
 	r.Rule(rule)
 	clock = clock.Add(61 * time.Minute)
@@ -440,7 +440,7 @@ func TestNameNotFoundRemovesImmediatelyDespiteGrace(t *testing.T) {
 	clock := time.Unix(1_700_000_000, 0)
 	r := graceReconciler(client, &failingResolver{err: notFoundErr()}, 24*time.Hour, &clock)
 
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if !reflect.DeepEqual(res.Removed, []string{"203.0.113.7/32"}) {
 		t.Errorf("Removed = %v, want immediate removal — the record is gone, not unknown", res.Removed)
@@ -455,7 +455,7 @@ func TestSuccessResetsTheGraceWindow(t *testing.T) {
 	clock := time.Unix(1_700_000_000, 0)
 	flaky := &swappableResolver{inner: &failingResolver{err: networkErr()}}
 	r := graceReconciler(client, flaky, time.Hour, &clock)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}
 
 	r.Rule(rule)                        // failure at T
 	clock = clock.Add(50 * time.Minute) // still inside the window
@@ -512,7 +512,7 @@ func TestGraceMessageIsHonestWhenFQDNOwnsNoEntries(t *testing.T) {
 	}
 	r := graceReconciler(client, resolver, time.Hour, &clock)
 
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com", "b.example.com"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com", "b.example.com")})
 
 	msg := errorMentioning(res.Errors, "b.example.com")
 	if msg == "" {
@@ -535,8 +535,8 @@ func TestRemovingFQDNFromConfigForgetsItsFailureWindow(t *testing.T) {
 	clock := time.Unix(1_700_000_000, 0)
 	r := graceReconciler(client, &failingResolver{err: networkErr()}, time.Hour, &clock)
 
-	with := &Config{Rules: []RuleConfig{{RuleID: "default", FQDNs: []string{"a.example.com"}}}}
-	without := &Config{Rules: []RuleConfig{{RuleID: "default", FQDNs: []string{}}}}
+	with := &Config{Rules: []RuleConfig{{RuleID: "default", FQDNs: fq("a.example.com")}}}
+	without := &Config{Rules: []RuleConfig{{RuleID: "default", FQDNs: fq()}}}
 
 	r.All(with, false)    // first failure opens the window at T0
 	r.All(without, false) // operator removes the FQDN; its entry goes with it
@@ -568,7 +568,7 @@ func TestGraceIsReportedAsAStateWithTheKeptIPs(t *testing.T) {
 	}
 	clock := time.Unix(1_700_000_000, 0)
 	r := graceReconciler(client, &failingResolver{err: networkErr()}, time.Hour, &clock)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}
 
 	r.Rule(rule) // opens the window
 	clock = clock.Add(30 * time.Minute)
@@ -589,7 +589,7 @@ func TestGraceIsNotReportedWhenNothingWasKept(t *testing.T) {
 	clock := time.Unix(1_700_000_000, 0)
 	r := graceReconciler(client, &failingResolver{err: networkErr()}, time.Hour, &clock)
 
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if len(res.Grace) != 0 {
 		t.Errorf("Grace = %v, want empty — no IPs were kept", res.Grace)
@@ -609,7 +609,7 @@ func TestGraceProtectsAnAddressWhoseEntryCarriesAnotherMarker(t *testing.T) {
 	// The static comes first, so its marker is the one written; the FQDN,
 	// added later, resolves to the same address.
 	r.Rule(RuleConfig{RuleID: "default", Static: []StaticEntry{{CIDR: "10.20.0.7"}}})
-	r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"},
+	r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com"),
 		Static: []StaticEntry{{CIDR: "10.20.0.7"}}})
 	if got := client.entries["default"]; len(got) != 1 || got[0].Comment != MarkerPrefix+ReservedOwner {
 		t.Fatalf("entries = %+v, want one entry carrying the static marker", got)
@@ -618,10 +618,10 @@ func TestGraceProtectsAnAddressWhoseEntryCarriesAnotherMarker(t *testing.T) {
 	// Static removed, FQDN still resolves: the relabel to the FQDN fails, and
 	// keeps failing, so the entry goes on naming the static.
 	client.addErr = errors.New("zoraxy unavailable for writes")
-	r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 	flaky.inner = &failingResolver{err: networkErr()}
 	clock = clock.Add(10 * time.Minute)
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if len(res.Removed) != 0 {
 		t.Errorf("Removed = %v, want nothing — the FQDN is inside its grace window", res.Removed)
@@ -651,7 +651,7 @@ func TestGraceAfterRestartFallsBackToTheMarker(t *testing.T) {
 	clock := time.Unix(1_700_000_000, 0)
 	r := graceReconciler(client, &failingResolver{err: networkErr()}, time.Hour, &clock)
 
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if !reflect.DeepEqual(res.Removed, []string{"10.20.0.7/32"}) {
 		t.Errorf("Removed = %v, want only the entry the FQDN's marker does not name", res.Removed)
@@ -668,7 +668,7 @@ func TestGraceDoesNotKeepAnAddressTheFQDNMovedAwayFrom(t *testing.T) {
 	clock := time.Unix(1_700_000_000, 0)
 	flaky := &swappableResolver{inner: &fakeResolver{m: map[string][]string{"a.example.com": {"10.20.0.7"}}}}
 	r := graceReconciler(client, flaky, time.Hour, &clock)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}
 	r.Rule(rule)
 
 	flaky.inner = &fakeResolver{m: map[string][]string{"a.example.com": {"10.20.0.99"}}}
@@ -694,12 +694,12 @@ func TestGraceDoesNotKeepAnAddressTheFQDNMovedAwayFrom(t *testing.T) {
 func TestLastResolvedIsForgottenWithTheFQDN(t *testing.T) {
 	client := newFakeClient()
 	r := NewReconciler(client, &fakeResolver{m: map[string][]string{"a.example.com": {"10.20.0.7"}}}, time.Hour)
-	r.All(&Config{Rules: []RuleConfig{{RuleID: "default", FQDNs: []string{"a.example.com"}}}}, false)
+	r.All(&Config{Rules: []RuleConfig{{RuleID: "default", FQDNs: fq("a.example.com")}}}, false)
 	if _, ok := r.lastResolved["a.example.com"]; !ok {
 		t.Fatal("lastResolved has no entry after a successful resolution")
 	}
 
-	r.All(&Config{Rules: []RuleConfig{{RuleID: "default", FQDNs: []string{}}}}, false)
+	r.All(&Config{Rules: []RuleConfig{{RuleID: "default", FQDNs: fq()}}}, false)
 
 	if _, ok := r.lastResolved["a.example.com"]; ok {
 		t.Error("lastResolved still holds a.example.com after it left the config")
@@ -713,7 +713,7 @@ func TestNXDOMAINClearsLastResolved(t *testing.T) {
 	clock := time.Unix(1_700_000_000, 0)
 	flaky := &swappableResolver{inner: &fakeResolver{m: map[string][]string{"a.example.com": {"10.20.0.7"}}}}
 	r := graceReconciler(client, flaky, time.Hour, &clock)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}
 	r.Rule(rule)
 	if _, ok := r.lastResolved["a.example.com"]; !ok {
 		t.Fatal("lastResolved has no entry after a successful resolution")
@@ -735,7 +735,7 @@ func TestZeroGraceFailsClosedImmediately(t *testing.T) {
 	clock := time.Unix(1_700_000_000, 0)
 	r := graceReconciler(client, &failingResolver{err: networkErr()}, 0, &clock)
 
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if !reflect.DeepEqual(res.Removed, []string{"203.0.113.7/32"}) {
 		t.Errorf("Removed = %v, want today's immediate fail-closed behaviour", res.Removed)
@@ -749,7 +749,7 @@ func TestRuleDoesNotWhitelistAnUnroutableAddress(t *testing.T) {
 	}}, 0)
 	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
 
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"down.example.com"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("down.example.com")})
 
 	if len(client.added) != 0 {
 		t.Errorf("added = %v, want nothing — 192.0.2.1 must never be authorised", client.added)
@@ -773,7 +773,7 @@ func TestRuleRevokesThePreviousAddressWhenTheDeviceGoesOffline(t *testing.T) {
 	}}, time.Hour)
 	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
 
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"down.example.com"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("down.example.com")})
 
 	if !reflect.DeepEqual(res.Removed, []string{"1.2.3.4/32"}) {
 		t.Errorf("Removed = %v, want the stale address revoked at once", res.Removed)
@@ -797,7 +797,7 @@ func TestRuleKeepsRoutableAddressesWhenOnlySomeAreSentinels(t *testing.T) {
 	}}, 0)
 	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
 
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"mixed.example.com"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("mixed.example.com")})
 
 	if !reflect.DeepEqual(client.added, []string{"1.2.3.4/32"}) {
 		t.Errorf("added = %v, want only the routable address", client.added)
@@ -815,7 +815,7 @@ func TestRuleWithoutAnUnroutableSetAuthorisesEverything(t *testing.T) {
 		"a.example.com": {"192.0.2.1"},
 	}}, 0)
 
-	r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if !reflect.DeepEqual(client.added, []string{"192.0.2.1/32"}) {
 		t.Errorf("added = %v, want the address authorised when no set is configured", client.added)
@@ -831,7 +831,7 @@ func TestOfflineClearsTheFailureClock(t *testing.T) {
 	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
 	r.failingSince["down.example.com"] = r.now().Add(-30 * time.Minute)
 
-	r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"down.example.com"}})
+	r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("down.example.com")})
 
 	if _, still := r.failingSince["down.example.com"]; still {
 		t.Error("a successful resolution must clear the failure clock, sentinel or not")
@@ -855,7 +855,7 @@ func TestGraceRevokesOwnedAddressOnBlocklist(t *testing.T) {
 	r := NewReconciler(client, resolver, time.Hour)
 	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
 
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if !reflect.DeepEqual(res.Removed, []string{"192.0.2.77/32"}) {
 		t.Errorf("Removed = %v, want the blocklisted address revoked despite the grace window being open", res.Removed)
@@ -895,7 +895,7 @@ func TestGraceRevokesOwnedIPv6AddressOnBlocklist(t *testing.T) {
 	r := NewReconciler(client, resolver, time.Hour)
 	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
 
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if !reflect.DeepEqual(res.Removed, []string{"2001:db8::5/128"}) {
 		t.Errorf("Removed = %v, want the blocklisted IPv6 address revoked despite the grace window being open", res.Removed)
@@ -1131,7 +1131,7 @@ func TestFQDNsAndProvidersCoexistAndAdminEntriesSurvive(t *testing.T) {
 	// 203.0.113.0/24 is in the default never-authorise list; use a routable one.
 	r.Resolver = &fakeResolver{m: map[string][]string{"a.example.net": {"198.18.0.9"}}}
 
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.net"}, Providers: []string{"cloudflare"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.net"), Providers: []string{"cloudflare"}})
 
 	if len(res.Added) != 2 {
 		t.Fatalf("added %v, want one FQDN address and one provider prefix", res.Added)
@@ -1529,7 +1529,7 @@ func TestALegacyEntryIsKeptWhenItsReplacementCannotBeAdded(t *testing.T) {
 	}
 	r.Unroutable = set
 
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 
 	if len(res.Removed) != 0 {
 		t.Errorf("removed %v while the replacement add was failing", res.Removed)
@@ -1567,7 +1567,7 @@ func TestAnEntryLostUnderneathUsIsRestoredNextCycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Unroutable = set
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}
 
 	r.Rule(rule)
 	if len(client.entries["default"]) != 1 {
@@ -1593,7 +1593,7 @@ func TestARemovalUndoneUnderneathUsIsRepeatedNextCycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Unroutable = set
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}
 
 	r.Rule(rule)
 	// The removal is undone: the revoked entry is back, as a concurrent write
@@ -1616,7 +1616,7 @@ func TestTooNewConfigFreezesRemovals(t *testing.T) {
 		{EntryType: 1, IP: "203.0.113.8/32", Comment: MarkerPrefix + "gone.example.com"},
 	}
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.113.9"}}}
-	cfg := &Config{Schema: CurrentSchema + 1, Rules: []RuleConfig{{RuleID: "default", FQDNs: []string{"a.example.com"}}}}
+	cfg := &Config{Schema: CurrentSchema + 1, Rules: []RuleConfig{{RuleID: "default", FQDNs: fq("a.example.com")}}}
 
 	res := NewReconciler(client, resolver, 0).All(cfg, false)
 
@@ -1641,7 +1641,7 @@ func TestTooNewConfigStillRevokesUnroutable(t *testing.T) {
 	}
 	r := NewReconciler(client, &fakeResolver{m: map[string][]string{"down.example.com": {"192.0.2.1"}}}, 0)
 	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
-	cfg := &Config{Schema: CurrentSchema + 1, Rules: []RuleConfig{{RuleID: "default", FQDNs: []string{"down.example.com"}}}}
+	cfg := &Config{Schema: CurrentSchema + 1, Rules: []RuleConfig{{RuleID: "default", FQDNs: fq("down.example.com")}}}
 
 	res := r.All(cfg, false)
 
@@ -1681,7 +1681,7 @@ func TestResultPublishesDesiredWithOwners(t *testing.T) {
 
 	res := r.Rule(RuleConfig{
 		RuleID:    "default",
-		FQDNs:     []string{"a.example.com", "flaky.example.com"},
+		FQDNs:     fq("a.example.com", "flaky.example.com"),
 		Providers: []string{"cloudflare"},
 	})
 
@@ -1700,7 +1700,7 @@ func TestResultPublishesDesiredWithOwners(t *testing.T) {
 func restoreRig(clock *time.Time, ips ...string) (*fakeClient, *Reconciler, RuleConfig) {
 	client := newFakeClient()
 	r := graceReconciler(client, &fakeResolver{m: map[string][]string{"a.example.com": ips}}, 0, clock)
-	return client, r, RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	return client, r, RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}
 }
 
 func TestRestoredReportsAManagedEntryDeletedOutsideThePlugin(t *testing.T) {
@@ -1797,7 +1797,7 @@ func TestAnEntryKeptByTheFreezeCountsAsPresent(t *testing.T) {
 	}
 	resolver := &swappableResolver{inner: &fakeResolver{m: map[string][]string{}}}
 	r := graceReconciler(client, resolver, 0, &clock)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}
 
 	// Not desired this cycle, but the freeze keeps it.
 	frozen := rule
@@ -1893,7 +1893,7 @@ func TestALegacyRewriteIsNotReportedAsRestored(t *testing.T) {
 func TestListFailureIsFlaggedOnTheResult(t *testing.T) {
 	client := newFakeClient()
 	client.listErr = errors.New("boom")
-	res := NewReconciler(client, &fakeResolver{m: map[string][]string{}}, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	res := NewReconciler(client, &fakeResolver{m: map[string][]string{}}, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 	if !res.ListFailed {
 		t.Fatal("ListFailed must be set when the whitelist could not be read")
 	}
@@ -1992,7 +1992,7 @@ func TestDesiredKeysAreCanonical(t *testing.T) {
 	r.Fetcher = &fakeFetcher{prefixes: []string{"104.16.0.5/13", "2606:4700:0:0::/32"}}
 	r.ProviderPeriod = 12 * time.Hour
 	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com", "b.example.com"}, Providers: []string{"cloudflare", "fastly"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com", "b.example.com"), Providers: []string{"cloudflare", "fastly"}})
 	for k := range res.Desired {
 		if canonicalEntry(k) != k {
 			t.Errorf("desired key %q is not canonical (%q)", k, canonicalEntry(k))
@@ -2014,7 +2014,7 @@ func TestReconcileAddsBesideABareIPv6AdminEntry(t *testing.T) {
 		client := newFakeClient()
 		client.entries["default"] = []WhitelistEntry{{EntryType: 1, IP: admin, Comment: "home"}}
 		resolver := &fakeResolver{m: map[string][]string{"a.example.com": {answer}}}
-		res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+		res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")})
 		want := canonicalEntry(answer)
 		if !reflect.DeepEqual(res.Added, []string{want}) {
 			t.Errorf("admin %q: added = %v, want [%s]", admin, res.Added, want)
@@ -2028,7 +2028,7 @@ func TestReconcileAddsBesideABareIPv6AdminEntry(t *testing.T) {
 	client := newFakeClient()
 	client.entries["default"] = []WhitelistEntry{{EntryType: 1, IP: "8.8.4.4", Comment: "home"}}
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"8.8.4.4"}}}
-	if res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}); len(res.Added) != 0 {
+	if res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}); len(res.Added) != 0 {
 		t.Errorf("added %v beside a bare IPv4 Zoraxy does match", res.Added)
 	}
 }
@@ -2244,7 +2244,7 @@ func TestStaticSharedWithAnFQDNIsRelabelledWhenTheFQDNMoves(t *testing.T) {
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"10.20.0.7"}}}
 	r := NewReconciler(client, resolver, 0)
 	rule := staticRule("10.20.0.7")
-	rule.FQDNs = []string{"a.example.com"}
+	rule.FQDNs = fq("a.example.com")
 	res := r.Rule(rule)
 	if !reflect.DeepEqual(res.Added, []string{"10.20.0.7/32"}) || len(client.entries["default"]) != 1 {
 		t.Fatalf("added = %v, whitelist = %+v, want one entry", res.Added, client.entries["default"])
@@ -2277,7 +2277,7 @@ func TestDesiredKeysStayCanonicalWithStatics(t *testing.T) {
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"2001:DB8::1"}}}
 	r := NewReconciler(client, resolver, 0)
 	rule := staticRule("10.0.0.5/24", "2001:DB8::/32", "::ffff:192.0.2.9", "2001:db8:0:0::1")
-	rule.FQDNs = []string{"a.example.com"}
+	rule.FQDNs = fq("a.example.com")
 	res := r.Rule(rule)
 	if len(res.Desired) != 4 || res.Desired["10.0.0.0/24"] != ReservedOwner {
 		t.Fatalf("desired = %v, want 4 entries with the statics owned by %q", res.Desired, ReservedOwner)
@@ -2299,7 +2299,7 @@ func TestAnOfflineAnswerThenAFailureKeepsNothing(t *testing.T) {
 	resolver := &swappableResolver{inner: &fakeResolver{m: map[string][]string{"a.example.com": {"192.0.2.1"}}}}
 	r := graceReconciler(client, resolver, time.Hour, &clock)
 	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}
 
 	if res := r.Rule(rule); len(res.Offline["a.example.com"]) != 1 {
 		t.Fatalf("offline = %v, want the sentinel reported", res.Offline)
@@ -2329,7 +2329,7 @@ func TestUnknownTemplateFreezesTheRule(t *testing.T) {
 	r := NewReconciler(client, &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.5"}}}, 0)
 	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
 	cfg := &Config{Schema: CurrentSchema, Rules: []RuleConfig{
-		{RuleID: "default", Templates: []string{"t_missing"}, FQDNs: []string{"a.example.com"}},
+		{RuleID: "default", Templates: []string{"t_missing"}, FQDNs: fq("a.example.com")},
 	}}
 
 	res := r.All(cfg, false)[0]
@@ -2384,7 +2384,7 @@ func TestTemplateCycleAndDepthAreReportedWithoutFreezing(t *testing.T) {
 			{ID: "t_2", Name: "Lavoro Amm", Templates: []string{"t_1", "t_3"}},
 			{ID: "t_3", Name: "Three", Templates: []string{"t_4"}},
 			{ID: "t_4", Name: "Four", Templates: []string{"t_5"}},
-			{ID: "t_5", Name: "Five", FQDNs: []string{"a.example.com"}},
+			{ID: "t_5", Name: "Five", FQDNs: fq("a.example.com")},
 		},
 		Rules: []RuleConfig{{RuleID: "default", Templates: []string{"t_1"}}}}
 	r := NewReconciler(client, &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.5"}}}, 0)
@@ -2417,7 +2417,7 @@ func templateCfg(tpl TemplateConfig) *Config {
 // The failure clock and the last resolution of an FQDN reached only through a
 // template survive from cycle to cycle, so grace runs out on time.
 func TestTemplateOnlyFQDNKeepsItsFailureClock(t *testing.T) {
-	cfg := templateCfg(TemplateConfig{ID: "t_a", Name: "A", FQDNs: []string{"a.example.com"}})
+	cfg := templateCfg(TemplateConfig{ID: "t_a", Name: "A", FQDNs: fq("a.example.com")})
 
 	t.Run("grace expires", func(t *testing.T) {
 		clock := time.Unix(1_700_000_000, 0)
@@ -2472,7 +2472,7 @@ func TestTemplateOnlyProviderIsFetchedOnSchedule(t *testing.T) {
 func TestDetachingATemplateRevokesItsEntries(t *testing.T) {
 	client := newFakeClient()
 	r := NewReconciler(client, &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.4"}}}, 0)
-	cfg := templateCfg(TemplateConfig{ID: "t_a", Name: "A", FQDNs: []string{"a.example.com"},
+	cfg := templateCfg(TemplateConfig{ID: "t_a", Name: "A", FQDNs: fq("a.example.com"),
 		Static: []StaticEntry{{CIDR: "10.20.0.7/32"}}})
 
 	if res := r.All(cfg, false)[0]; !reflect.DeepEqual(res.Added, []string{"1.2.3.4/32", "10.20.0.7/32"}) {
@@ -2492,7 +2492,7 @@ func TestMovingASourceIntoATemplateWritesNothing(t *testing.T) {
 	r := newProviderReconciler(client, &fakeFetcher{prefixes: []string{"104.16.0.0/13"}})
 	r.Resolver = &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.4"}}}
 	sources := TemplateConfig{
-		FQDNs:     []string{"a.example.com"},
+		FQDNs:     fq("a.example.com"),
 		Providers: []string{"cloudflare"},
 		Static:    []StaticEntry{{CIDR: "10.20.0.7/32", Note: "router"}},
 	}
@@ -2549,10 +2549,10 @@ func TestAnFQDNOnTheRuleAndInATemplateKeepsItsClockUntilBothDropIt(t *testing.T)
 			Templates: []TemplateConfig{{ID: "t_a", Name: "A"}},
 			Rules:     []RuleConfig{{RuleID: "default", Templates: []string{"t_a"}}}}
 		if onRule {
-			c.Rules[0].FQDNs = []string{"a.example.com"}
+			c.Rules[0].FQDNs = fq("a.example.com")
 		}
 		if inTemplate {
-			c.Templates[0].FQDNs = []string{"a.example.com"}
+			c.Templates[0].FQDNs = fq("a.example.com")
 		}
 		return c
 	}
@@ -2586,7 +2586,7 @@ func TestAnUnknownTemplateFreezesOnlyItsRule(t *testing.T) {
 		client.entries[id] = []WhitelistEntry{{EntryType: 1, IP: "1.2.3.4/32", Comment: MarkerPrefix + "gone.example.com"}}
 	}
 	cfg := &Config{Schema: CurrentSchema,
-		Templates: []TemplateConfig{{ID: "t_a", Name: "A", FQDNs: []string{"a.example.com"}}},
+		Templates: []TemplateConfig{{ID: "t_a", Name: "A", FQDNs: fq("a.example.com")}},
 		Rules: []RuleConfig{
 			{RuleID: "frozen", Templates: []string{"t_a", "t_missing"}},
 			{RuleID: "normal", Templates: []string{"t_a"}},

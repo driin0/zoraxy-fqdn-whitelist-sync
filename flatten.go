@@ -27,8 +27,8 @@ type FlattenProblems struct {
 const maxOriginPaths = 16
 
 // Flatten returns rule's effective rule: its own sources and those of every
-// template reachable from it, deduplicated — FQDNs and providers by value,
-// statics by canonical form with the first note winning, the rule first and
+// template reachable from it, deduplicated — FQDNs by name, providers by value,
+// statics by canonical form, the first note winning, the rule first and
 // then templates depth-first in reference order. A template reached twice
 // contributes once. The result carries no Templates, so Rule() never sees
 // them. Keys of origins are "fqdn:"+name, "provider:"+id and
@@ -121,11 +121,11 @@ func (f *flattener) visit(id string, path []string) {
 
 // add appends to eff the sources it does not hold yet, creating their origin
 // entries.
-func (f *flattener) add(fqdns, providers []string, statics []StaticEntry) {
-	for _, name := range fqdns {
-		if _, ok := f.origins["fqdn:"+name]; !ok {
-			f.origins["fqdn:"+name] = Origin{}
-			f.eff.FQDNs = append(f.eff.FQDNs, name)
+func (f *flattener) add(fqdns []FQDNEntry, providers []string, statics []StaticEntry) {
+	for _, e := range fqdns {
+		if _, ok := f.origins["fqdn:"+e.Name]; !ok {
+			f.origins["fqdn:"+e.Name] = Origin{}
+			f.eff.FQDNs = append(f.eff.FQDNs, e)
 		}
 	}
 	for _, id := range providers {
@@ -143,9 +143,9 @@ func (f *flattener) add(fqdns, providers []string, statics []StaticEntry) {
 	}
 }
 
-func sourceKeys(fqdns, providers []string, statics []StaticEntry) []string {
+func sourceKeys(fqdns []FQDNEntry, providers []string, statics []StaticEntry) []string {
 	keys := make([]string, 0, len(fqdns)+len(providers)+len(statics))
-	for _, name := range fqdns {
+	for _, name := range fqdnNames(fqdns) {
 		keys = append(keys, "fqdn:"+name)
 	}
 	for _, id := range providers {

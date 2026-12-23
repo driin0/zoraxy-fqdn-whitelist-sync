@@ -59,14 +59,14 @@ func TestRevisionChangesOnEverySave(t *testing.T) {
 		t.Fatal(err)
 	}
 	r1 := s.Revision()
-	if err := s.AddFQDN("r1", "a.example.com"); err != nil {
+	if err := s.AddFQDN("r1", "a.example.com", ""); err != nil {
 		t.Fatal(err)
 	}
 	r2 := s.Revision()
 	if r1 == r0 || r2 == r1 || r2 == r0 {
 		t.Errorf("revisions %q, %q, %q: want a new one on every save", r0, r1, r2)
 	}
-	if err := s.AddFQDN("r1", "a.example.com"); err == nil {
+	if err := s.AddFQDN("r1", "a.example.com", ""); err == nil {
 		t.Fatal("duplicate accepted")
 	}
 	if s.Revision() != r2 {
@@ -80,14 +80,14 @@ func TestRevisionChangesOnEverySave(t *testing.T) {
 func TestApplyRefusesAStaleRevision(t *testing.T) {
 	s := loadStore(t, noUnroutable)
 	rev := s.Revision()
-	if err := s.Apply(OpAddFQDN(Target{Rule: "r1"}, "a.example.com"), rev); err != nil {
+	if err := s.Apply(OpAddFQDN(Target{Rule: "r1"}, "a.example.com", ""), rev); err != nil {
 		t.Fatalf("apply at the current revision: %v", err)
 	}
 	fileBefore, _ := os.ReadFile(s.path)
 	cfgBefore := s.Snapshot()
 	revBefore := s.Revision()
 
-	err := s.Apply(OpAddFQDN(Target{Rule: "r1"}, "b.example.com"), rev)
+	err := s.Apply(OpAddFQDN(Target{Rule: "r1"}, "b.example.com", ""), rev)
 
 	if !errors.Is(err, ErrStaleRevision) {
 		t.Fatalf("err = %v, want ErrStaleRevision", err)
@@ -108,10 +108,10 @@ func TestApplyWithoutRevisionStillWorks(t *testing.T) {
 	if err := s.SetInterval(60); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Apply(OpAddFQDN(Target{Rule: "r1"}, "a.example.com"), ""); err != nil {
+	if err := s.Apply(OpAddFQDN(Target{Rule: "r1"}, "a.example.com", ""), ""); err != nil {
 		t.Fatalf("apply without a revision: %v", err)
 	}
-	if got := s.Snapshot().Rules[0].FQDNs; !reflect.DeepEqual(got, []string{"a.example.com"}) {
+	if got := s.Snapshot().Rules[0].FQDNs; !reflect.DeepEqual(got, fq("a.example.com")) {
 		t.Errorf("fqdns = %v, want the change saved", got)
 	}
 }
@@ -151,10 +151,10 @@ func TestPreviewUsesLastResolution(t *testing.T) {
 	client.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "198.51.100.3/32", Comment: MarkerPrefix + "c.example.com"}}
 
 	p, err := s.Preview(func(next *Config) error {
-		if err := OpAddFQDN(Target{Rule: "r1"}, "c.example.com")(next); err != nil {
+		if err := OpAddFQDN(Target{Rule: "r1"}, "c.example.com", "")(next); err != nil {
 			return err
 		}
-		return OpAddFQDN(Target{Rule: "r1"}, "never.example.com")(next)
+		return OpAddFQDN(Target{Rule: "r1"}, "never.example.com", "")(next)
 	}, lastResults(), client.ListWhitelistIP)
 
 	if err != nil {
@@ -279,7 +279,7 @@ func TestPreviewNeverWrites(t *testing.T) {
 	if _, err := s.Preview(op, lastResults(), list); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Preview(OpAddFQDN(Target{Rule: "r1"}, "not valid"), lastResults(), list); err == nil {
+	if _, err := s.Preview(OpAddFQDN(Target{Rule: "r1"}, "not valid", ""), lastResults(), list); err == nil {
 		t.Error("an op error was not returned")
 	}
 
@@ -466,7 +466,7 @@ func TestPreviewListsPendingRemovals(t *testing.T) {
 	client.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "198.51.100.9/32", Comment: MarkerPrefix + "gone.example.com"}}
 	r := NewReconciler(client, &fakeResolver{}, 0) // c resolves to nothing
 
-	p, err := s.Preview(OpAddFQDN(Target{Rule: "r1"}, "c.example.com"), nil, client.ListWhitelistIP)
+	p, err := s.Preview(OpAddFQDN(Target{Rule: "r1"}, "c.example.com", ""), nil, client.ListWhitelistIP)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +474,7 @@ func TestPreviewListsPendingRemovals(t *testing.T) {
 	if !reflect.DeepEqual(d.PendingRemovals, []string{"198.51.100.9/32"}) || len(d.Removed) != 0 || d.EntriesAfter != 0 {
 		t.Errorf("pending %v, removed %v, entries after %d — want the stale entry pending, 0 left", d.PendingRemovals, d.Removed, d.EntriesAfter)
 	}
-	if err := s.Apply(OpAddFQDN(Target{Rule: "r1"}, "c.example.com"), p.Revision); err != nil {
+	if err := s.Apply(OpAddFQDN(Target{Rule: "r1"}, "c.example.com", ""), p.Revision); err != nil {
 		t.Fatal(err)
 	}
 	res := r.All(s.Snapshot(), false)[0]
@@ -561,7 +561,7 @@ func TestPreviewIgnoresAnotherRulesGraceAnswer(t *testing.T) {
 	client.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "198.51.100.9/32", Comment: MarkerPrefix + "gone.example.com"}}
 	clock = clock.Add(time.Minute)
 
-	d := previewThenCycle(t, s, client, r, results, OpAddFQDN(Target{Rule: "r1"}, "x.example.com"), "r1")
+	d := previewThenCycle(t, s, client, r, results, OpAddFQDN(Target{Rule: "r1"}, "x.example.com", ""), "r1")
 
 	if !reflect.DeepEqual(d.PendingRemovals, []string{"198.51.100.9/32"}) || !reflect.DeepEqual(d.Unpredictable, []string{"fqdn:x.example.com"}) {
 		t.Errorf("pending %v, unpredictable %v — want the stale entry pending, x flagged", d.PendingRemovals, d.Unpredictable)

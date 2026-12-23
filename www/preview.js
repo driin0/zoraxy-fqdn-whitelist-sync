@@ -1,5 +1,4 @@
-// FQDN Whitelist Sync — the preview of a change, job outcomes and the
-// prepare-rollback confirmation.
+// FQDN Whitelist Sync — the preview of a change and job outcomes.
 //
 // Pure functions, like entries.js: they take what api/preview and api/job
 // answer and return HTML strings, so node can run them from the Go tests.
@@ -222,8 +221,8 @@ function previewNotesHTML(p, opts) {
 // names the owner.
 function previewDuplicatesHTML(p, o) {
     if (!(p && p.no_whitelist_change)) return "";
-    const apart = new Set((p.note_differs || []).map(d => d.cidr));
-    const dups = (p.duplicates || []).filter(d => !(d.kind === "static" && apart.has(d.value)));
+    const apart = new Set((p.note_differs || []).map(d => d.kind + ":" + d.value));
+    const dups = (p.duplicates || []).filter(d => !apart.has(d.kind + ":" + d.value));
     if (dups.length === 0) return "";
     return "<div>Already a source of this " + (o.ownerKind === "template" ? "template" : "rule") + ":</div>" + addrList(dups.map(d =>
         d.kind === "provider" && o.providerName ? (o.providerName(d.value) || d.value) + " (provider)" : d.value));
@@ -275,7 +274,7 @@ function copySetItems(set, opts) {
     const o = opts || {};
     const name = (fn, id) => (fn && fn(id)) || id;
     return (s.templates || []).map(id => ({ kind: "Template", text: name(o.templateName, id), note: "" }))
-        .concat((s.fqdns || []).map(f => ({ kind: "FQDN", text: f, note: "" })))
+        .concat((s.fqdns || []).map(f => ({ kind: "FQDN", text: f.name, note: f.note || "" })))
         .concat((s.providers || []).map(id => ({ kind: "Provider", text: name(o.providerName, id), note: "" })))
         .concat((s.static || []).map(st => ({ kind: "Static", text: st.cidr, note: st.note || "" })));
 }
@@ -369,8 +368,8 @@ function renderCopyReport(report, opts) {
 // renderImportReport): each empty string when it has nothing to say.
 function noteConflictsHTML(conflicts) {
     if (!conflicts || conflicts.length === 0) return "";
-    return "<div>Different notes on the same address — the target's note is kept:</div><ul>" + conflicts.map(c =>
-        "<li>" + escPrev(c.cidr) + " — kept «" + escPrev(c.kept) + "», dropped «" + escPrev(c.discarded) + "»</li>").join("") + "</ul>";
+    return "<div>Different notes on the same source — the target's note is kept:</div><ul>" + conflicts.map(c =>
+        "<li>" + escPrev(c.value) + " — kept «" + escPrev(c.kept) + "», dropped «" + escPrev(c.discarded) + "»</li>").join("") + "</ul>";
 }
 
 function skippedHTML(skipped) {
@@ -487,7 +486,7 @@ function renderForget(p, opts) {
     const f = (p && p.forget) || {};
     const name = (fn, id) => (fn && fn(id)) || id;
     const groups = [
-        [f.fqdns || [], "FQDN", "FQDNs", v => v],
+        [f.fqdns || [], "FQDN", "FQDNs", f => f.name + (f.note ? " · " + f.note : "")],
         [f.providers || [], "provider", "providers", v => name(o.providerName, v)],
         [f.static || [], "static", "statics", s => s.cidr + (s.note ? " · " + s.note : "")],
         [f.templates || [], "template detached", "templates detached", v => name(o.templateName, v)],
@@ -515,32 +514,20 @@ function renderJobOutcomes(status, opts) {
     });
     if (outcomes.length === 0) return '<div class="muted">Nothing to do.</div>';
     const count = r => outcomes.filter(o => o.result === r).length;
-    const withRule = outcomes.some(o => o.rule_id);
     const rows = outcomes.map(o => {
         const icon = RESULT_ICONS[o.result] || "question circle";
-        return "<tr>" + (withRule ? "<td>" + escPrev(o.rule_id ? previewRuleName(o.rule_id, opts) : "") + "</td>" : "") +
-            "<td>" + (o.cidr ? escPrev(o.cidr) : '<span class="muted">the whole rule</span>') + "</td>" +
+        return "<tr><td>" + escPrev(o.cidr) + "</td>" +
             '<td><i class="' + icon + ' icon"></i> ' + escPrev(o.result) + "</td><td>" + escPrev(o.detail) + "</td></tr>";
     }).join("");
     return "<p>" + count("done") + " done, " + count("skipped") + " skipped, " + count("failed") + " failed.</p>" +
-        '<table class="ui unstackable basic celled compact table"><thead><tr>' + (withRule ? "<th>Rule</th>" : "") +
+        '<table class="ui unstackable basic celled compact table"><thead><tr>' +
         "<th>Entry</th><th>Result</th><th>Detail</th></tr></thead><tbody>" + rows + "</tbody></table>";
-}
-
-function renderRollbackConfirm() {
-    return "<p>Prepare rollback releases every entry v1.2.x would not recognise — static addresses, and addresses " +
-        "that reach a rule through a template — by removing the plugin's marker from its comment.</p>" +
-        "<p><b>The cost:</b> after the downgrade those entries stay authorised as manual entries and are no longer synced. " +
-        "In particular, template-provided DNS addresses are frozen at their current value.</p>" +
-        "<p><b>Before installing v1.2.x</b>, copy <code>config.json</code> (next to the plugin binary) somewhere safe: " +
-        "v1.2.x drops templates and static addresses from it on its first save.</p>" +
-        "<p>A rule that is incomplete is left untouched and reported as failed: fix it, then prepare again.</p>";
 }
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         outcomeBox, forgetTitle, renderForget,
-        renderPreview, previewOutcomeHTML, previewNotesHTML, renderCopyReport, renderJobOutcomes, renderRollbackConfirm, adoptManualTitle, renderAdoptManual, plainAdoptDialog,
+        renderPreview, previewOutcomeHTML, previewNotesHTML, renderCopyReport, renderJobOutcomes, adoptManualTitle, renderAdoptManual, plainAdoptDialog,
         copySetItems, noteConflictsHTML, skippedHTML, shortenedHTML,
         attachAdoptable, attachDupesHTML, attachAdoptParams,
     };

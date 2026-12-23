@@ -137,9 +137,9 @@ func TestReconcileLoopAppliesTheConfiguredUnroutableCIDRs(t *testing.T) {
 	cfg := &Config{
 		IntervalSeconds: 15,
 		UnroutableCIDRs: DefaultUnroutableCIDRs,
-		Rules: []RuleConfig{{RuleID: "default", FQDNs: []string{
+		Rules: []RuleConfig{{RuleID: "default", FQDNs: fq(
 			"down.example.com", "up.example.com",
-		}}},
+		)}},
 	}
 	store := NewConfigStore(cfg, filepath.Join(t.TempDir(), "config.json"))
 	newResolver := func([]string) Resolver {
@@ -176,7 +176,7 @@ func TestReconcileLoopWaitsForTheZoraxyAPIBeforeTheFirstCycle(t *testing.T) {
 		// Long interval: if the loop published a failed first cycle, no later
 		// tick would rescue it within this test.
 		IntervalSeconds: 3600,
-		Rules:           []RuleConfig{{RuleID: "default", FQDNs: []string{"a.example.com"}}},
+		Rules:           []RuleConfig{{RuleID: "default", FQDNs: fq("a.example.com")}},
 	}
 	store := NewConfigStore(cfg, filepath.Join(t.TempDir(), "config.json"))
 	status := &StatusStore{}

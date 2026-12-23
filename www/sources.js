@@ -197,6 +197,21 @@ function sourceStatus(src, res, available) {
 
 // --- what the rule reaches ------------------------------------------------------
 
+// The owner's own sources in the tables' order, each once: FQDNs, providers,
+// statics. A hand-edited file can name one twice; the server keeps and edits
+// the first, so the panel shows that one. [{kind, value, note}].
+function ownSources(owner) {
+    const o = owner || {};
+    const seen = new Set();
+    return (o.fqdns || []).map(f => ({ kind: "fqdn", value: f.name, note: f.note || "" }))
+        .concat((o.providers || []).map(p => ({ kind: "provider", value: p, note: "" })))
+        .concat((o.static || []).map(s => ({ kind: "static", value: s.cidr, note: s.note || "" })))
+        .filter(s => {
+            const key = sourceSelKey(s.kind, s.value);
+            return seen.has(key) ? false : !!seen.add(key);
+        });
+}
+
 // The rule's effective sources: its own FQDNs, providers and statics, then
 // those its templates reach, each once ([{kind, value, note, via}], via null
 // for the rule's own). This is what the reconciler syncs, so it is what the
@@ -211,9 +226,7 @@ function effectiveSources(cfg, templates) {
         keys.add(key);
         out.push(s);
     };
-    (c.fqdns || []).forEach(f => add({ kind: "fqdn", value: f, note: "", via: null }));
-    (c.providers || []).forEach(p => add({ kind: "provider", value: p, note: "", via: null }));
-    (c.static || []).forEach(s => add({ kind: "static", value: s.cidr, note: s.note || "", via: null }));
+    ownSources(c).forEach(s => add(Object.assign({ via: null }, s)));
     srcReachable(c.templates, templates).forEach(add);
     return out;
 }
@@ -258,9 +271,7 @@ function sourcesTableModel(cfg, res, templates, available) {
         const status = sourceStatus({ kind: kind, value: value, note: note }, res, available);
         rows.push({ kind: kind, value: value, note: note || "", name: kind === "provider" ? status.name : value, status: status, state: status.state, canMove: canMove });
     };
-    (c.fqdns || []).forEach(f => own("fqdn", f, ""));
-    (c.providers || []).forEach(p => own("provider", p, ""));
-    (c.static || []).forEach(s => own("static", s.cidr, s.note));
+    ownSources(c).forEach(s => own(s.kind, s.value, s.note));
     return { rows: rows };
 }
 
@@ -292,7 +303,7 @@ function rowActions(kind, missing, opts) {
     const move = { value: "move_to_template", label: "Move to template…" };
     if (o.canMove === false) { move.disabled = true; move.reason = NO_MOVE_TARGET; }
     const acts = [{ value: "add_to_template", label: "Add to template…" }, move];
-    if (kind === "static") acts.push({ value: "edit_note", label: "Edit note" });
+    if (kind === "fqdn" || kind === "static") acts.push({ value: "edit_note", label: "Edit note" });
     acts.push({ value: "remove", label: "Remove" });
     return acts;
 }
@@ -377,23 +388,29 @@ function sourceRowHTML(src, name, st, sub, actions, opts) {
         '<td class="rowActions">' + (actions || "") + "</td></tr>";
 }
 
-function staticSub(note, editing, cidr) {
-    if (editing) return "Static · " + noteEditorHTML(cidr, note);
-    return "Static" + (note ? " · " + srcEsc(note) : "");
+// The line under a source's name: its kind and its note, or the note's editor.
+// An FQDN without a note has none (its name says what it is), nor has a
+// provider, which takes no note.
+function sourceSub(kind, value, note, editing) {
+    if (kind !== "fqdn" && kind !== "static") return "";
+    const label = kind === "fqdn" ? "FQDN" : "Static";
+    if (editing) return label + " · " + noteEditorHTML(kind, value, note);
+    if (note) return label + " · " + srcEsc(note);
+    return kind === "static" ? label : "";
 }
 
-// --- editing a static's note ------------------------------------------------------
+// --- editing a source's note ------------------------------------------------------
 
-// The note line of a static row while it is being edited: the input, prefilled
-// with the stored note, and Save and Cancel. cidr is the stored canonical form,
-// which the handlers send back. Everything through esc().
-function noteEditorHTML(cidr, note) {
-    const c = srcEsc(cidr);
+// The note line of an FQDN's or a static's row while it is being edited: the
+// input, prefilled with the stored note, and Save and Cancel. What it edits is
+// app.js noteEditing. Everything through esc().
+function noteEditorHTML(kind, value, note) {
+    const c = srcEsc(sourceSelKey(kind, value));
     return '<span class="noteEditor">' +
-        '<span class="ui mini input"><input type="text" class="noteInput" value="' + srcEsc(note || "") + '" data-cidr="' + c + '"' +
-        ' aria-label="Note for ' + c + '" placeholder="Note" data-focus="note:input:' + c + '"></span>' +
-        ' <button class="ui mini basic button noteSave" type="button" data-cidr="' + c + '" data-focus="note:save:' + c + '">Save</button>' +
-        ' <button class="ui mini basic button noteCancel" type="button" data-cidr="' + c + '" data-focus="note:cancel:' + c + '">Cancel</button>' +
+        '<span class="ui mini input"><input type="text" class="noteInput" value="' + srcEsc(note || "") + '"' +
+        ' aria-label="Note for ' + srcEsc(value) + '" placeholder="Note" data-focus="note:input:' + c + '"></span>' +
+        ' <button class="ui mini basic button noteSave" type="button" data-focus="note:save:' + c + '">Save</button>' +
+        ' <button class="ui mini basic button noteCancel" type="button" data-focus="note:cancel:' + c + '">Cancel</button>' +
         "</span>";
 }
 
@@ -458,7 +475,8 @@ function templateRowHTML(row, opts) {
     if (open) {
         html += row.sources.map(r => {
             const parts = [];
-            if (r.src.kind === "static") parts.push(staticSub(r.src.note));
+            const sub = sourceSub(r.src.kind, r.src.value, r.src.note);
+            if (sub) parts.push(sub);
             if (r.viaName) parts.push("via " + srcEsc(r.viaName));
             const name = r.src.kind === "provider" ? r.status.name : r.src.value;
             return sourceRowHTML(r.src, name, r.status, parts.join(" · "), "",
@@ -486,9 +504,7 @@ function sourceSelName(kind, name) { return kind === "provider" ? name + " (prov
 function sourceSelRows(owner) {
     const o = owner || {};
     return (o.templates || []).map(id => ({ key: sourceSelKey("template", id), selectable: false }))
-        .concat((o.fqdns || []).map(f => ({ key: sourceSelKey("fqdn", f), selectable: true })))
-        .concat((o.providers || []).map(p => ({ key: sourceSelKey("provider", p), selectable: true })))
-        .concat((o.static || []).map(st => ({ key: sourceSelKey("static", st.cidr), selectable: true })));
+        .concat(ownSources(o).map(s => ({ key: sourceSelKey(s.kind, s.value), selectable: true })));
 }
 
 // What the bar of a sources table offers on the selected sources. Move needs
@@ -507,17 +523,9 @@ function sourcesSelActions(canMove) {
 // dialogs list them: [{kind, value, note, name}], a provider by its name. A
 // key the owner no longer has is dropped.
 function selectedSources(keys, owner, available) {
-    const o = owner || {};
     const has = k => (keys && typeof keys.has === "function") ? keys.has(k) : (keys || []).indexOf(k) >= 0;
-    const out = [];
-    (o.fqdns || []).forEach(f => { if (has(sourceSelKey("fqdn", f))) out.push({ kind: "fqdn", value: f, note: "", name: f }); });
-    (o.providers || []).forEach(p => {
-        if (has(sourceSelKey("provider", p))) out.push({ kind: "provider", value: p, note: "", name: srcProviderName(p, available) });
-    });
-    (o.static || []).forEach(st => {
-        if (has(sourceSelKey("static", st.cidr))) out.push({ kind: "static", value: st.cidr, note: st.note || "", name: st.cidr });
-    });
-    return out;
+    return ownSources(owner).filter(s => has(sourceSelKey(s.kind, s.value)))
+        .map(s => Object.assign({}, s, { name: s.kind === "provider" ? srcProviderName(s.value, available) : s.value }));
 }
 
 // How many of the owner's own sources template id already brings, nested
@@ -529,7 +537,7 @@ function ownDuplicateCount(owner, id, templates) {
     const o = owner || {};
     const key = (kind, value) => kind + "\u0000" + (kind === "static" ? srcCanonical(value) : value);
     const brought = new Set(srcReachable([id], templates).map(s => key(s.kind, s.value)));
-    const own = (o.fqdns || []).map(f => key("fqdn", f))
+    const own = (o.fqdns || []).map(f => key("fqdn", f.name))
         .concat((o.providers || []).map(p => key("provider", p)))
         .concat((o.static || []).map(st => key("static", st.cidr)));
     return own.filter(k => brought.has(k)).length;
@@ -552,8 +560,8 @@ function renderSourcesTable(model, opts) {
     }
     return rows.map(row => {
         if (row.kind === "template") return templateRowHTML(row, o);
-        const sub = row.kind === "static" ? staticSub(row.note, o.noteEditing === row.value, row.value) : "";
         const key = sourceSelKey(row.kind, row.value);
+        const sub = sourceSub(row.kind, row.value, row.note, o.noteEditing === key);
         return sourceRowHTML(row, row.name, row.status, sub, rowMenuHTML(row),
             { expanded: o.expanded, selCell: srcSelCell("rule", key, true, selected.has(key), sourceSelName(row.kind, row.name)) });
     }).join("");
@@ -562,13 +570,13 @@ function renderSourcesTable(model, opts) {
 // A static address's own row, as the table draws it, unselected.
 function renderStaticRow(s, res) {
     const st = staticRowStatus(s, res);
-    return sourceRowHTML({ kind: "static", value: s.cidr }, s.cidr, st, staticSub(s.note),
+    return sourceRowHTML({ kind: "static", value: s.cidr }, s.cidr, st, sourceSub("static", s.cidr, s.note),
         rowMenuHTML({ kind: "static", value: s.cidr, name: s.cidr }), { selCell: srcSelCell("rule", sourceSelKey("static", s.cidr), true, false, s.cidr) });
 }
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-        statusLabel, shortenAddress, addressListHTML, offlineNote,
+        ownSources, statusLabel, shortenAddress, addressListHTML, offlineNote,
         fqdnStatus, providerStatus, sourceStatus, effectiveSources,
         templateRowModel, sourcesTableModel, renderSourcesTable, renderStaticRow,
         sourceSelKey, sourceSelName, sourceSelRows, sourcesSelActions,

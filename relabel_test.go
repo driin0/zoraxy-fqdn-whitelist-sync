@@ -187,7 +187,7 @@ func TestReconcileRelabelsAMarkerWhoseSourceLeft(t *testing.T) {
 	}
 	resolver := &fakeResolver{m: map[string][]string{"home.example.com": {"203.0.113.7"}}}
 	r := NewReconciler(client, resolver, 0)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"home.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("home.example.com")}
 
 	res := r.Rule(rule)
 	if !reflect.DeepEqual(client.addedCopy(), []string{"203.0.113.7/32"}) {
@@ -211,7 +211,7 @@ func TestReconcileRelabelsAMarkerWhoseSourceLeft(t *testing.T) {
 
 // What adoption kept after a static's marker is the operator's original
 // comment, byte for byte as Zoraxy stored it: a relabel rewrites only the
-// owner token, so the text survives and a later release or rollback can give
+// owner token, so the text survives and a later release can give
 // it back. The owner the plugin then reads is the new one, in the loop and in
 // the entries view, and the next cycle writes nothing.
 func TestReconcileRelabelKeepsTheTextAfterTheMarker(t *testing.T) {
@@ -221,7 +221,7 @@ func TestReconcileRelabelKeepsTheTextAfterTheMarker(t *testing.T) {
 	}
 	resolver := &fakeResolver{m: map[string][]string{"home.example.com": {"203.0.113.7"}}}
 	r := NewReconciler(client, resolver, 0)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"home.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("home.example.com")}
 	res := r.Rule(rule)
 	got := storedComment(t, client, "default", "203.0.113.7/32")
 	if got != "fqdn-sync:home.example.com Mario &amp; Co" {
@@ -265,7 +265,7 @@ func TestReconcileRelabelsToStaticWhenTheFQDNResolvesElsewhere(t *testing.T) {
 	}
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.113.9"}}}
 	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{
-		RuleID: "default", FQDNs: []string{"a.example.com"},
+		RuleID: "default", FQDNs: fq("a.example.com"),
 		Static: []StaticEntry{{CIDR: "203.0.113.7/32"}},
 	})
 	if got := storedComment(t, client, "default", "203.0.113.7/32"); got != "fqdn-sync:static" {
@@ -290,7 +290,7 @@ func TestReconcileKeepsTheMarkerOfAFailingFQDN(t *testing.T) {
 	}
 	clock := time.Unix(1_700_000_000, 0)
 	r := graceReconciler(client, resolver, time.Hour, &clock)
-	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com", "b.example.com"}})
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com", "b.example.com")})
 	if got := storedComment(t, client, "default", "203.0.113.7/32"); got != "fqdn-sync:a.example.com" {
 		t.Errorf("comment = %q, want the failing FQDN's marker kept", got)
 	}
@@ -299,7 +299,7 @@ func TestReconcileKeepsTheMarkerOfAFailingFQDN(t *testing.T) {
 	}
 	// Without grace the answer is still unknown: no relabel either.
 	r = NewReconciler(client, resolver, 0)
-	res = r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com", "b.example.com"}})
+	res = r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com", "b.example.com")})
 	if len(res.Relabelled) != 0 || len(client.addedCopy()) != 0 {
 		t.Errorf("without grace: Relabelled %v adds %v, want none", res.Relabelled, client.addedCopy())
 	}
@@ -311,7 +311,7 @@ func TestReconcileKeepsTheMarkerWhileItsSourceStillWantsIt(t *testing.T) {
 		{EntryType: 1, IP: "203.0.113.7/32", Comment: "fqdn-sync:a.example.com"},
 	}
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.113.7"}, "b.example.com": {"203.0.113.7"}}}
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"b.example.com", "a.example.com"}})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("b.example.com", "a.example.com")})
 	if len(res.Relabelled) != 0 || len(client.addedCopy()) != 0 {
 		t.Errorf("Relabelled %v adds %v, want none: the named source still wants it", res.Relabelled, client.addedCopy())
 	}
@@ -323,7 +323,7 @@ func TestReconcileDoesNotRelabelOnAFrozenRule(t *testing.T) {
 		{EntryType: 1, IP: "203.0.113.7/32", Comment: "fqdn-sync:old.example.com"},
 	}
 	resolver := &fakeResolver{m: map[string][]string{"home.example.com": {"203.0.113.7"}}}
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"home.example.com"}, Incomplete: true})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("home.example.com"), Incomplete: true})
 	if len(res.Relabelled) != 0 || len(client.addedCopy()) != 0 {
 		t.Errorf("Relabelled %v adds %v, want none on an incomplete rule", res.Relabelled, client.addedCopy())
 	}
@@ -335,7 +335,7 @@ func TestReconcileNeverRelabelsAManualEntry(t *testing.T) {
 		{EntryType: 1, IP: "203.0.113.7/32", Comment: "old.example.com"},
 	}
 	resolver := &fakeResolver{m: map[string][]string{"home.example.com": {"203.0.113.7"}}}
-	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"home.example.com"}})
+	res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("home.example.com")})
 	if got := storedComment(t, client, "default", "203.0.113.7/32"); got != "old.example.com" {
 		t.Errorf("comment = %q, want the manual comment untouched", got)
 	}
@@ -352,7 +352,7 @@ func TestReconcileRetriesAFailedRelabel(t *testing.T) {
 	}
 	resolver := &fakeResolver{m: map[string][]string{"home.example.com": {"203.0.113.7"}}}
 	r := NewReconciler(client, resolver, 0)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"home.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("home.example.com")}
 
 	client.addErr = errors.New("zoraxy said no")
 	res := r.Rule(rule)
@@ -395,7 +395,7 @@ func TestAnalyseRuleCarriesTheRelabelTarget(t *testing.T) {
 		"home.example.com": {"203.0.113.7", "203.0.113.8", "203.0.113.9"},
 		"a.example.com":    {"203.0.113.8"},
 	}}
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"home.example.com", "a.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("home.example.com", "a.example.com")}
 	// The write fails, so the listing still shows the old marker.
 	client.addErr = errors.New("down")
 	res := NewReconciler(client, resolver, 0).Rule(rule)
@@ -437,7 +437,7 @@ func TestReconcileRelabelsAMarkerWhoseNameAnswersNXDOMAIN(t *testing.T) {
 	}
 	clock := time.Unix(1_700_000_000, 0)
 	r := graceReconciler(client, resolver, time.Hour, &clock)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com", "b.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com", "b.example.com")}
 
 	res := r.Rule(rule)
 	if !reflect.DeepEqual(client.addedCopy(), []string{"203.0.113.7/32"}) || len(client.removedCopy()) != 0 {
@@ -463,7 +463,7 @@ func TestAnalyseRuleNoRelabelOnALegacyStoredForm(t *testing.T) {
 		{EntryType: 1, IP: "203.0.113.7", Comment: "fqdn-sync:old.example.com"},
 	}
 	resolver := &fakeResolver{m: map[string][]string{"home.example.com": {"203.0.113.7"}}}
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"home.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("home.example.com")}
 	client.addErr = errors.New("down")
 	res := NewReconciler(client, resolver, 0).Rule(rule)
 	view := AnalyseRule("default", client.entries["default"], nil, &res, rule)
@@ -487,14 +487,14 @@ func TestReconcileRelabelPrefersAKnownWanterOverAnFQDNInGrace(t *testing.T) {
 	clock := time.Unix(1_700_000_000, 0)
 	r := graceReconciler(client, resolver, time.Hour, &clock)
 	// Cycle 1: both names want the address; the marker stays on old.
-	if res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com", "old.example.com"}}); len(res.Relabelled) != 0 {
+	if res := r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("a.example.com", "old.example.com")}); len(res.Relabelled) != 0 {
 		t.Fatalf("cycle 1 relabelled %v", res.Relabelled)
 	}
 	// Cycle 2: old leaves the rule, a static takes the address, and
 	// a.example.com, first in rule order, fails inside its grace window.
 	resolver.errs["a.example.com"] = networkErr()
 	clock = clock.Add(time.Minute)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}, Static: []StaticEntry{{CIDR: "203.0.113.7/32"}}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com"), Static: []StaticEntry{{CIDR: "203.0.113.7/32"}}}
 	res := r.Rule(rule)
 	if _, inGrace := res.Grace["a.example.com"]; !inGrace {
 		t.Fatalf("a.example.com not in grace: %+v", res.Grace)
@@ -531,7 +531,7 @@ func TestReconcileRelabelsEveryStoredFormOfTheAddress(t *testing.T) {
 				WhitelistEntry{EntryType: 1, IP: ip, Comment: "fqdn-sync:old.example.com"})
 		}
 		resolver := &fakeResolver{m: map[string][]string{"home.example.com": {"203.0.113.7"}}}
-		NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"home.example.com"}})
+		NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("home.example.com")})
 		for _, e := range client.entries["default"] {
 			if owner, _, _ := parseMarker(e.Comment); owner != "home.example.com" {
 				t.Errorf("listed %v: %s still says %q", order, e.IP, e.Comment)
@@ -619,7 +619,7 @@ func TestReconcileRelabelKeepsTheTextBesideALegacyDuplicate(t *testing.T) {
 		{EntryType: 1, IP: "203.0.113.7", Comment: "fqdn-sync:old.example.com"},
 	}, func(t *testing.T, client *fakeClient) {
 		resolver := &fakeResolver{m: map[string][]string{"home.example.com": {"203.0.113.7"}}}
-		res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"home.example.com"}})
+		res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("home.example.com")})
 		if got := storedComment(t, client, "default", "203.0.113.7/32"); got != "fqdn-sync:home.example.com Mario &amp; Co" {
 			t.Errorf("comment = %q", got)
 		}
@@ -670,7 +670,7 @@ func TestReconcileCarriesOneLegacyTextWhateverTheOrder(t *testing.T) {
 		{EntryType: 1, IP: "fd00:0::9/128", Comment: "fqdn-sync:old.example.com"},
 	}, func(t *testing.T, client *fakeClient) {
 		resolver := &fakeResolver{m: map[string][]string{"home.example.com": {"fd00::9"}}}
-		res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"home.example.com"}})
+		res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("home.example.com")})
 		if got, want := storedComment(t, client, "default", "fd00::9/128"), "fqdn-sync:home.example.com kept"; got != want {
 			t.Errorf("comment = %q, want %q", got, want)
 		}
@@ -692,7 +692,7 @@ func TestReconcileLogsEveryRelabel(t *testing.T) {
 	r := NewReconciler(client, resolver, 0)
 	var lines []string
 	r.Logf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"home.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("home.example.com")}
 	r.Rule(rule)
 	want := []string{"relabel 10.42.0.5/32 on rule \"default\": \"old.example.com\" -> \"home.example.com\"\n"}
 	if !reflect.DeepEqual(lines, want) {
@@ -739,7 +739,7 @@ func TestReconcileCarriesLegacyTextThroughARelabel(t *testing.T) {
 		{EntryType: 1, IP: "fd00::8", Comment: "fqdn-sync:old.example.com Mario"},
 	}, func(t *testing.T, client *fakeClient) {
 		resolver := &fakeResolver{m: map[string][]string{"home.example.com": {"fd00::8"}}}
-		res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"home.example.com"}})
+		res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: fq("home.example.com")})
 		if got, want := storedComment(t, client, "default", "fd00::8/128"), "fqdn-sync:home.example.com Mario"; got != want {
 			t.Errorf("comment = %q, want %q", got, want)
 		}
@@ -901,7 +901,7 @@ func TestReconcileMarksACarriedKeyWithTheFirstKnownSource(t *testing.T) {
 		client.entries["default"] = []WhitelistEntry{{EntryType: 1, IP: "10.20.0.7", Comment: tc.legacy}}
 		clock := time.Unix(1_700_000_000, 0)
 		r := graceReconciler(client, &failingResolver{err: networkErr()}, time.Hour, &clock)
-		rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}, Static: []StaticEntry{{CIDR: "10.20.0.7"}}}
+		rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com"), Static: []StaticEntry{{CIDR: "10.20.0.7"}}}
 
 		res := r.Rule(rule)
 

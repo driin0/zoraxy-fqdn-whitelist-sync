@@ -29,7 +29,8 @@ const tpProviderName = (id, a) => (tpDeps ? tpDeps.providerName : providerName)(
 const tpSourceStatus = (s, r, a) => (tpDeps ? tpDeps.sourceStatus : sourceStatus)(s, r, a, undefined);
 const tpAddressList = (k, i, n, e) => (tpDeps ? tpDeps.addressListHTML : addressListHTML)(k, i, n, e);
 const tpRowMenu = r => (tpDeps ? tpDeps.rowMenuHTML : rowMenuHTML)(r);
-const tpNoteEditor = (c, n) => (tpDeps ? tpDeps.noteEditorHTML : noteEditorHTML)(c, n);
+const tpNoteEditor = (k, v, n) => (tpDeps ? tpDeps.noteEditorHTML : noteEditorHTML)(k, v, n);
+const tpOwnSources = o => (tpDeps ? tpDeps.ownSources : ownSources)(o);
 const tpIcon = k => (tpDeps ? tpDeps.SOURCE_ICON : SOURCE_ICON)[k];
 const tpNoun = k => (tpDeps ? tpDeps.SOURCE_NOUN : SOURCE_NOUN)[k];
 const tpDupCount = (o, id, t) => (tpDeps ? tpDeps.ownDuplicateCount : ownDuplicateCount)(o, id, t);
@@ -198,9 +199,7 @@ function templatePageModel(tpl, templates, available, results) {
         addrs: sourcesAddresses([{ kind: kind, value: value, note: note }], results, available),
         canMove: canMove,
     });
-    (t.fqdns || []).forEach(f => own("fqdn", f, ""));
-    (t.providers || []).forEach(p => own("provider", p, ""));
-    (t.static || []).forEach(s => own("static", s.cidr, s.note));
+    tpOwnSources(t).forEach(s => own(s.kind, s.value, s.note));
     return { id: t.id, rows: rows };
 }
 
@@ -228,11 +227,11 @@ function renderTemplateSourcesTable(model, opts) {
                 "<td>" + (row.addrs.length > 0 ? tpPlural(row.addrs.length, "address", "addresses") : '<span class="muted">—</span>') + "</td>" +
                 '<td class="rowActions">' + tpRowMenu(row) + "</td></tr>";
         }
-        // The Kind column says Static: the line under it is the note alone.
-        const editing = row.kind === "static" && o.noteEditing === row.value;
-        const sub = editing ? '<div class="graceNote">' + tpNoteEditor(row.value, row.note) + "</div>"
-            : row.note ? '<div class="graceNote">' + tpEsc(row.note) + "</div>" : "";
+        // The Kind column says which it is: the line under it is the note alone.
         const key = tpSelKey(row.kind, row.value);
+        const editing = o.noteEditing === key;
+        const sub = editing ? '<div class="graceNote">' + tpNoteEditor(row.kind, row.value, row.note) + "</div>"
+            : row.note ? '<div class="graceNote">' + tpEsc(row.note) + "</div>" : "";
         return '<tr class="srcRow">' + tpSelCell("template", key, true, selected.has(key), tpSelName(row.kind, row.name)) +
             '<td><i class="' + tpIcon(row.kind) + ' icon"></i> ' + tpEsc(row.name) + sub + "</td>" +
             "<td>" + TP_KIND[row.kind] + "</td>" +

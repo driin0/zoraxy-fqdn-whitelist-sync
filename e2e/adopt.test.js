@@ -347,17 +347,17 @@ test("a note written while adopting and edited afterwards stays in the plugin; Z
     assert.deepStrictEqual(await zoraxyComments(), adopted);
 
     // Edited from the Sources table: no preview, no revision.
-    const res = await k.post("/api/static/note", { rule_id: rule, cidr: "10.40.0.30/32", note: "  reception, ground floor " });
+    const res = await k.post("/api/source/note", { rule_id: rule, kind: "static", value: "10.40.0.30/32", note: "  reception, ground floor " });
     assert.strictEqual(res.ok, true, JSON.stringify(res));
     assert.deepStrictEqual(await notes(), { "10.40.0.30/32": "reception, ground floor", "10.40.0.31/32": "printer" });
 
     // A refused note answers 400 and saves nothing.
     const before = (await k.state()).revision;
-    await assert.rejects(k.post("/api/static/note", { rule_id: rule, cidr: "10.40.0.31/32", note: "a\u0007b" }), /HTTP 400: /);
+    await assert.rejects(k.post("/api/source/note", { rule_id: rule, kind: "static", value: "10.40.0.31/32", note: "a\u0007b" }), /HTTP 400: /);
     assert.strictEqual((await k.state()).revision, before, "a refused note was saved");
 
     // Cleared: an empty note is allowed.
-    await k.post("/api/static/note", { rule_id: rule, cidr: "10.40.0.31/32", note: "" });
+    await k.post("/api/source/note", { rule_id: rule, kind: "static", value: "10.40.0.31/32", note: "" });
     assert.deepStrictEqual(await notes(), { "10.40.0.30/32": "reception, ground floor", "10.40.0.31/32": "" });
 
     // Nothing reached Zoraxy, now or on the next cycle.

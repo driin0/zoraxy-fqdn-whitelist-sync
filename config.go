@@ -39,8 +39,8 @@ type RuleConfig struct {
 	RuleID string `json:"rule_id"`
 	// Templates are ids of Config.Templates whose sources the rule also
 	// wants. omitempty: absent and empty both mean "none".
-	Templates []string `json:"templates,omitempty"`
-	FQDNs     []string `json:"fqdns"`
+	Templates []string    `json:"templates,omitempty"`
+	FQDNs     []FQDNEntry `json:"fqdns"`
 	// Providers are ids from KnownProviders. Unlike UnroutableCIDRs this does
 	// carry omitempty: an absent list and an empty one both mean "none", so
 	// nothing is lost by leaving the key out of a rule that has no providers.
@@ -58,10 +58,11 @@ type RuleConfig struct {
 
 // CurrentSchema is the config schema this binary reads and writes. Every
 // save writes it; a file without the key is a v1.2.1 config, schema 1.
-// Schema 2 added rules[].static, schema 3 templates (top level and per rule).
-// An older file loads unchanged: it simply has none of them, and gains the
-// schema key on its first save.
-const CurrentSchema = 3
+// Schema 2 added rules[].static, schema 3 templates (top level and per rule),
+// schema 4 made each FQDN an object (FQDNEntry), which no older binary reads.
+// An older file loads unchanged and is rewritten on its first save, after a
+// copy of it is put aside (backupOlderSchema).
+const CurrentSchema = 4
 
 // ReservedOwner is the marker owner that static entries use. Neither an
 // FQDN nor a provider may carry it, or that source would claim every static
@@ -211,12 +212,12 @@ func LoadConfig(path string) (*Config, error) {
 // it must not stop the plugin.
 func validateSources(cfg *Config) error {
 	for _, rule := range cfg.Rules {
-		if err := validateSourceLists(rule.FQDNs, rule.Providers); err != nil {
+		if err := validateSourceLists(fqdnNames(rule.FQDNs), rule.Providers); err != nil {
 			return fmt.Errorf("rule %q: %w", rule.RuleID, err)
 		}
 	}
 	for _, tpl := range cfg.Templates {
-		if err := validateSourceLists(tpl.FQDNs, tpl.Providers); err != nil {
+		if err := validateSourceLists(fqdnNames(tpl.FQDNs), tpl.Providers); err != nil {
 			return fmt.Errorf("template %q: %w", tpl.Name, err)
 		}
 	}
@@ -335,7 +336,7 @@ func cloneConfig(c *Config) *Config {
 	for _, t := range c.Templates {
 		nt := t
 		nt.Templates = append([]string(nil), t.Templates...)
-		nt.FQDNs = append([]string(nil), t.FQDNs...)
+		nt.FQDNs = append([]FQDNEntry(nil), t.FQDNs...)
 		nt.Providers = append([]string(nil), t.Providers...)
 		nt.Static = append([]StaticEntry(nil), t.Static...)
 		out.Templates = append(out.Templates, nt)
@@ -344,7 +345,7 @@ func cloneConfig(c *Config) *Config {
 	for _, r := range c.Rules {
 		nr := r
 		nr.Templates = append([]string(nil), r.Templates...)
-		nr.FQDNs = make([]string, len(r.FQDNs))
+		nr.FQDNs = make([]FQDNEntry, len(r.FQDNs))
 		copy(nr.FQDNs, r.FQDNs)
 		nr.Providers = make([]string, len(r.Providers))
 		copy(nr.Providers, r.Providers)
@@ -365,10 +366,8 @@ func cloneConfig(c *Config) *Config {
 // happens inside the rule that owns them. Losing the config leaves orphaned
 // authorisations that nothing will clean up.
 //
-// The cleanup os.Remove calls discard their own errors deliberately: the write
-// has already failed, and that failure is the one worth returning. Nothing
-// accumulates if a remove does fail, because tmp is a fixed name opened
-// O_TRUNC, so the next save overwrites whatever a failed one left behind.
+// A file of an older schema is copied aside first, and the save is refused when
+// that fails: this version's file is one the older binary cannot read.
 func saveConfig(c *Config, path string) error {
 	stamped := *c
 	stamped.Schema = CurrentSchema
@@ -376,6 +375,47 @@ func saveConfig(c *Config, path string) error {
 	if err != nil {
 		return err
 	}
+	if err := backupOlderSchema(path); err != nil {
+		return fmt.Errorf("backup of the config before changing its format failed, nothing was saved: %w", err)
+	}
+	return writeDurably(path, data)
+}
+
+// backupOlderSchema copies the config at path, byte for byte, to
+// "<path>.schema-<n>.bak" when it was written under an older schema n (no
+// "schema" key is schema 1). An earlier backup of that schema is replaced: the
+// file about to be overwritten is the last config the older binary used. No
+// file, or one that is not JSON, leaves nothing to back up.
+func backupOlderSchema(path string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var stored struct {
+		Schema int `json:"schema"`
+	}
+	if json.Unmarshal(data, &stored) != nil {
+		return nil
+	}
+	if stored.Schema <= 0 {
+		stored.Schema = 1
+	}
+	if stored.Schema >= CurrentSchema {
+		return nil
+	}
+	return writeDurably(fmt.Sprintf("%s.schema-%d.bak", path, stored.Schema), data)
+}
+
+// writeDurably replaces path with data: temp file, fsync, rename.
+//
+// The cleanup os.Remove calls discard their own errors deliberately: the write
+// has already failed, and that failure is the one worth returning. Nothing
+// accumulates if a remove does fail, because tmp is a fixed name opened
+// O_TRUNC, so the next save overwrites whatever a failed one left behind.
+func writeDurably(path string, data []byte) error {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -539,8 +579,8 @@ func (s *ConfigStore) SetGraceSeconds(seconds int) error {
 
 // AddFQDN and the other rule-source mutators below are the rule-target Ops
 // applied through update; templates.go holds the Ops themselves.
-func (s *ConfigStore) AddFQDN(ruleID, fqdn string) error {
-	return s.applyOp(OpAddFQDN(Target{Rule: ruleID}, fqdn))
+func (s *ConfigStore) AddFQDN(ruleID, fqdn, note string) error {
+	return s.applyOp(OpAddFQDN(Target{Rule: ruleID}, fqdn, note))
 }
 
 func (s *ConfigStore) RemoveFQDN(ruleID, fqdn string) error {

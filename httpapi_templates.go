@@ -459,7 +459,7 @@ func (a *APIServer) changeOf(r *http.Request, op string) (change, error) {
 		switch r.FormValue("kind") {
 		case "fqdn":
 			if add {
-				c.Op = OpAddFQDN(t, value)
+				c.Op = OpAddFQDN(t, value, r.FormValue("note"))
 			} else {
 				c.Op = OpRemoveFQDN(t, value)
 			}
@@ -547,14 +547,14 @@ func (a *APIServer) handleSourceChange(op string) http.HandlerFunc {
 	}
 }
 
-func (a *APIServer) handleStaticNote(w http.ResponseWriter, r *http.Request) {
+func (a *APIServer) handleSourceNote(w http.ResponseWriter, r *http.Request) {
 	t, err := targetOf(r)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	// A note changes no address, so no revision is needed; one is honoured.
-	a.writeChange(w, change{Op: OpSetStaticNote(t, r.FormValue("cidr"), r.FormValue("note")), Revision: r.FormValue("revision")}, nil)
+	a.writeChange(w, change{Op: OpSetSourceNote(t, r.FormValue("kind"), r.FormValue("value"), r.FormValue("note")), Revision: r.FormValue("revision")}, nil)
 }
 
 func (a *APIServer) handleAttach(op string) http.HandlerFunc {
@@ -959,7 +959,7 @@ func (a *APIServer) registerTemplates(uiPath string) {
 	http.HandleFunc(uiPath+"/api/template/detach", postOnly(a.handleAttach("detach")))
 	http.HandleFunc(uiPath+"/api/source/add", postOnly(a.handleSourceChange("source_add")))
 	http.HandleFunc(uiPath+"/api/source/remove", postOnly(a.handleSourceChange("source_remove")))
-	http.HandleFunc(uiPath+"/api/static/note", postOnly(a.handleStaticNote))
+	http.HandleFunc(uiPath+"/api/source/note", postOnly(a.handleSourceNote))
 	http.HandleFunc(uiPath+"/api/copy/sources", postOnly(a.handleAttach("copy_sources")))
 	http.HandleFunc(uiPath+"/api/copy/manual", postOnly(a.handleCopyManual))
 	http.HandleFunc(uiPath+"/api/template/from-rule", postOnly(a.handleTemplateFromRule))

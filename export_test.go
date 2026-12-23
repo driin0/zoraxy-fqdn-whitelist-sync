@@ -21,13 +21,13 @@ func exportFixture() *Config {
 		ProviderIntervalSeconds: 7200,
 		UnroutableCIDRs:         []string{"198.51.100.0/24"},
 		Templates: []TemplateConfig{
-			{ID: "t1", Name: "One", Templates: []string{"t2"}, FQDNs: []string{"a.example.com"}},
+			{ID: "t1", Name: "One", Templates: []string{"t2"}, FQDNs: fq("a.example.com")},
 			{ID: "t2", Name: "Two", Static: []StaticEntry{{CIDR: "203.0.113.7/32", Note: "office"}}},
 			{ID: "t3", Name: "Three", Providers: []string{"cloudflare"}},
 		},
 		Rules: []RuleConfig{
-			{RuleID: "r1", Templates: []string{"t1"}, FQDNs: []string{"r.example.com"}, Providers: []string{"cloudflare"}, Static: []StaticEntry{{CIDR: "192.0.2.1/32"}}},
-			{RuleID: "r2", FQDNs: []string{"x.example.com"}},
+			{RuleID: "r1", Templates: []string{"t1"}, FQDNs: fq("r.example.com"), Providers: []string{"cloudflare"}, Static: []StaticEntry{{CIDR: "192.0.2.1/32"}}},
+			{RuleID: "r2", FQDNs: fq("x.example.com")},
 		},
 	}
 }
@@ -210,11 +210,11 @@ func TestExportIsADeepCopy(t *testing.T) {
 	}
 	f.Settings.DNSServers[0] = "X"
 	f.Settings.UnroutableCIDRs[0] = "X"
-	f.Templates[0].FQDNs[0] = "X"
+	f.Templates[0].FQDNs[0].Name = "X"
 	f.Templates[0].Templates[0] = "X"
 	f.Templates[1].Static[0].Note = "X"
 	f.Templates[2].Providers[0] = "X"
-	f.Rules[0].FQDNs[0] = "X"
+	f.Rules[0].FQDNs[0].Name = "X"
 	f.Rules[0].Templates[0] = "X"
 	f.Rules[0].Providers[0] = "X"
 	f.Rules[0].Static[0].CIDR = "X"

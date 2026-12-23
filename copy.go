@@ -18,15 +18,17 @@ import (
 // flattened, so a template reference stays a reference.
 type SourceSet struct {
 	Templates []string      `json:"templates"`
-	FQDNs     []string      `json:"fqdns"`
+	FQDNs     []FQDNEntry   `json:"fqdns"`
 	Providers []string      `json:"providers"`
 	Static    []StaticEntry `json:"static"`
 }
 
-// NoteConflict records a static present on both sides with different notes:
+// NoteConflict records an FQDN (by name) or a static (by its canonical CIDR)
+// present on both sides with different notes:
 // the target's note was kept, the source's discarded.
 type NoteConflict struct {
-	CIDR      string `json:"cidr"`
+	Kind      string `json:"kind"` // fqdn | static
+	Value     string `json:"value"`
 	Kept      string `json:"kept"`
 	Discarded string `json:"discarded"`
 }
@@ -41,7 +43,7 @@ type Skipped struct {
 // CopyReport says what a copy did. Added and AlreadyPresent partition the
 // source's entries, one report line per source entry: a value the source
 // itself lists twice is Added at its first occurrence and AlreadyPresent at
-// the next, since by then the target holds it. ShortenedNotes lists the statics whose note was cut (filled by the
+// the next, since by then the target holds it. ShortenedNotes lists the sources whose note was cut (filled by the
 // manual-entry conversion, never by OpCopySources).
 type CopyReport struct {
 	Added          SourceSet      `json:"added"`
@@ -58,7 +60,7 @@ func (s SourceSet) MarshalJSON() ([]byte, error) {
 		s.Templates = []string{}
 	}
 	if s.FQDNs == nil {
-		s.FQDNs = []string{}
+		s.FQDNs = []FQDNEntry{}
 	}
 	if s.Providers == nil {
 		s.Providers = []string{}
@@ -108,7 +110,7 @@ func ownSources(cfg *Config, t Target) (SourceSet, error) {
 	}
 	return SourceSet{
 		Templates: append([]string(nil), *refs.Templates...),
-		FQDNs:     append([]string(nil), *refs.FQDNs...),
+		FQDNs:     append([]FQDNEntry(nil), *refs.FQDNs...),
 		Providers: append([]string(nil), *refs.Providers...),
 		Static:    append([]StaticEntry(nil), *refs.Static...),
 	}, nil
@@ -116,8 +118,8 @@ func ownSources(cfg *Config, t Target) (SourceSet, error) {
 
 // OpCopySources merges src into to by union, in src order, and fills report
 // when the Op runs (reset first, so a preview and a save each get their own).
-// Nothing is removed from the target. A static already there under any
-// spelling keeps the target's note; a differing source note is reported. A
+// Nothing is removed from the target. An FQDN already there, or a static
+// under any spelling, keeps the target's note; a differing source note is reported. A
 // static that does not normalise, or overlaps unroutable_cidrs, is skipped
 // with its reason rather than failing the copy.
 func OpCopySources(src SourceSet, to Target, report *CopyReport) Op {
@@ -157,7 +159,11 @@ func copySourcesBare(src SourceSet, to Target, report *CopyReport, verbatim bool
 			report.Added.Templates = append(report.Added.Templates, id)
 		}
 		for _, f := range src.FQDNs {
-			if containsString(*refs.FQDNs, f) {
+			if i := fqdnIndex(*refs.FQDNs, f.Name); i >= 0 {
+				if kept := (*refs.FQDNs)[i].Note; kept != f.Note {
+					report.NoteConflicts = append(report.NoteConflicts,
+						NoteConflict{Kind: "fqdn", Value: f.Name, Kept: kept, Discarded: f.Note})
+				}
 				report.AlreadyPresent.FQDNs = append(report.AlreadyPresent.FQDNs, f)
 				continue
 			}
@@ -196,7 +202,7 @@ func copySourcesBare(src SourceSet, to Target, report *CopyReport, verbatim bool
 				found = true
 				if existing.Note != e.Note {
 					report.NoteConflicts = append(report.NoteConflicts,
-						NoteConflict{CIDR: canonical, Kept: existing.Note, Discarded: e.Note})
+						NoteConflict{Kind: "static", Value: canonical, Kept: existing.Note, Discarded: e.Note})
 				}
 				break
 			}
@@ -215,7 +221,7 @@ func copySourcesBare(src SourceSet, to Target, report *CopyReport, verbatim bool
 // carry: Zoraxy keeps comments HTML-escaped, so it is unescaped first; control
 // characters and line breaks (breaksNoteLine) become a space; the result is
 // trimmed and cut to
-// MaxStaticNoteChars runes, the last one "…" when it was cut.
+// MaxNoteChars runes, the last one "…" when it was cut.
 func noteFromComment(stored string) (note string, shortened bool) {
 	return cleanNote(html.UnescapeString(stored))
 }
@@ -231,10 +237,10 @@ func cleanNote(s string) (note string, shortened bool) {
 		return r
 	}, s)
 	s = strings.TrimSpace(s)
-	if utf8.RuneCountInString(s) <= MaxStaticNoteChars {
+	if utf8.RuneCountInString(s) <= MaxNoteChars {
 		return s, false
 	}
-	r := []rune(s)[:MaxStaticNoteChars-1]
+	r := []rune(s)[:MaxNoteChars-1]
 	return strings.TrimSpace(string(r)) + "…", true
 }
 
@@ -563,8 +569,12 @@ func pickFrom(src SourceSet, pick *SourcePick, label string) (SourceSet, error) 
 	if out.Templates, err = strs(src.Templates, pick.Templates); err != nil {
 		return SourceSet{}, err
 	}
-	if out.FQDNs, err = strs(src.FQDNs, pick.FQDNs); err != nil {
+	names, err := strs(fqdnNames(src.FQDNs), pick.FQDNs)
+	if err != nil {
 		return SourceSet{}, err
+	}
+	for _, n := range names {
+		out.FQDNs = append(out.FQDNs, src.FQDNs[fqdnIndex(src.FQDNs, n)])
 	}
 	if out.Providers, err = strs(src.Providers, pick.Providers); err != nil {
 		return SourceSet{}, err

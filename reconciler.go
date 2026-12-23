@@ -404,7 +404,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			wants.FirstKnown[entry] = source
 		}
 	}
-	for _, fqdn := range rule.FQDNs {
+	for _, fqdn := range fqdnNames(rule.FQDNs) {
 		wants.Sources[fqdn] = true
 		ips, err := r.Resolver.Resolve(fqdn)
 		if err == nil {
@@ -771,9 +771,9 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// Zoraxy keys entries by address, so the add overwrites the comment: one
 	// write, the entry never leaves (the adopt job's technique). Only the
 	// owner token changes: the text after it (an adopted entry's original
-	// comment) is kept as stored, so releasing or rolling back the entry
-	// still gives the operator's comment back. A failed write is reported and
-	// retried next cycle; it removes nothing. Only the entry stored under
+	// comment) is kept as stored, so releasing the entry still gives the
+	// operator's comment back. A failed write is reported and retried next
+	// cycle; it removes nothing. Only the entry stored under
 	// the canonical key, whatever the listing order: a relabel happens only
 	// for an address some source wants, so its legacy spellings are removed
 	// in 3b on this same cycle (or, on a frozen rule, nothing is relabelled).
@@ -1020,7 +1020,7 @@ func (r *Reconciler) All(cfg *Config, force bool) []ReconcileResult {
 		// Bookkeeping follows the effective rule too: an FQDN or a provider
 		// reached only through a template is configured, so it keeps its
 		// failure clock, last resolution and fetch schedule.
-		for _, fqdn := range eff.FQDNs {
+		for _, fqdn := range fqdnNames(eff.FQDNs) {
 			configured[fqdn] = true
 		}
 		for _, id := range eff.Providers {

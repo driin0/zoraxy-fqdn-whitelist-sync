@@ -292,12 +292,12 @@ function renderTable(force) {
     const selRows = sourceSelRows(cfgRule(currentRule));
     if (stateCache) selPrune(sel, selRows.filter(r => r.selectable).map(r => r.key));
     drawSelChrome("rule", sel, selRows);
-    if (!force && tableBusy({ menuOpen: $t.find(".rowMenu.active").length > 0, noteEditing: noteEditingCidr() })) return;
+    if (!force && tableBusy({ menuOpen: $t.find(".rowMenu.active").length > 0, noteEditing: noteEditingKey() })) return;
     const prefix = currentRule + "\u0000";
     const openTemplates = new Set(Array.from(expandedTemplates)
         .filter(k => k.indexOf(prefix) === 0).map(k => k.slice(prefix.length)));
     const model = sourcesTableModel(cfgRule(currentRule), resultFor(currentRule), stateTemplates(), stateProviders());
-    const html = renderSourcesTable(model, { expanded: expandedSources, expandedTemplates: openTemplates, unreachable: !!unreachable, noteEditing: noteEditingCidr(), selected: sel.keys });
+    const html = renderSourcesTable(model, { expanded: expandedSources, expandedTemplates: openTemplates, unreachable: !!unreachable, noteEditing: noteEditingKey(), selected: sel.keys });
     if (drawKeepingFocus($t, html)) initRowMenus($t);
 }
 
@@ -320,46 +320,50 @@ function renderTemplateTable(force) {
     const selRows = sourceSelRows(tpl);
     selPrune(sel, selRows.filter(r => r.selectable).map(r => r.key));
     drawSelChrome("template", sel, selRows);
-    if (!force && tableBusy({ menuOpen: $t.find(".rowMenu.active").length > 0, noteEditing: noteEditingCidr() })) return;
+    if (!force && tableBusy({ menuOpen: $t.find(".rowMenu.active").length > 0, noteEditing: noteEditingKey() })) return;
     const results = reachedResults(tpl.id, cfgRules(), stateTemplates(), stateResults());
-    const html = renderTemplateSourcesTable(templatePageModel(tpl, stateTemplates(), stateProviders(), results), { expanded: expandedSources, noteEditing: noteEditingCidr(), selected: sel.keys });
+    const html = renderTemplateSourcesTable(templatePageModel(tpl, stateTemplates(), stateProviders(), results), { expanded: expandedSources, noteEditing: noteEditingKey(), selected: sel.keys });
     if (drawKeepingFocus($t, html)) initRowMenus($t);
 }
 
-// --- editing a static's note ---
-// The static whose note is open in the table: {rule, template, cidr}, one of
-// rule/template set, the page it belongs to. It ends with the page: a route
+// --- editing a source's note ---
+// The FQDN or static whose note is open in the table: {rule, template, kind,
+// value}, one of rule/template set, the page it belongs to. It ends with the page: a route
 // change to any other page clears it (router.js syncRoute, through
 // noteEditingAfterRoute), so coming back does not find it open, and the
 // table is not busy meanwhile.
 let noteEditing = null;
 
-function noteEditingCidr() {
+function noteEditingKey() {
     noteEditing = noteEditingAfterRoute(noteEditing, currentRoute);
-    return noteEditing ? noteEditing.cidr : null;
+    return noteEditing ? sourceSelKey(noteEditing.kind, noteEditing.value) : null;
 }
 
 function noteTable() { return $(currentRoute && currentRoute.kind === "template" ? "#templateTable" : "#fqdnTable"); }
 
-// The stored note of a static the current page owns.
-function storedNote(cidr) {
+// The stored note of a source the current page owns; null when it has none by
+// that kind and value.
+function storedNote(kind, value) {
     const owner = currentRoute && currentRoute.kind === "template" ? editedTemplate() : cfgRule(currentRule);
-    const s = ((owner && owner.static) || []).find(x => x.cidr === cidr);
+    const s = kind === "fqdn" ? ((owner && owner.fqdns) || []).find(x => x.name === value)
+        : kind === "static" ? ((owner && owner.static) || []).find(x => x.cidr === value) : null;
     return s ? s.note || "" : null;
 }
 
-function startNoteEdit(cidr) {
-    if (storedNote(cidr) === null) return;
+function startNoteEdit(kind, value) {
+    if (storedNote(kind, value) === null) return;
     noteEditing = currentRoute && currentRoute.kind === "template"
-        ? { template: currentTemplate, cidr: cidr } : { rule: currentRule, cidr: cidr };
+        ? { template: currentTemplate, kind: kind, value: value } : { rule: currentRule, kind: kind, value: value };
     renderTable(true);
     noteTable().find(".noteInput").first().trigger("focus").trigger("select");
 }
 
-function endNoteEdit(cidr) {
+// Closes the editor and gives the focus back to the ⋯ of its row (key, its
+// sourceSelKey).
+function endNoteEdit(key) {
     noteEditing = null;
     renderTable(true);
-    noteTable().find("[data-focus]").filter(function () { return this.getAttribute("data-focus") === "menu:static:" + cidr; }).first().trigger("focus");
+    noteTable().find("[data-focus]").filter(function () { return this.getAttribute("data-focus") === "menu:" + key; }).first().trigger("focus");
 }
 
 // Posts the note through the existing endpoint. On failure the input stays,
@@ -369,17 +373,20 @@ let noteSaving = false; // a Save is in flight: Enter then a click must not post
 function saveNoteEdit($row) {
     if (!noteEditing || noteSaving) return;
     noteSaving = true;
-    const cidr = noteEditing.cidr;
-    const params = noteEditing.template ? { template_id: noteEditing.template } : { rule_id: noteEditing.rule };
-    params.cidr = cidr;
+    const ed = noteEditing;
+    const params = ed.template ? { template_id: ed.template } : { rule_id: ed.rule };
+    params.kind = ed.kind;
+    params.value = ed.value;
     params.note = noteText($row.find(".noteInput").first().val());
-    apiPost("./api/static/note", params, () => {
+    apiPost("./api/source/note", params, () => {
         notify("Note saved", true);
-        noteEditing = null;
         noteSaving = false;
+        // Another row's note may have been opened while this one was being
+        // saved: that editor is not this save's to close.
+        if (noteEditing === ed) noteEditing = null;
         // Closed after the reload whatever it answers: a failed GET must not
         // leave a stale editor behind.
-        loadState().always(() => endNoteEdit(cidr));
+        loadState().always(() => { if (!noteEditing) endNoteEdit(sourceSelKey(ed.kind, ed.value)); });
     }, "Saving the note failed", () => { noteSaving = false; });
 }
 
@@ -455,7 +462,7 @@ function rowMenuChoice($dd, value) {
         navigateTo({ kind: "template", id: id });
         return;
     }
-    if (pick.run === "edit_note") { startNoteEdit(id); return; }
+    if (pick.run === "edit_note") { startNoteEdit(kind, id); return; }
     if (pick.run === "rename") { startRename(id); return; }
     if (pick.run === "delete") { deleteTemplate(); return; }
     if (pick.run === "unpack_all") { unpackEverywhere(); return; }
@@ -1104,13 +1111,19 @@ function drawAttachDupes() {
     $("#dialogBody .attachDupes").html(attachDupesHTML(attachDialogAdoptable, ticked));
 }
 
+// What names a dialog's box: the kind and value of a source with another note
+// (copy.js noteKey), or the address of an adoption.
+function boxKey(el) {
+    return el.getAttribute("data-key") || el.getAttribute("data-cidr");
+}
+
 // The boxes the operator can tick in the dialog, as they are now: the absorb
 // box (null when there is none), and for the note and adopt boxes which are
-// shown and which ticked, by address.
+// shown and which ticked, by key.
 function dialogTicks() {
     const read = sel => ({
-        seen: $("#dialogBody " + sel).map(function () { return this.getAttribute("data-cidr"); }).get(),
-        on: $("#dialogBody " + sel + ":checked").map(function () { return this.getAttribute("data-cidr"); }).get(),
+        seen: $("#dialogBody " + sel).map(function () { return boxKey(this); }).get(),
+        on: $("#dialogBody " + sel + ":checked").map(function () { return boxKey(this); }).get(),
     });
     const all = $("#dialogBody .absorbAll");
     return { absorbAll: all.length ? all.prop("checked") === true : null, notes: read(".absorbNote"), adopt: read(".adoptCidr") };
@@ -1122,7 +1135,7 @@ function applyTicks(keep) {
     if (!keep) return;
     if (keep.absorbAll !== null) $("#dialogBody .absorbAll").prop("checked", keep.absorbAll);
     const put = (sel, k) => $("#dialogBody " + sel).each(function () {
-        const c = this.getAttribute("data-cidr");
+        const c = boxKey(this);
         if (k.seen.indexOf(c) >= 0) this.checked = k.on.indexOf(c) >= 0;
     });
     put(".absorbNote", keep.notes);
@@ -1137,9 +1150,9 @@ function reviewFailed(err) {
     $("#dialogConfirmBtn").prop("disabled", false);
 }
 
-// The statics with another note whose own absorb box is ticked.
+// The sources with another note whose own absorb box is ticked, by noteKey.
 function tickedAbsorbNotes() {
-    return $("#dialogBody .absorbNote:checked").map(function () { return $(this).attr("data-cidr"); }).get();
+    return $("#dialogBody .absorbNote:checked").map(function () { return $(this).attr("data-key"); }).get();
 }
 
 
@@ -2015,9 +2028,9 @@ function importBack() {
     drawImport();
 }
 
-// The note the add box put aside while its input read as a hostname
-// (rulepage.js noteFieldAfterInput); it comes back when the input reads as an
-// address again, and goes with a successful Add or a route change
+// The note the add box put aside while its input was empty (rulepage.js
+// noteFieldAfterInput); it comes back when the input holds something again,
+// and goes with a successful Add or a route change
 // (router.js syncRoute).
 let sourceNoteAside = "";
 
@@ -2275,14 +2288,6 @@ $(function () {
     });
     $(document).on("keydown", escClearsSelection);
 
-    $("#prepareRollbackBtn").on("click", function () {
-        openDialog("Prepare a rollback to v1.2.x", renderRollbackConfirm(), "Prepare rollback", function () {
-            apiPost("./api/prepare-rollback", {},
-                resp => followJob(resp.job, "Prepare rollback to v1.2.x", { ruleName: ruleNameOf }),
-                "Prepare rollback failed", closeDialog);
-        });
-    });
-
     // Remember which address lists are open, so a redraw restores them; the
     // redraw that follows at once makes the drawn HTML say so too, or the next
     // changed poll would find it stale. "toggle" does not bubble, hence the
@@ -2297,14 +2302,14 @@ $(function () {
     document.getElementById("fqdnTable").addEventListener("toggle", rememberAddrs, true);
     document.getElementById("templateTable").addEventListener("toggle", rememberAddrs, true);
 
-    // A static's note, edited in its row: Save or Enter posts it, Cancel or
+    // A source's note, edited in its row: Save or Enter posts it, Cancel or
     // Escape puts the stored note back.
     $("#fqdnTable, #templateTable").on("click", ".noteSave", function () { saveNoteEdit($(this).closest(".noteEditor")); });
-    $("#fqdnTable, #templateTable").on("click", ".noteCancel", function () { endNoteEdit($(this).attr("data-cidr")); });
+    $("#fqdnTable, #templateTable").on("click", ".noteCancel", () => endNoteEdit(noteEditingKey()));
     $("#fqdnTable, #templateTable").on("keydown", ".noteInput", function (ev) {
         const act = noteEditorKey(ev.key, keyComposing(ev));
         if (act === "save") { ev.preventDefault(); saveNoteEdit($(this).closest(".noteEditor")); }
-        if (act === "cancel") { ev.preventDefault(); endNoteEdit($(this).attr("data-cidr")); }
+        if (act === "cancel") { ev.preventDefault(); endNoteEdit(noteEditingKey()); }
     });
 
     $("#refreshBtn").on("click", function () {

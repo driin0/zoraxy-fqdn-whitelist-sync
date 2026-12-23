@@ -131,10 +131,10 @@ func TestAttachRefusesAnUnknownTemplate(t *testing.T) {
 func TestTargetNamesExactlyOne(t *testing.T) {
 	cfg := &Config{}
 	a := createTemplate(t, cfg, "A")
-	if err := OpAddFQDN(Target{}, "a.example.com")(cfg); err == nil || err.Error() != "rule_id is empty" {
+	if err := OpAddFQDN(Target{}, "a.example.com", "")(cfg); err == nil || err.Error() != "rule_id is empty" {
 		t.Errorf("no target: err = %v, want rule_id is empty", err)
 	}
-	if err := OpAddFQDN(Target{Rule: "r1", Template: a}, "a.example.com")(cfg); err == nil {
+	if err := OpAddFQDN(Target{Rule: "r1", Template: a}, "a.example.com", "")(cfg); err == nil {
 		t.Error("a target naming both a rule and a template was accepted")
 	}
 }
@@ -226,11 +226,11 @@ func TestTemplateSourceOpsMirrorRuleOps(t *testing.T) {
 	id := createTemplate(t, cfg, "Lavoro")
 	tg := Target{Template: id}
 
-	mustApply(t, cfg, OpAddFQDN(tg, " ufficio.example.net "))
-	if err := OpAddFQDN(tg, "ufficio.example.net")(cfg); err == nil || !strings.Contains(err.Error(), `already present in template "Lavoro"`) {
+	mustApply(t, cfg, OpAddFQDN(tg, " ufficio.example.net ", ""))
+	if err := OpAddFQDN(tg, "ufficio.example.net", "")(cfg); err == nil || !strings.Contains(err.Error(), `already present in template "Lavoro"`) {
 		t.Errorf("duplicate fqdn: err = %v", err)
 	}
-	if err := OpAddFQDN(tg, "not a name")(cfg); err == nil {
+	if err := OpAddFQDN(tg, "not a name", "")(cfg); err == nil {
 		t.Error("invalid fqdn accepted")
 	}
 	mustApply(t, cfg, OpAddProvider(tg, "cloudflare"))
@@ -255,7 +255,7 @@ func TestTemplateSourceOpsMirrorRuleOps(t *testing.T) {
 		t.Error("static wider than the floor accepted")
 	}
 	got := templateByID(t, cfg, id)
-	if len(got.FQDNs) != 1 || got.FQDNs[0] != "ufficio.example.net" ||
+	if len(got.FQDNs) != 1 || got.FQDNs[0].Name != "ufficio.example.net" ||
 		len(got.Providers) != 1 || len(got.Static) != 1 || got.Static[0] != (StaticEntry{CIDR: "10.20.0.7/32", Note: "linea backup"}) {
 		t.Fatalf("template = %+v", got)
 	}
@@ -275,7 +275,7 @@ func TestTemplateSourceOpsMirrorRuleOps(t *testing.T) {
 			t.Errorf("removing a missing %s: err = %v", name, err)
 		}
 	}
-	if err := OpAddFQDN(Target{Template: "t_missing000"}, "a.example.com")(cfg); err == nil {
+	if err := OpAddFQDN(Target{Template: "t_missing000"}, "a.example.com", "")(cfg); err == nil {
 		t.Error("an edit on an unknown template succeeded")
 	}
 }
@@ -288,7 +288,7 @@ func TestSetStaticNoteChangesOnlyTheNote(t *testing.T) {
 		mustApply(t, cfg, op)
 		op, _ = OpAddStatic(tg, "10.1.0.1", "other")
 		mustApply(t, cfg, op)
-		mustApply(t, cfg, OpSetStaticNote(tg, "10.0.0.5/24", "  new note "))
+		mustApply(t, cfg, OpSetSourceNote(tg, "static", "10.0.0.5/24", "  new note "))
 		refs, err := sourcesOf(cfg, tg, false)
 		if err != nil {
 			t.Fatal(err)
@@ -297,16 +297,16 @@ func TestSetStaticNoteChangesOnlyTheNote(t *testing.T) {
 		if fmt.Sprint(*refs.Static) != fmt.Sprint(want) {
 			t.Errorf("%+v: statics = %+v, want %+v", tg, *refs.Static, want)
 		}
-		if err := OpSetStaticNote(tg, "10.9.0.0/24", "x")(cfg); err == nil {
+		if err := OpSetSourceNote(tg, "static", "10.9.0.0/24", "x")(cfg); err == nil {
 			t.Errorf("%+v: note on a missing static succeeded", tg)
 		}
-		if err := OpSetStaticNote(tg, "10.0.0.0/24", "bad\x01")(cfg); err == nil {
+		if err := OpSetSourceNote(tg, "static", "10.0.0.0/24", "bad\x01")(cfg); err == nil {
 			t.Errorf("%+v: a control character was accepted", tg)
 		}
 	}
 }
 
-func TestSaveWritesSchemaThree(t *testing.T) {
+func TestSaveWritesTheCurrentSchemaWithTemplates(t *testing.T) {
 	s := loadStore(t, noUnroutable)
 	op, id := OpCreateTemplate("Lavoro")
 	if err := s.applyOp(op); err != nil {
@@ -323,8 +323,8 @@ func TestSaveWritesSchemaThree(t *testing.T) {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		t.Fatal(err)
 	}
-	if raw.Schema != 3 {
-		t.Errorf("saved schema = %d, want 3", raw.Schema)
+	if raw.Schema != CurrentSchema {
+		t.Errorf("saved schema = %d, want %d", raw.Schema, CurrentSchema)
 	}
 	if len(raw.Templates) != 1 || raw.Templates[0].ID != id || raw.Templates[0].Name != "Lavoro" {
 		t.Errorf("saved templates = %+v", raw.Templates)
@@ -394,7 +394,7 @@ func TestATemplateEditOnABrokenGraphIsRefusedOnlyForNewProblems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustApply(t, cfg, OpAddFQDN(Target{Template: "t_aaaaaaaaaa"}, "a.example.com"))
+	mustApply(t, cfg, OpAddFQDN(Target{Template: "t_aaaaaaaaaa"}, "a.example.com", ""))
 	mustApply(t, cfg, OpDetachTemplate(Target{Rule: "r1"}, "t_gone000000"))
 	mustApply(t, cfg, OpDetachTemplate(Target{Template: "t_bbbbbbbbbb"}, "t_aaaaaaaaaa"))
 	if err := validateTemplateGraph(cfg); err != nil {
@@ -638,8 +638,8 @@ func TestTemplatesInTheConfigAreCapped(t *testing.T) {
 	cfg = full(MaxTemplates - 1)
 	file := importFile()
 	file.Templates = []TemplateConfig{
-		{ID: tid("a"), Name: "A", FQDNs: []string{"a.example.com"}},
-		{ID: tid("b"), Name: "B", FQDNs: []string{"b.example.com"}},
+		{ID: tid("a"), Name: "A", FQDNs: fq("a.example.com")},
+		{ID: tid("b"), Name: "B", FQDNs: fq("b.example.com")},
 	}
 	var rep ImportReport
 	if err := OpImportTemplates(file, nil, &rep)(cfg); err == nil || !strings.Contains(err.Error(), want) {

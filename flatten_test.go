@@ -9,14 +9,14 @@ import (
 func TestFlattenUnionsRuleAndTemplates(t *testing.T) {
 	cfg := &Config{Templates: []TemplateConfig{{
 		ID: "t_office", Name: "Office",
-		FQDNs:     []string{"b.example.com", "a.example.com"},
+		FQDNs:     fq("b.example.com", "a.example.com"),
 		Providers: []string{"cloudflare"},
 		Static:    []StaticEntry{{CIDR: "10.20.0.8/32", Note: "printer"}},
 	}}}
 	rule := RuleConfig{
 		RuleID:    "default",
 		Templates: []string{"t_office"},
-		FQDNs:     []string{"a.example.com"},
+		FQDNs:     fq("a.example.com"),
 		Static:    []StaticEntry{{CIDR: "10.20.0.7/32"}},
 	}
 
@@ -25,7 +25,7 @@ func TestFlattenUnionsRuleAndTemplates(t *testing.T) {
 	if eff.RuleID != "default" || eff.Templates != nil {
 		t.Errorf("eff = %+v, want the rule id kept and no templates", eff)
 	}
-	if want := []string{"a.example.com", "b.example.com"}; !reflect.DeepEqual(eff.FQDNs, want) {
+	if want := fq("a.example.com", "b.example.com"); !reflect.DeepEqual(eff.FQDNs, want) {
 		t.Errorf("fqdns = %v, want %v (rule first, deduplicated)", eff.FQDNs, want)
 	}
 	if want := []string{"cloudflare"}; !reflect.DeepEqual(eff.Providers, want) {
@@ -55,15 +55,15 @@ func TestFlattenUnionsRuleAndTemplates(t *testing.T) {
 // name both paths.
 func TestFlattenNestedAndDiamond(t *testing.T) {
 	cfg := &Config{Templates: []TemplateConfig{
-		{ID: "t_lavoro", Name: "Lavoro", Templates: []string{"t_base"}, FQDNs: []string{"l.example.com"}},
+		{ID: "t_lavoro", Name: "Lavoro", Templates: []string{"t_base"}, FQDNs: fq("l.example.com")},
 		{ID: "t_casa", Name: "Casa", Templates: []string{"t_base"}},
-		{ID: "t_base", Name: "Base", FQDNs: []string{"base.example.com"}, Static: []StaticEntry{{CIDR: "10.0.0.1/32"}}},
+		{ID: "t_base", Name: "Base", FQDNs: fq("base.example.com"), Static: []StaticEntry{{CIDR: "10.0.0.1/32"}}},
 	}}
 	rule := RuleConfig{RuleID: "r", Templates: []string{"t_lavoro", "t_casa"}}
 
 	eff, origins, problems := Flatten(cfg, rule)
 
-	if want := []string{"l.example.com", "base.example.com"}; !reflect.DeepEqual(eff.FQDNs, want) {
+	if want := fq("l.example.com", "base.example.com"); !reflect.DeepEqual(eff.FQDNs, want) {
 		t.Errorf("fqdns = %v, want %v (depth-first, reference order)", eff.FQDNs, want)
 	}
 	if len(eff.Static) != 1 {
@@ -86,14 +86,14 @@ func TestFlattenNestedAndDiamond(t *testing.T) {
 
 func TestFlattenTerminatesOnACycle(t *testing.T) {
 	cfg := &Config{Templates: []TemplateConfig{
-		{ID: "t_a", Name: "Lavoro", Templates: []string{"t_b"}, FQDNs: []string{"a.example.com"}},
-		{ID: "t_b", Name: "Lavoro Amm", Templates: []string{"t_a"}, FQDNs: []string{"b.example.com"}},
+		{ID: "t_a", Name: "Lavoro", Templates: []string{"t_b"}, FQDNs: fq("a.example.com")},
+		{ID: "t_b", Name: "Lavoro Amm", Templates: []string{"t_a"}, FQDNs: fq("b.example.com")},
 	}}
 	rule := RuleConfig{RuleID: "r", Templates: []string{"t_a"}}
 
 	eff, _, problems := Flatten(cfg, rule)
 
-	if want := []string{"a.example.com", "b.example.com"}; !reflect.DeepEqual(eff.FQDNs, want) {
+	if want := fq("a.example.com", "b.example.com"); !reflect.DeepEqual(eff.FQDNs, want) {
 		t.Errorf("fqdns = %v, want %v — a cycle is flattened fully", eff.FQDNs, want)
 	}
 	want := [][]string{{"Lavoro", "Lavoro Amm", "Lavoro"}}
@@ -111,11 +111,11 @@ func TestFlattenReportsUnknownAndTooDeep(t *testing.T) {
 		{ID: "t_2", Name: "2", Templates: []string{"t_3"}},
 		{ID: "t_3", Name: "3", Templates: []string{"t_4"}},
 		{ID: "t_4", Name: "4", Templates: []string{"t_5"}},
-		{ID: "t_5", Name: "5", FQDNs: []string{"deep.example.com"}},
+		{ID: "t_5", Name: "5", FQDNs: fq("deep.example.com")},
 	}}
 	eff, _, problems := Flatten(cfg, RuleConfig{RuleID: "r", Templates: []string{"t_1", "t_missing"}})
 
-	if !reflect.DeepEqual(eff.FQDNs, []string{"deep.example.com"}) {
+	if !reflect.DeepEqual(eff.FQDNs, fq("deep.example.com")) {
 		t.Errorf("fqdns = %v, want the over-deep template flattened fully", eff.FQDNs)
 	}
 	if !problems.TooDeep {
@@ -195,18 +195,18 @@ func TestFlattenStackedDiamondsPastThePathCapReachEverySource(t *testing.T) {
 	for level := 0; level < levels; level++ {
 		for _, side := range []string{"a", "b"} {
 			tpl := TemplateConfig{ID: id(level, side), Name: id(level, side),
-				FQDNs: []string{id(level, side) + ".example.com"}}
+				FQDNs: fq(id(level, side) + ".example.com")}
 			if level+1 < levels {
 				tpl.Templates = []string{id(level+1, "a"), id(level+1, "b")}
 			} else {
 				tpl.Templates = []string{"t_leaf"}
 			}
 			cfg.Templates = append(cfg.Templates, tpl)
-			want = append(want, tpl.FQDNs[0])
+			want = append(want, tpl.FQDNs[0].Name)
 		}
 	}
 	cfg.Templates = append(cfg.Templates, TemplateConfig{ID: "t_leaf", Name: "Leaf",
-		FQDNs:     []string{"leaf.example.com"},
+		FQDNs:     fq("leaf.example.com"),
 		Providers: []string{"cloudflare"},
 		Static:    []StaticEntry{{CIDR: "10.20.0.7/32"}}})
 	want = append(want, "leaf.example.com")
@@ -214,7 +214,7 @@ func TestFlattenStackedDiamondsPastThePathCapReachEverySource(t *testing.T) {
 	eff, origins, _ := Flatten(cfg, RuleConfig{RuleID: "default", Templates: []string{id(0, "a"), id(0, "b")}})
 
 	got := map[string]bool{}
-	for _, f := range eff.FQDNs {
+	for _, f := range fqdnNames(eff.FQDNs) {
 		got[f] = true
 	}
 	for _, f := range want {

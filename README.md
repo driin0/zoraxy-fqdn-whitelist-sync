@@ -136,8 +136,8 @@ kept in the address, so a reload stays where it was.
 - **A template's page** has the same layout: its sources, the rules it
   reaches, and the same add box. Every change made there is previewed against
   those rules before it is saved.
-- **Settings** is one page with one **Save**: name resolution, providers, the
-  never-authorise list, and *Prepare rollback*. It counts the changes not yet
+- **Settings** is one page with one **Save**: name resolution, providers, and
+  the never-authorise list. It counts the changes not yet
   saved, and leaving the page with some asks whether to discard them.
 - **One dialog** shows every preview and confirmation, always in the part of
   the frame you are looking at, however far the page is scrolled.
@@ -190,14 +190,14 @@ The plugin writes `config.json` next to its binary on first start:
 
 | Key | Meaning | Default |
 |---|---|---|
-| `schema` | The configuration format, written by the plugin on every save. This version reads and writes schema 3; a file without it is schema 1, and a schema 1 or 2 file is saved as 3 the next time the plugin writes it. Leave it alone. | `3` |
+| `schema` | The configuration format, written by the plugin on every save. This version reads and writes schema 4; a file without it is schema 1, and an older file is saved as 4 the next time the plugin writes it, after a [backup](#going-back-to-an-older-version). Leave it alone. | `4` |
 | `interval_seconds` | How often to re-resolve and reconcile. Minimum 15. | `30` |
 | `dns_servers` | Resolvers to query, in order. Empty means the system resolver. Used for FQDN lookups only — provider lists are always fetched through the system resolver. | system |
 | `dns_failure_grace_seconds` | How long to keep the last known IPs when a lookup fails ambiguously. `0` fails closed at once. | `3600` |
 | `unroutable_cidrs` | Ranges that must never be authorised. An explicit empty list disables the check. | RFC 5737, loopback, link-local, and other sentinels |
 | `provider_interval_seconds` | How often published provider ranges are refetched. Minimum 3600. | `43200` |
 | `rules[].rule_id` | Zoraxy access-rule ID. `default` is the global rule. | — |
-| `rules[].fqdns` | FQDNs whose resolved IPs sync into that rule. | — |
+| `rules[].fqdns` | FQDNs whose resolved IPs sync into that rule, each `{"name": "…", "note": "…"}`; the note is optional. A bare string, the older form, is still read. See [Notes on FQDNs](#notes-on-fqdns). | — |
 | `rules[].providers` | Known provider ids whose ranges sync into that rule. Currently `cloudflare`. | none |
 | `rules[].static` | Static addresses authorised on that rule, each `{"cidr": "…", "note": "…"}`. See [Static addresses](#static-addresses). | none |
 | `rules[].templates` | Ids of the templates applied to that rule. | none |
@@ -205,6 +205,26 @@ The plugin writes `config.json` next to its binary on first start:
 
 Private RFC 1918 ranges are deliberately *not* in the unroutable defaults: an
 internal FQDN resolving into private space is a case worth syncing.
+
+## Notes on FQDNs
+
+A hostname does not say who or what is behind it. An FQDN of a rule or of a
+template can carry a note, as a static does: type it next to the hostname when
+you add it, or use **Edit note** in the FQDN's ⋯ menu at any time. The rule's
+Sources table shows it under the name (`FQDN · notebook, accounting`).
+
+- **It is for you only.** The note stays in the plugin's config; the entry's
+  comment in Zoraxy is `fqdn-sync:<fqdn>` whatever the note says. Writing one
+  changes no address, so it is saved at once, with no preview, and it does not
+  restart the [grace period](#what-it-guarantees) of an FQDN that is failing to
+  resolve.
+- An empty note clears it; a note is at most 200 characters, with no control
+  characters.
+- **It follows the FQDN** when you copy or move it, save a rule as a template,
+  unpack a template, export and import. Where both sides have the FQDN under
+  different notes, the target's is kept and the preview names the other.
+- An FQDN a template brings shows the note it has there; edit it on the
+  template's page.
 
 ## Provider ranges
 
@@ -294,10 +314,6 @@ successful resolution, only the entries whose marker names it are protected. A
 provider is in the same position until its first successful fetch: its cache is
 empty, and it keeps only the entries that carry its marker.
 
-To go back to v1.2.x after configuring statics, read
-[Rolling back to v1.2.x](#rolling-back-to-v12x) first: v1.2.x revokes them
-otherwise.
-
 ## Templates
 
 A template is a named set of sources — FQDNs, provider ranges, static
@@ -344,7 +360,7 @@ preview showed: if anything was saved in between, from another tab or another
 administrator, the change is refused with *the configuration changed since the
 preview — review it again*, and nothing is written. Preview again and confirm
 what you now see. A change to a rule's own sources moves only that rule and is
-saved directly, as before; a note on a static changes no address and needs no
+saved directly, as before; a note on an FQDN or a static changes no address and needs no
 preview either.
 
 ### Add, move and remove sources
@@ -357,8 +373,8 @@ confirmation, previewed and bound to the revision like every other.
 - **Add to template** copies the selected sources into a template you pick,
   or into a new one you name. The owner keeps them. Every rule the template
   reaches gains their addresses, and the preview lists those rules; a source
-  the template already has is reported as already there, and when a static is
-  on both sides with different notes, the template's note is kept and the
+  the template already has is reported as already there, and when an FQDN or a
+  static is on both sides with different notes, the template's note is kept and the
   preview names the one dropped. A new template made this way is not attached
   anywhere.
 - **Move to template** copies them in the same way and removes them from the
@@ -369,7 +385,7 @@ confirmation, previewed and bound to the revision like every other.
   change. Its Zoraxy entries stay as they are, same keys and same comments,
   because a marker names the source and never the template it comes through.
   The preview lists only the *other* rules the template reaches, which gain
-  the addresses. Statics move with their notes, verbatim.
+  the addresses. FQDNs and statics move with their notes, verbatim.
 - **Remove** takes the selected sources off the owner in one save, all or
   nothing. The preview lists the addresses that go; each entry is revoked on
   the next cycle, unless another source of the rule still wants it.
@@ -436,8 +452,8 @@ entries.
   stayed whatever happened to the static; that is the difference. If another
   source of the rule still wants the address, the entry stays and its marker is
   relabelled to that source; the original comment stays after the new marker,
-  byte for byte, so Release (once a static owns it again) or
-  **Prepare rollback** still gives it back.
+  byte for byte, so Release (once a static owns it again)
+  still gives it back.
 - **Release** hands a managed static entry back: the marker is removed from the
   comment and the original comment, if the entry had one, is restored
   (`Mario &amp; Co` again); an entry the plugin wrote itself gets
@@ -473,8 +489,8 @@ there, and what was skipped, and nothing is saved until you confirm.
   *Add another rule's manual entries as statics*, entry by entry. **Review
   again** after a refused confirmation keeps your ticks. While a copy is being
   confirmed, the rule picker and the boxes are frozen.
-- **The target's note wins.** When a static is already in the target with a
-  different note, the target keeps its note; the preview names the note that
+- **The target's note wins.** When an FQDN or a static is already in the
+  target with a different note, the target keeps its note; the preview names the note that
   was dropped.
 - **Manual entries** are only those without the plugin's marker. Each becomes a
   static whose note is Zoraxy's comment, unescaped (`Mario &amp; Co` becomes
@@ -551,8 +567,8 @@ before you confirm, and nothing already here is removed.
 - **One rule** from the file goes onto a rule **you choose** here — never
   matched by id or name. The templates it uses come with it, merged as above;
   then its own sources are added to the target by union, as in *Add sources
-  from another rule*: the target keeps what it has, and its note wins when a
-  static is on both sides with different notes. The review shows the rule's
+  from another rule*: the target keeps what it has, and its note wins when an
+  FQDN or a static is on both sides with different notes. The review shows the rule's
   sources in three columns: only in the file (added), only here (kept), in
   both. Above them, *Sources of the rule* lists the file rule's own FQDNs,
   providers and statics with a box each, all ticked: untick one and it is
@@ -588,55 +604,6 @@ blocks downloads. The panel asks first whether the export would be given: a
 refused one (a rule or template that no longer exists, after another tab
 changed the configuration) is said in the panel with the reason, and nothing
 is downloaded.
-
-## Rolling back to v1.2.x
-
-v1.2.x knows neither templates nor statics, and it predates `schema`: it reads
-a schema-3 config without complaint and simply ignores the templates and
-statics in it. It decides by address: on every cycle it removes each
-`fqdn-sync:` entry whose address the rule's own FQDNs and providers do not
-answer right now, whatever owner the marker names. That covers every static,
-every entry a template brings (its FQDNs' addresses included), and every
-adopted entry — an administrator's own entry, lost.
-
-So before installing v1.2.x, press **Prepare rollback to v1.2.x** on the panel's
-Settings page.
-It shows what it costs, then releases, as **Release** does, every marked entry
-this version wants that v1.2.x would remove, judged by address on the last
-cycle's answers. Adopted entries get their original comment back. A marker
-names a source that wanted the address at the last cycle, not necessarily
-every source that wants it, so the owner is not what decides: a static that
-sits on an address one of the rule's own FQDNs also resolves to may carry
-that FQDN's marker, and is released all the same.
-So is an address a static or a template still wants while a rule's own FQDN
-answers it too — v1.2.x would revoke it the day that FQDN moves. Only
-addresses that nothing but the rule's own FQDNs and providers want keep their
-marker: v1.2.x syncs those itself. Entries nothing wants any more stay marked,
-and either version revokes them. If the rule has no usable last cycle (the
-plugin just started, or the last listing failed) everything this version
-wants is released, the outcome says so, and the rule's own FQDNs' entries
-become manual too: a lockout costs more than a stale entry.
-
-- **The cost:** after the downgrade the released entries stay authorised as
-  manual entries and are no longer synced. A template's FQDN addresses are
-  frozen at their current value.
-- **Copy `config.json` before installing v1.2.x.** It ignores templates and
-  statics, and drops them from the file on its first save; the copy is what
-  you restore when you upgrade again.
-- **After upgrading again**, the released statics can be adopted back from
-  the rule view. A released address of a template's FQDN cannot (adoption is
-  for statics only): it stays a manual entry and outlives the name's next
-  move. Delete those by hand; the plugin adds the address back as its own on
-  the next cycle while the name still answers it.
-- **A rule that is incomplete** (an unreadable static, an unknown template) is
-  left untouched and reported as failed: fix it, then prepare again.
-
-The end-to-end suite checks this against the real v1.2.1 binary, with a
-static among the entries on an address one of the rule's own FQDNs wrote
-first and has since moved away from: after preparing, three v1.2.1 cycles
-leave every rule's whitelist byte-for-byte as it was; without preparing, they
-revoke the statics, the template entries, the adopted entry and that shared
-address.
 
 ## The rule view
 
@@ -705,7 +672,34 @@ sources this version does not understand. So it takes the safe side:
   works; it marks owned entries this version does not want as "removal
   suspended".
 
-Upgrade the plugin again to leave this state.
+Upgrade the plugin again to leave this state, or go back properly, as below.
+
+## Going back to an older version
+
+When this version is about to save a `config.json` of an older format, it first
+copies the file, unchanged, to `config.json.schema-<n>.bak` beside it (`<n>` is
+the old format's number: 1 for a file with no `schema`). If the copy cannot be
+written, the save is refused and nothing changes. Upgrading alone rewrites
+nothing: the copy appears with the first change you save.
+
+To go back:
+
+1. Stop Zoraxy.
+2. In the plugin's folder, replace the binary with the older version's, and
+   replace `config.json` with the backup that version can read (`schema-1` for
+   v1.2.1).
+3. Start Zoraxy.
+
+Restore the two together. With this version's `config.json`, v1.2.1 stops at
+startup if any rule lists an FQDN; if none does, it starts, ignores statics and
+templates, and revokes their entries.
+
+**What it costs.** Every change you made since the backup is lost. And v1.2.1
+revokes every entry marked `fqdn-sync:` that its own configuration does not
+want: statics, whatever a template brought, and also entries you had added by
+hand and then **adopted** in this version. Release those first (see
+[Adoption and release](#adoption-and-release)), while this version is still
+running, or add them again by hand afterwards.
 
 ## Build
 
@@ -734,9 +728,9 @@ git -C <zoraxy checkout> worktree add --detach <dir>/zoraxy-v3.3.5 v3.3.5
 ZORAXY_BIN=<dir>/zoraxy-v3.3.5/src/zoraxy node --test e2e/*.test.js
 ```
 
-Repeat with `v3.3.6-rc1` for the second. The rollback tests build the plugin
-as released at `v1.2.1` themselves, from the tag (`git archive`), so the clone
-needs its tags. Remove a worktree with
+Repeat with `v3.3.6-rc1` for the second. `e2e/upgrade.test.js` builds
+the plugin as released at `v1.2.1` itself, from the tag (`git archive`), so the
+clone needs its tags. Remove a worktree with
 `git -C <zoraxy checkout> worktree remove <dir>/zoraxy-v3.3.5` when you are done.
 
 Without `ZORAXY_BIN` every test is skipped and the run exits 0. Each run works

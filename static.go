@@ -22,8 +22,8 @@ const (
 	MinStaticBitsIPv6 = 32
 )
 
-// MaxStaticNoteChars bounds a note, counted in characters, not bytes.
-const MaxStaticNoteChars = 200
+// MaxNoteChars bounds a note, counted in characters, not bytes.
+const MaxNoteChars = 200
 
 // normaliseStatic returns the canonical form of an operator-entered static
 // (see canonicalPrefix), refusing what Zoraxy could not match and anything
@@ -69,8 +69,8 @@ func validateNote(note string) (string, error) {
 		}
 		return r
 	}, note))
-	if n := utf8.RuneCountInString(note); n > MaxStaticNoteChars {
-		return "", fmt.Errorf("note is %d characters, the limit is %d", n, MaxStaticNoteChars)
+	if n := utf8.RuneCountInString(note); n > MaxNoteChars {
+		return "", fmt.Errorf("note is %d characters, the limit is %d", n, MaxNoteChars)
 	}
 	for _, r := range note {
 		if unicode.IsControl(r) {

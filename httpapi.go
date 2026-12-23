@@ -162,7 +162,7 @@ func (a *APIServer) handleEntries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *APIServer) handleFQDNAdd(w http.ResponseWriter, r *http.Request) {
-	if err := a.Store.AddFQDN(r.FormValue("rule_id"), r.FormValue("fqdn")); err != nil {
+	if err := a.Store.AddFQDN(r.FormValue("rule_id"), r.FormValue("fqdn"), r.FormValue("note")); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -339,7 +339,6 @@ func (a *APIServer) Register(uiPath string) {
 	http.HandleFunc(uiPath+"/api/provider-interval", postOnly(a.handleProviderInterval))
 	http.HandleFunc(uiPath+"/api/adopt", postOnly(a.handleAdopt))
 	http.HandleFunc(uiPath+"/api/release", postOnly(a.handleRelease))
-	http.HandleFunc(uiPath+"/api/prepare-rollback", postOnly(a.handlePrepareRollback))
 	http.HandleFunc(uiPath+"/api/job", getOnly(a.handleJob))
 	http.HandleFunc(uiPath+"/api/export", getOnly(a.handleExport))
 	a.registerTemplates(uiPath)

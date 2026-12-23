@@ -64,7 +64,7 @@ func TestForgetRuleMissingInZoraxy(t *testing.T) {
 	if !p.NoWhitelistChange || len(p.Rules) != 0 || p.Forget == nil {
 		t.Fatalf("preview = %s", rec.Body)
 	}
-	want := ForgetReport{RuleID: "gone", FQDNs: []string{"a.example.com", "b.example.com"}, Providers: []string{"cloudflare"},
+	want := ForgetReport{RuleID: "gone", FQDNs: fq("a.example.com", "b.example.com"), Providers: []string{"cloudflare"},
 		Static: []StaticEntry{{CIDR: "10.70.0.7/32", Note: "desk"}}, Templates: []string{"t_aaaaaaaaaa"}}
 	if !reflect.DeepEqual(*p.Forget, want) {
 		t.Errorf("forget report = %+v, want %+v", *p.Forget, want)
@@ -128,7 +128,7 @@ func TestForgetRuleNeedsAFreshRevision(t *testing.T) {
 	rec, _ := post(api.handleRuleForget, url.Values{"rule_id": {"gone"}})
 	wantRefused(t, rec, http.StatusBadRequest, api)
 	stale := store.Revision()
-	if err := store.Apply(OpAddFQDN(Target{Rule: "r2"}, "d.example.com"), ""); err != nil {
+	if err := store.Apply(OpAddFQDN(Target{Rule: "r2"}, "d.example.com", ""), ""); err != nil {
 		t.Fatal(err)
 	}
 	rec, _ = post(api.handleRuleForget, url.Values{"rule_id": {"gone"}, "revision": {stale}})
@@ -149,7 +149,7 @@ func TestTemplateFromRuleMissingInZoraxy(t *testing.T) {
 	wantOK(t, rec, body, api)
 	cfg := store.Snapshot()
 	i := templateIndex(cfg, body["id"].(string))
-	if i < 0 || !reflect.DeepEqual(cfg.Templates[i].FQDNs, []string{"a.example.com", "b.example.com"}) || len(cfg.Templates[i].Static) != 1 {
+	if i < 0 || !reflect.DeepEqual(cfg.Templates[i].FQDNs, fq("a.example.com", "b.example.com")) || len(cfg.Templates[i].Static) != 1 {
 		t.Errorf("templates = %+v", cfg.Templates)
 	}
 }

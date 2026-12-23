@@ -1174,18 +1174,18 @@ console.log(P.renderPreview({revision:"r", no_whitelist_change:false, rules:[{ru
 
 func TestJobOutcomesRender(t *testing.T) {
 	out := runPreviewScript(t, `
-console.log(P.renderJobOutcomes({id:"j", kind:"prepare_rollback", state:"done", outcomes:[
-  {rule_id:"r1", cidr:"10.40.0.1/32", result:"done", detail:"released"},
-  {rule_id:"r2", cidr:"", result:"failed", detail:"rule is incomplete (unknown_template): fix it before preparing a rollback"},
-  {rule_id:"r1", cidr:"10.0.0.9/32", result:"skipped", detail:"<not> wanted"}]}, {ruleName}));
+console.log(P.renderJobOutcomes({id:"j", kind:"release", state:"done", outcomes:[
+  {cidr:"10.40.0.1/32", result:"done", detail:"released"},
+  {cidr:"10.0.0.8/32", result:"failed", detail:"the entry is no longer listed"},
+  {cidr:"10.0.0.9/32", result:"skipped", detail:"<not> wanted"}]}, {ruleName}));
 console.log("---");
 console.log(P.renderJobOutcomes({id:"j", kind:"adopt", state:"running", outcomes:[]}, {ruleName}));
 console.log("---");
 console.log(P.renderJobOutcomes({id:"j", kind:"adopt", state:"done", outcomes:[{cidr:"10.40.0.1/32", result:"done", detail:"adopted"}]},
   {ruleName, asked:["10.40.0.1/32", "10.40.0.2/32"]}));`)
 	parts := strings.Split(out, "---")
-	for _, want := range []string{"Rule &lt;one&gt;", "Two", "10.40.0.1/32", "released",
-		"rule is incomplete (unknown_template): fix it before preparing a rollback", "the whole rule",
+	for _, want := range []string{"10.40.0.1/32", "released",
+		"the entry is no longer listed",
 		"&lt;not&gt; wanted", "1 done, 1 skipped, 1 failed"} {
 		if !strings.Contains(parts[0], want) {
 			t.Errorf("outcomes lack %q:\n%s", want, parts[0])
@@ -1201,16 +1201,6 @@ console.log(P.renderJobOutcomes({id:"j", kind:"adopt", state:"done", outcomes:[{
 	}
 	if strings.Count(parts[2], "10.40.0.1/32") != 1 {
 		t.Errorf("an answered CIDR is reported as missing too:\n%s", parts[2])
-	}
-}
-
-// The rollback confirmation states the cost and what to do first.
-func TestPrepareRollbackConfirmationStatesTheCost(t *testing.T) {
-	out := runPreviewScript(t, `console.log(P.renderRollbackConfirm());`)
-	for _, want := range []string{"frozen at their current value", "no longer synced", "config.json", "v1.2.x"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("confirmation lacks %q:\n%s", want, out)
-		}
 	}
 }
 
@@ -1626,7 +1616,7 @@ console.log("fb-nothing " + r(null, {rules:[], idle:[], templates:[]}));`)
 // precedence when several apply.
 func TestNavRuleDotFromResult(t *testing.T) {
 	out := runNavScript(t, `
-const cfg = {rule_id:"r", fqdns:["a.example"]};
+const cfg = {rule_id:"r", fqdns:[{name:"a.example"}]};
 const ok = {RuleID:"r", Desired:{"1.2.3.4/32":"a.example"}};
 const cases = {
   "pending": [null, cfg],
@@ -1647,8 +1637,8 @@ const cases = {
   "provider-failed-over-grace": [{RuleID:"r", Grace:{"a":"1m"}, Providers:[{id:"cf", error:"e"}]}, cfg],
   "amber-over-offline": [{RuleID:"r", IncompleteReason:"x", Offline:{"b":["192.0.2.1"]}}, cfg],
   "stale-over-offline": [{RuleID:"r", Offline:{"b":["192.0.2.1"]}, Providers:[{id:"cf", error:"e", prefixes:["1.0.0.0/24"]}]}, cfg],
-  "offline-beside-ok": [{RuleID:"r", Resolved:{"a.example":["1.2.3.4"], "b.example":[]}, Offline:{"b.example":["192.0.2.1"]}}, {rule_id:"r", fqdns:["a.example", "b.example"]}],
-  "all-fqdns-offline": [{RuleID:"r", Resolved:{"a.example":[], "b.example":[]}, Offline:{"a.example":["192.0.2.1"], "b.example":["0.0.0.0"]}}, {rule_id:"r", fqdns:["a.example", "b.example"]}],
+  "offline-beside-ok": [{RuleID:"r", Resolved:{"a.example":["1.2.3.4"], "b.example":[]}, Offline:{"b.example":["192.0.2.1"]}}, {rule_id:"r", fqdns:[{name:"a.example"}, {name:"b.example"}]}],
+  "all-fqdns-offline": [{RuleID:"r", Resolved:{"a.example":[], "b.example":[]}, Offline:{"a.example":["192.0.2.1"], "b.example":["0.0.0.0"]}}, {rule_id:"r", fqdns:[{name:"a.example"}, {name:"b.example"}]}],
   "offline-and-error": [{RuleID:"r", Resolved:{"a.example":[]}, Offline:{"a.example":["192.0.2.1"]}, Errors:["boom"]}, cfg],
   "offline-and-grace": [{RuleID:"r", Resolved:{"a.example":[], "g.example":["5.5.5.5"]}, Offline:{"a.example":["192.0.2.1"]}, Grace:{"g.example":"4m"}}, cfg],
   "tpl-offline-beside-own-static": [{RuleID:"r", Resolved:{"t.example":[]}, Offline:{"t.example":["192.0.2.1"]}, Statics:[{cidr:"10.0.0.1/32"}]}, {rule_id:"r", templates:["t1"], static:[{cidr:"10.0.0.1/32"}]}],
@@ -1692,7 +1682,7 @@ const lastRun = new Date(2026, 11, 19, 14, 32, 10);
 const state = {
   interval_seconds: 30, last_run: lastRun.toISOString(),
   rules: [
-    {rule_id:"r2", fqdns:["a.example"]},
+    {rule_id:"r2", fqdns:[{name:"a.example"}]},
     {rule_id:"r1", templates:["t1"], fqdns:[]},
     {rule_id:"r4", fqdns:[], providers:[], static:[]},
     {rule_id:"orphan", static:[{cidr:"10.0.0.1/32"}]},
@@ -1823,7 +1813,7 @@ func TestSidebarIsAMenuAndSettingsStayReachable(t *testing.T) {
 	}
 	for _, id := range []string{
 		"intervalInput", "dnsServersInput", "graceInput", "unroutableInput", "restoreUnroutableBtn",
-		"providerIntervalInput", "saveSettingsBtn", "discardSettingsBtn", "prepareRollbackBtn",
+		"providerIntervalInput", "saveSettingsBtn", "discardSettingsBtn",
 	} {
 		at := strings.Index(page, `id="`+id+`"`)
 		if at < 0 {
@@ -2105,7 +2095,7 @@ cases.forEach(c => console.log(JSON.stringify(c) + " => " + R.classifySource(c))
 // worst first by nav.js's order, and the entries to review once known.
 func TestRulePageHeaderSummary(t *testing.T) {
 	out := runRulePageScript(t, `
-const cfg = {rule_id:"r", fqdns:["ok.example", "off.example", "grace.example", "gone.example"],
+const cfg = {rule_id:"r", fqdns:[{name:"ok.example"}, {name:"off.example"}, {name:"grace.example"}, {name:"gone.example"}],
   providers:["p_stale", "p_failed", "p_blocked"], static:[{cidr:"10.0.0.0/24"}, {cidr:"192.0.2.0/24"}], templates:["t1"]};
 const res = {RuleID:"r",
   Resolved:{"ok.example":["1.2.3.4"], "grace.example":["5.6.7.8"]},
@@ -2118,9 +2108,9 @@ const res = {RuleID:"r",
 const show = (label, s) => console.log(label + " " + JSON.stringify(s));
 show("full", R.ruleHeaderSummary(cfg, res, null));
 show("review", R.ruleHeaderSummary(cfg, res, 2).toReview);
-show("one", R.ruleHeaderSummary({rule_id:"r", fqdns:["ok.example"]}, {Resolved:{"ok.example":["1.2.3.4"]}, Desired:{"1.2.3.4/32":"ok.example"}}, 1));
-show("pending", R.ruleHeaderSummary({rule_id:"r", fqdns:["a.example"]}, null, undefined));
-show("listfailed", R.ruleHeaderSummary({rule_id:"r", fqdns:["a.example"]}, {ListFailed:true, Errors:["list r: 502"]}, null));
+show("one", R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"ok.example"}]}, {Resolved:{"ok.example":["1.2.3.4"]}, Desired:{"1.2.3.4/32":"ok.example"}}, 1));
+show("pending", R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"a.example"}]}, null, undefined));
+show("listfailed", R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"a.example"}]}, {ListFailed:true, Errors:["list r: 502"]}, null));
 show("empty", R.ruleHeaderSummary(null, null, null));
 console.log("html " + R.renderRuleHeading("Office", "r/1", R.ruleHeaderSummary(cfg, res, 2)));
 console.log("html-noreview " + R.renderRuleHeading("Office", "r", R.ruleHeaderSummary(cfg, res, 0)));`)
@@ -2172,7 +2162,7 @@ console.log("html-noreview " + R.renderRuleHeading("Office", "r", R.ruleHeaderSu
 func TestRulePageHeaderEscapesRuleName(t *testing.T) {
 	out := runRulePageScript(t, `
 const evil = "<img src=x onerror=alert(1)>";
-console.log(R.renderRuleHeading(evil, 'r"<1>', R.ruleHeaderSummary({rule_id:"r", fqdns:["a"]}, {Resolved:{a:["1.1.1.1"]}, Desired:{x:"a"}}, 3)));
+console.log(R.renderRuleHeading(evil, 'r"<1>', R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"a"}]}, {Resolved:{a:["1.1.1.1"]}, Desired:{x:"a"}}, 3)));
 console.log(R.renderRuleTabs('r"<1>', "whitelist", 1, 3));
 console.log(R.renderPageHeading("Template", evil, ""));`)
 	if strings.Contains(out, "<img") {
@@ -2232,7 +2222,7 @@ func TestRulePageAddRequest(t *testing.T) {
 const show = (label, r) => console.log(label + " " + JSON.stringify(r));
 show("static-rule", R.addRequest(" 10.0.0.0/8 ", " office ", {rule_id:"r1"}));
 show("fqdn-rule", R.addRequest("host.example.net", "", {rule_id:"r1"}));
-show("fqdn-stale-note", R.addRequest("host.example.net", "typed for an address", {rule_id:"r1"}));
+show("fqdn-note", R.addRequest("host.example.net", " notebook ", {rule_id:"r1"}));
 show("v6-rule", R.addRequest("2001:db8::1", "", {rule_id:"r1"}));
 show("static-tpl", R.addRequest("10.1.1.1", "x", {template_id:"t1"}));
 show("fqdn-tpl", R.addRequest("a.example", "x", {template_id:"t1"}));
@@ -2241,14 +2231,14 @@ show("no-target", R.addRequest("a.example", "", {}));
 console.log("note " + ["10.0.0.1", "10.0.0.0/24", "::1", "a.example", "", "  "].map(v => R.noteEnabled(v)).join(","));`)
 	for _, want := range []string{
 		`static-rule {"preview":false,"endpoint":"./api/static/add","params":{"rule_id":"r1","cidr":"10.0.0.0/8","note":"office"}}`,
-		`fqdn-rule {"preview":false,"endpoint":"./api/fqdn/add","params":{"rule_id":"r1","fqdn":"host.example.net"}}`,
-		`fqdn-stale-note {"preview":false,"endpoint":"./api/fqdn/add","params":{"rule_id":"r1","fqdn":"host.example.net"}}`,
+		`fqdn-rule {"preview":false,"endpoint":"./api/fqdn/add","params":{"rule_id":"r1","fqdn":"host.example.net","note":""}}`,
+		`fqdn-note {"preview":false,"endpoint":"./api/fqdn/add","params":{"rule_id":"r1","fqdn":"host.example.net","note":"notebook"}}`,
 		`v6-rule {"preview":false,"endpoint":"./api/static/add","params":{"rule_id":"r1","cidr":"2001:db8::1","note":""}}`,
 		`static-tpl {"preview":true,"op":"source_add","endpoint":"./api/source/add","params":{"template_id":"t1","kind":"static","value":"10.1.1.1","note":"x"}}`,
-		`fqdn-tpl {"preview":true,"op":"source_add","endpoint":"./api/source/add","params":{"template_id":"t1","kind":"fqdn","value":"a.example"}}`,
+		`fqdn-tpl {"preview":true,"op":"source_add","endpoint":"./api/source/add","params":{"template_id":"t1","kind":"fqdn","value":"a.example","note":"x"}}`,
 		`empty null`,
 		`no-target null`,
-		`note true,true,true,false,false,false`,
+		`note true,true,true,true,false,false`,
 	} {
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("add request lacks %q:\n%s", want, out)
@@ -2408,9 +2398,9 @@ const R = require("./www/rulepage.js");
 // is reached twice (A and B), b.example twice (B and C).
 const sourcesFixtureTemplates = `
 const templates = [
-  {id:"A", name:"<i>Alpha</i>", fqdns:["a.example"], templates:["B"]},
-  {id:"B", name:"Beta", fqdns:["b.example", "a.example"], static:[{cidr:"10.0.0.0/24", note:"lan"}], templates:["C"]},
-  {id:"C", name:"Gamma", providers:["cloudflare"], fqdns:["b.example"], templates:["A"]},
+  {id:"A", name:"<i>Alpha</i>", fqdns:[{name:"a.example"}], templates:["B"]},
+  {id:"B", name:"Beta", fqdns:[{name:"b.example"}, {name:"a.example"}], static:[{cidr:"10.0.0.0/24", note:"lan"}], templates:["C"]},
+  {id:"C", name:"Gamma", providers:["cloudflare"], fqdns:[{name:"b.example"}], templates:["A"]},
   {id:"E", name:"Empty"},
 ];
 `
@@ -2425,7 +2415,7 @@ const res = {RuleID:"r", Resolved:{"a.example":["1.1.1.1"], "b.example":["2.2.2.
   Desired:{}};
 const m = S.templateRowModel("A", templates, res, [], 0);
 console.log("model " + JSON.stringify({name:m.name, n:m.sources.length, addresses:m.addresses, state:m.state}));
-const model = S.sourcesTableModel({rule_id:"r", templates:["A"], fqdns:["own.example"]}, res, templates, [], 0);
+const model = S.sourcesTableModel({rule_id:"r", templates:["A"], fqdns:[{name:"own.example"}]}, res, templates, [], 0);
 const closed = S.renderSourcesTable(model, {ruleId:"r"});
 const open = S.renderSourcesTable(model, {ruleId:"r", expandedTemplates:new Set(["A"])});
 console.log("closedChildren " + (closed.match(/srcChild/g) || []).length);
@@ -2475,12 +2465,12 @@ console.log("open " + open);`)
 func TestTemplateRowAggregatesStatus(t *testing.T) {
 	out := runSourcesScript(t, `
 const templates = [
-  {id:"ok", name:"Ok", fqdns:["ok.example"]},
-  {id:"grace", name:"Grace", fqdns:["ok.example", "grace.example"]},
-  {id:"off", name:"Off", fqdns:["ok.example", "off.example"]},
-  {id:"alloff", name:"All off", fqdns:["off.example"]},
-  {id:"red", name:"Red", fqdns:["off.example", "grace.example"], providers:["p_failed"]},
-  {id:"stale", name:"Stale", providers:["p_stale"], fqdns:["off.example"]},
+  {id:"ok", name:"Ok", fqdns:[{name:"ok.example"}]},
+  {id:"grace", name:"Grace", fqdns:[{name:"ok.example"}, {name:"grace.example"}]},
+  {id:"off", name:"Off", fqdns:[{name:"ok.example"}, {name:"off.example"}]},
+  {id:"alloff", name:"All off", fqdns:[{name:"off.example"}]},
+  {id:"red", name:"Red", fqdns:[{name:"off.example"}, {name:"grace.example"}], providers:["p_failed"]},
+  {id:"stale", name:"Stale", providers:["p_stale"], fqdns:[{name:"off.example"}]},
   {id:"nested", name:"Nested", templates:["red"]},
   {id:"empty", name:"Empty"},
 ];
@@ -2551,7 +2541,7 @@ picks.forEach(p => console.log("pick " + p + " " + JSON.stringify(S.rowMenuPick(
 	// Remove and Detach ask in the dialog (TestRowMenuConfirmationsAreDialogs);
 	// a single Remove goes through the multi-row removal, previewed.
 	for _, want := range []string{
-		"fqdn=add_to_template,move_to_template,remove", "provider=add_to_template,move_to_template,remove",
+		"fqdn=add_to_template,move_to_template,edit_note,remove", "provider=add_to_template,move_to_template,remove",
 		"static=add_to_template,move_to_template,edit_note,remove", "template=open,detach,unpack", "missing=detach",
 		`pick remove {"dialog":"remove"}`, `pick detach {"dialog":"detach"}`, `pick open {"run":"open"}`,
 		`pick confirm {"close":true}`, `pick bogus {"close":true}`,
@@ -2580,7 +2570,7 @@ func TestOfflineRowWording(t *testing.T) {
 console.log("note " + S.offlineNote(["192.0.2.1"]));
 console.log("note2 " + S.offlineNote(["192.0.2.1", "192.0.2.2"]));
 const res = {RuleID:"r", Offline:{"phone.example":["192.0.2.1"]}, Desired:{}};
-console.log("row " + S.renderSourcesTable(S.sourcesTableModel({rule_id:"r", fqdns:["phone.example"]}, res, [], [], 0), {ruleId:"r"}));`)
+console.log("row " + S.renderSourcesTable(S.sourcesTableModel({rule_id:"r", fqdns:[{name:"phone.example"}]}, res, [], [], 0), {ruleId:"r"}));`)
 	for _, want := range []string{
 		"note The DDNS reports the device offline (192.0.2.1). Nothing authorised until it comes back.",
 		"note2 The DDNS reports the device offline (192.0.2.1, 192.0.2.2). Nothing authorised until it comes back.",
@@ -2606,8 +2596,8 @@ console.log("row " + S.renderSourcesTable(S.sourcesTableModel({rule_id:"r", fqdn
 // A failed FQDN and an error no source accounts for are red in all of them.
 func TestRuleDotHeaderAndRowsAgree(t *testing.T) {
 	out := runSourcesScript(t, `
-const templates = [{id:"t1", name:"Home", fqdns:["phone.example", "grace.example"]}];
-const cfg = {rule_id:"r", fqdns:["ok.example"], providers:["p_stale"], static:[{cidr:"192.0.2.0/24"}], templates:["t1"]};
+const templates = [{id:"t1", name:"Home", fqdns:[{name:"phone.example"}, {name:"grace.example"}]}];
+const cfg = {rule_id:"r", fqdns:[{name:"ok.example"}], providers:["p_stale"], static:[{cidr:"192.0.2.0/24"}], templates:["t1"]};
 const base = {RuleID:"r",
   Resolved:{"ok.example":["1.1.1.1"], "grace.example":["5.5.5.5"]},
   Grace:{"grace.example":"4m"}, Offline:{"phone.example":["192.0.2.1"]},
@@ -2618,7 +2608,7 @@ const base = {RuleID:"r",
           "static 192.0.2.0/24 overlaps unroutable_cidrs: not authorised"],
   Desired:{"1.1.1.1/32":"ok.example", "5.5.5.5/32":"grace.example", "8.8.8.0/24":"p_stale"}};
 const failed = Object.assign({}, base, {Errors: base.Errors.concat(["resolve gone.example: NXDOMAIN"])});
-const failedCfg = Object.assign({}, cfg, {fqdns: ["ok.example", "gone.example"]});
+const failedCfg = Object.assign({}, cfg, {fqdns: [{name:"ok.example"}, {name:"gone.example"}]});
 const stray = Object.assign({}, base, {Errors: base.Errors.concat(["add 9.9.9.9: 502 bad gateway"])});
 const three = (c, res) => {
   const dot = N.ruleDotFromResult(res, c);
@@ -2647,9 +2637,9 @@ console.log("items " + JSON.stringify(R.ruleHeaderSummary(cfg, stray, null, temp
 // reach included, each once.
 func TestRuleHeaderCountsTemplateReachedSources(t *testing.T) {
 	out := runSourcesScript(t, `
-const templates = [{id:"t1", name:"Home", fqdns:["gone.example", "ok.example"], templates:["t2"]},
+const templates = [{id:"t1", name:"Home", fqdns:[{name:"gone.example"}, {name:"ok.example"}], templates:["t2"]},
                    {id:"t2", name:"Deep", static:[{cidr:"10.0.0.0/24"}]}];
-const cfg = {rule_id:"r", fqdns:["ok.example"], templates:["t1"]};
+const cfg = {rule_id:"r", fqdns:[{name:"ok.example"}], templates:["t1"]};
 const res = {RuleID:"r", Resolved:{"ok.example":["1.1.1.1"]}, Statics:[{cidr:"10.0.0.0/24"}],
   Errors:["resolve gone.example: NXDOMAIN"], Desired:{"1.1.1.1/32":"ok.example", "10.0.0.0/24":"static"}};
 console.log("summary " + JSON.stringify(R.ruleHeaderSummary(cfg, res, null, templates)));
@@ -2673,12 +2663,12 @@ console.log("effective " + JSON.stringify(S.effectiveSources(cfg, templates).map
 func TestUnownedSyncErrorsAreShown(t *testing.T) {
 	out := runSourcesScript(t, `
 const hostile = "<img src=x onerror=alert(1)>";
-const cfg = {rule_id:"r", fqdns:["ok.example", "gone.example"]};
+const cfg = {rule_id:"r", fqdns:[{name:"ok.example"}, {name:"gone.example"}]};
 const res = {RuleID:"r", Resolved:{"ok.example":["192.0.2.10"]}, Desired:{"192.0.2.10/32":"ok.example"},
   Errors:["resolve gone.example: lookup gone.example: no such host " + hostile,
           "add 198.51.100.7/32: 502 bad gateway " + hostile,
           "templates form a cycle: A → B " + hostile + " → A (each template applied once)"]};
-const okCfg = {rule_id:"r", fqdns:["ok.example"]};
+const okCfg = {rule_id:"r", fqdns:[{name:"ok.example"}]};
 const deep = {RuleID:"r", Resolved:{"ok.example":["192.0.2.10"]}, Desired:{"192.0.2.10/32":"ok.example"},
   Errors:["templates nested deeper than 8 (applied in full)"]};
 console.log("msgs " + JSON.stringify(R.ruleSyncMessages(res)));
@@ -2743,7 +2733,7 @@ console.log("row " + S.renderSourcesTable(S.sourcesTableModel(cfg, res, [], [], 
 // the one focus-keeping helper the sidebar uses too.
 func TestEveryFocusableInTheRuleHeaderAndTabsHasAFocusKey(t *testing.T) {
 	out := runRulePageScript(t, `
-const sum = R.ruleHeaderSummary({rule_id:"r", fqdns:["a.example"]}, {Resolved:{"a.example":["192.0.2.1"]}, Desired:{"192.0.2.1/32":"a.example"}, Errors:["add 198.51.100.1/32: 502"]}, 3, []);
+const sum = R.ruleHeaderSummary({rule_id:"r", fqdns:[{name:"a.example"}]}, {Resolved:{"a.example":["192.0.2.1"]}, Desired:{"192.0.2.1/32":"a.example"}, Errors:["add 198.51.100.1/32: 502"]}, 3, []);
 console.log(R.renderRuleHeading("Office", "r", sum, [{text:"add 198.51.100.1/32: 502", fault:true}]));
 console.log(R.renderRuleTabs("r", null, 1, 3));
 console.log(R.renderRuleTabs("r", "whitelist", 1, 3));`)
@@ -2815,7 +2805,7 @@ func TestEveryFocusableInTheSourcesTableHasAFocusKey(t *testing.T) {
 	out := runSourcesScript(t, sourcesFixtureTemplates+`
 const res = {RuleID:"r", Resolved:{"a.example":["1.1.1.1"], "many.example":["1.0.0.1","1.0.0.2","1.0.0.3","1.0.0.4","1.0.0.5","1.0.0.6","1.0.0.7","1.0.0.8","1.0.0.9"]},
   Providers:[{id:"cloudflare", name:"Cloudflare", error:"t", prefixes:["173.245.48.0/20"]}], Statics:[{cidr:"10.0.0.0/24"}], Desired:{}};
-const cfg = {rule_id:"r", templates:["A", "E", "gone"], fqdns:["many.example"], providers:["cloudflare"], static:[{cidr:"10.0.0.0/24"}]};
+const cfg = {rule_id:"r", templates:["A", "E", "gone"], fqdns:[{name:"many.example"}], providers:["cloudflare"], static:[{cidr:"10.0.0.0/24"}]};
 console.log(S.renderSourcesTable(S.sourcesTableModel(cfg, res, templates, [], 0),
   {expandedTemplates:new Set(["A"]), expanded:new Set(["fqdn:many.example"])}));`)
 	tags := regexp.MustCompile(`<(a|button|summary|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`).FindAllString(out, -1)
@@ -3457,22 +3447,22 @@ const N = require("./www/nav.js");
 // file can hold, which must end the walk. ufficio.example.net is reached twice.
 const templatePageFixture = `
 const templates = [
-  {id:"L", name:"Lavoro", fqdns:["ufficio.example.net"], providers:["cloudflare"], static:[{cidr:"192.0.2.7/32", note:"linea backup"}], templates:["LA", "LT", "gone"]},
-  {id:"LA", name:"Lavoro Amm", fqdns:["amm.example.net"]},
-  {id:"LT", name:"Lavoro Tec", fqdns:["ufficio.example.net"]},
+  {id:"L", name:"Lavoro", fqdns:[{name:"ufficio.example.net"}], providers:["cloudflare"], static:[{cidr:"192.0.2.7/32", note:"linea backup"}], templates:["LA", "LT", "gone"]},
+  {id:"LA", name:"Lavoro Amm", fqdns:[{name:"amm.example.net"}]},
+  {id:"LT", name:"Lavoro Tec", fqdns:[{name:"ufficio.example.net"}]},
   {id:"P", name:"Partner", templates:["L"]},
   {id:"X", name:"Extra", templates:["P"]},
   {id:"C1", name:"Cyc1", templates:["C2"]},
   {id:"C2", name:"Cyc2", templates:["C1"]},
   {id:"C3", name:"Cyc3", templates:["C4", "L"]},
   {id:"C4", name:"Cyc4", templates:["C3"]},
-  {id:"Z", name:"Alone", fqdns:["z.example.net"]},
+  {id:"Z", name:"Alone", fqdns:[{name:"z.example.net"}]},
 ];
 const cfgRules = [
   {rule_id:"r1", templates:["L"]},
   {rule_id:"r2", templates:["P"]},
   {rule_id:"r3", templates:["X"]},
-  {rule_id:"r4", fqdns:["amm.example.net"]},
+  {rule_id:"r4", fqdns:[{name:"amm.example.net"}]},
   {rule_id:"r5", templates:["C1"]},
   {rule_id:"r6", templates:["P", "L"]},
   {rule_id:"r7", templates:["C4"]},
@@ -3596,8 +3586,8 @@ console.log("empty " + P.renderTemplateSourcesTable(P.templatePageModel({id:"E",
 func TestTemplatePageEscapes(t *testing.T) {
 	out := runTemplatePageScript(t, `
 const templates = [
-  {id:"t\"1", name:"<b>Tpl</b>", fqdns:["x<b>.example.net"], providers:["evil"], static:[{cidr:"192.0.2.1/32\" onclick=x", note:"<img src=x>"}], templates:["n<1>"]},
-  {id:"n<1>", name:"<u>Nested</u>", fqdns:["n.example.net"]},
+  {id:"t\"1", name:"<b>Tpl</b>", fqdns:[{name:"x<b>.example.net"}], providers:["evil"], static:[{cidr:"192.0.2.1/32\" onclick=x", note:"<img src=x>"}], templates:["n<1>"]},
+  {id:"n<1>", name:"<u>Nested</u>", fqdns:[{name:"n.example.net"}]},
   {id:"via", name:"<s>Via</s>", templates:["t\"1"]},
 ];
 const cfgRules = [{rule_id:"r<1>", templates:["t\"1"]}, {rule_id:"r2", templates:["via"]}];
@@ -4079,16 +4069,16 @@ func TestSettingsPageWiring(t *testing.T) {
 		t.Fatal("the settings page has no end marker <!-- /pageSettings -->")
 	}
 	for _, want := range []string{
-		">Name resolution<", ">Providers<", ">Safety<", ">Maintenance<",
+		">Name resolution<", ">Providers<", ">Safety<",
 		`id="saveSettingsBtn"`, `id="discardSettingsBtn"`, `id="settingsUnsaved"`,
-		`<textarea id="unroutableInput"`, `id="restoreUnroutableBtn"`, `id="prepareRollbackBtn"`,
+		`<textarea id="unroutableInput"`, `id="restoreUnroutableBtn"`,
 		">Restore built-in ranges<", `data-help="grace"`,
 	} {
 		if !strings.Contains(settings, want) {
 			t.Errorf("settings page lacks %q", want)
 		}
 	}
-	for _, gone := range []string{"saveIntervalBtn", "saveDnsServersBtn", "saveGraceBtn", "saveUnroutableBtn", "saveProviderIntervalBtn"} {
+	for _, gone := range []string{"prepareRollbackBtn", "saveIntervalBtn", "saveDnsServersBtn", "saveGraceBtn", "saveUnroutableBtn", "saveProviderIntervalBtn"} {
 		if strings.Contains(page, gone) {
 			t.Errorf("a per-field Save is still there: %s", gone)
 		}
@@ -4295,7 +4285,7 @@ const PAIRS = [
   // measured 2.57 on both themes; one fill serves both
   ["green button, label", TEXT, "--fqdn-on-fill", [P => P["--fqdn-go"]]],
   ["green button, fill vs ground", SHAPE, "--fqdn-go", ["panel"]],
-  // a basic red button (Remove, Detach, Prepare rollback), its label and
+  // a basic red button (Remove, Detach), its label and
   // edge: Fomantic's #db2828 measured 3.87 on the dark panel
   ["basic red button, label and edge", TEXT, "--fqdn-bad", ["panel", "warning"]],
   // light only, where Fomantic paints and Zoraxy does not: a basic green
@@ -4988,9 +4978,9 @@ const S = require("./www/sources.js");
 func TestCopyReportRendersEveryGroup(t *testing.T) {
 	out := runCopyScript(t, `
 const report = {
-  added: {templates:["t1"], fqdns:["vpn.example.net"], providers:["cloudflare"], static:[{cidr:"192.0.2.0/24", note:"office"}]},
-  already_present: {templates:[], fqdns:["old.example.net"], providers:[], static:[{cidr:"198.51.100.7/32", note:""}]},
-  note_conflicts: [{cidr:"198.51.100.7/32", kept:"home", discarded:"house"}],
+  added: {templates:["t1"], fqdns:[{name:"vpn.example.net"}], providers:["cloudflare"], static:[{cidr:"192.0.2.0/24", note:"office"}]},
+  already_present: {templates:[], fqdns:[{name:"old.example.net"}], providers:[], static:[{cidr:"198.51.100.7/32", note:""}]},
+  note_conflicts: [{kind:"static", value:"198.51.100.7/32", kept:"home", discarded:"house"}],
   skipped: [{entry:"203.0.113.*", reason:"not an address or CIDR"}],
   shortened_notes: ["192.0.2.0/24"],
 };
@@ -5050,9 +5040,9 @@ func TestCopyReportEscapes(t *testing.T) {
 	out := runCopyScript(t, `
 const x = "<img src=x onerror=y>";
 const report = {
-  added: {templates:["<b>t</b>"], fqdns:[x], providers:[x], static:[{cidr:x, note:x}]},
-  already_present: {templates:[x], fqdns:[x], providers:[x], static:[{cidr:x, note:x}]},
-  note_conflicts: [{cidr:x, kept:x, discarded:x}],
+  added: {templates:["<b>t</b>"], fqdns:[{name:x}], providers:[x], static:[{cidr:x, note:x}]},
+  already_present: {templates:[x], fqdns:[{name:x}], providers:[x], static:[{cidr:x, note:x}]},
+  note_conflicts: [{kind:"static", value:x, kept:x, discarded:x}],
   skipped: [{entry:x, reason:x}],
   shortened_notes: [x],
 };
@@ -5160,7 +5150,7 @@ console.log("p " + JSON.stringify([
   C.copyParams("template_from_rule", "r1", {name:"   "}),
 ]));
 console.log("ok " + [
-  C.copyConfirmable({copy: report({fqdns:["a.example.net"]})}),
+  C.copyConfirmable({copy: report({fqdns:[{name:"a.example.net"}]})}),
   C.copyConfirmable({copy: report({})}),
   C.copyConfirmable({copy: report({static:[{cidr:"192.0.2.1/32", note:""}]})}),
   C.copyConfirmable(null),
@@ -5319,7 +5309,7 @@ for (const op of ["copy_sources", "copy_manual", "template_from_rule", "unpack"]
   console.log(op + " NONE " + P.renderCopyReport(none, {op}));
   console.log(op + " ONE " + P.renderCopyReport(one, {op}));
 }
-const twice = Object.assign({}, none, {added:{templates:[], fqdns:["a.example.net"], providers:[], static:[{cidr:"10.70.0.8/32", note:"VPN"}, {cidr:"10.70.0.8/32", note:"VPN"}]}});
+const twice = Object.assign({}, none, {added:{templates:[], fqdns:[{name:"a.example.net"}], providers:[], static:[{cidr:"10.70.0.8/32", note:"VPN"}, {cidr:"10.70.0.8/32", note:"VPN"}]}});
 console.log("ALL " + P.renderCopyReport(twice, {op:"unpack_all"}));
 console.log("COPY " + P.renderCopyReport(twice, {op:"copy_sources"}));`)
 	lines := map[string]string{}
@@ -5484,12 +5474,12 @@ const preview = {
       {file_id: "t_dddddddddd", name: "Nested", outcome: "identical", id: "t_dddddddddd", new_name: ""},
     ],
     rule: {
-      added: {templates: ["t_bbbbbbbbbb"], fqdns: ["new.example.com"], providers: ["cloudflare"], static: [{cidr: "198.51.100.4/32", note: "lab"}]},
-      already_present: {templates: [], fqdns: ["both.example.com"], providers: [], static: [{cidr: "203.0.113.7/32", note: "mio"}]},
-      note_conflicts: [{cidr: "203.0.113.7/32", kept: "mio", discarded: "tuo"}],
+      added: {templates: ["t_bbbbbbbbbb"], fqdns: [{name:"new.example.com"}], providers: ["cloudflare"], static: [{cidr: "198.51.100.4/32", note: "lab"}]},
+      already_present: {templates: [], fqdns: [{name:"both.example.com"}], providers: [], static: [{cidr: "203.0.113.7/32", note: "mio"}]},
+      note_conflicts: [{kind:"static", value:"203.0.113.7/32", kept: "mio", discarded: "tuo"}],
       skipped: [], shortened_notes: [],
     },
-    kept: {templates: ["t_eeeeeeeeee"], fqdns: ["own.example.com"], providers: ["fastly"], static: []},
+    kept: {templates: ["t_eeeeeeeeee"], fqdns: [{name:"own.example.com"}], providers: ["fastly"], static: []},
     settings: [
       {name: "interval_seconds", current: "60", file: "120", skipped: ""},
       {name: "grace_seconds", current: "0", file: "0", skipped: ""},
@@ -5573,12 +5563,12 @@ console.log(IO.renderImportReport(t, Object.assign({}, opts, {directTemplates: n
 func TestImportReportEscapes(t *testing.T) {
 	out := runIOScript(t, `
 const x = "<img src=x onerror=y>";
-const set = {templates: [x], fqdns: [x], providers: [x], static: [{cidr: x, note: x}]};
+const set = {templates: [x], fqdns: [{name:x}], providers: [x], static: [{cidr: x, note: x}]};
 const preview = {revision: "r", file_hash: "h", no_whitelist_change: false,
   rules: [{rule_id: x, added: [x], removed: [x], entries_after: 1}],
   import: {
     templates: [{file_id: x, name: x, outcome: "copied", id: x, new_name: x}, {file_id: "b", name: x, outcome: x, id: "b", new_name: x}],
-    rule: {added: set, already_present: set, note_conflicts: [{cidr: x, kept: x, discarded: x}], skipped: [{entry: x, reason: x}], shortened_notes: [x]},
+    rule: {added: set, already_present: set, note_conflicts: [{kind:"static", value:x, kept: x, discarded: x}], skipped: [{entry: x, reason: x}], shortened_notes: [x]},
     kept: set,
     settings: [{name: x, current: x, file: x, skipped: ""}, {name: x, current: x, file: x, skipped: x}],
     skipped: [{entry: x, reason: x}], shortened_notes: [x],
@@ -6002,7 +5992,7 @@ const preview = {
           {rule_id: "r2", added: [], removed: [], entries_after: 1}],
   import: {templates: [], kept: {}, settings: [], skipped: [], shortened_notes: [],
     rule: {added: {}, already_present: {static: [{cidr: "10.40.0.0/24", note: "theirs"}]},
-           note_conflicts: [{cidr: "10.40.0.0/24", kept: "ours", discarded: "theirs"}], skipped: [], shortened_notes: []}},
+           note_conflicts: [{kind:"static", value:"10.40.0.0/24", kept: "ours", discarded: "theirs"}], skipped: [], shortened_notes: []}},
 };
 const html = IO.renderImportReport(preview, {});
 const table = html.slice(html.indexOf("importRuleTable"));
@@ -6230,10 +6220,10 @@ console.log(P.renderAdoptManual({revision:"v", no_whitelist_change:true, rules:[
 
 // --- editing a static's note from the Sources table ---------------------------
 
-// Edit note is offered on a static the page owns (the rule's own, or a
+// Edit note is offered on an FQDN or a static the page owns (the rule's own, or a
 // template's on its own page) and nowhere else: a static the rule reaches
 // through a template has no menu at all, the template's Open leads to it.
-func TestRowActionsOfferEditNoteOnStatics(t *testing.T) {
+func TestRowActionsOfferEditNoteOnFQDNsAndStatics(t *testing.T) {
 	out := runSourcesScript(t, sourcesFixtureTemplates+`
 const acts = k => S.rowActions(k, false).map(a => a.value).join(",");
 ["fqdn", "provider", "static", "template", "templatePage"].forEach(k => console.log(k + "=" + acts(k)));
@@ -6244,7 +6234,7 @@ const html = S.renderSourcesTable(S.sourcesTableModel(cfg, null, templates, [], 
 const rows = html.split("<tr ").filter(r => r.indexOf("srcChild") >= 0);
 console.log("childRows " + rows.length + " childMenus " + rows.filter(r => r.indexOf("rowMenu") >= 0).length);
 console.log("ownEdit " + (html.match(/data-value="edit_note"/g) || []).length);`)
-	for _, want := range []string{"fqdn=add_to_template,move_to_template,remove", "provider=add_to_template,move_to_template,remove",
+	for _, want := range []string{"fqdn=add_to_template,move_to_template,edit_note,remove", "provider=add_to_template,move_to_template,remove",
 		"static=add_to_template,move_to_template,edit_note,remove", "template=open,detach,unpack",
 		"templatePage=rename,export,unpack_all,delete", "label Edit note",
 		`pick {"run":"edit_note"}{"run":"edit_note"}`, "childMenus 0", "ownEdit 1"} {
@@ -6263,12 +6253,12 @@ console.log("ownEdit " + (html.match(/data-value="edit_note"/g) || []).length);`
 func TestNoteEditorEscapes(t *testing.T) {
 	out := runTemplatePageScript(t, `
 const note = '"><img src=x onerror=1> <b>n</b>';
-const cidr = '192.0.2.1/32" onfocus="x';
-console.log(S.noteEditorHTML(cidr, note));
+const cidr = '192.0.2.1/32" onfocus="x', open = S.sourceSelKey("static", cidr);
+console.log(S.noteEditorHTML("static", cidr, note));
 const cfg = {rule_id:"r", static:[{cidr:cidr, note:note}, {cidr:"198.51.100.0/24", note:"keep"}]};
-console.log("RULE " + S.renderSourcesTable(S.sourcesTableModel(cfg, null, [], [], 0), {noteEditing: cidr}));
+console.log("RULE " + S.renderSourcesTable(S.sourcesTableModel(cfg, null, [], [], 0), {noteEditing: open}));
 const tpl = {id:"t", name:"T", static:[{cidr:cidr, note:note}, {cidr:"198.51.100.0/24", note:"keep"}]};
-console.log("TPL " + P.renderTemplateSourcesTable(P.templatePageModel(tpl, [tpl], [], []), {noteEditing: cidr}));
+console.log("TPL " + P.renderTemplateSourcesTable(P.templatePageModel(tpl, [tpl], [], []), {noteEditing: open}));
 console.log("keys " + ["Enter", "Escape", "a", "Tab"].map(k => S.noteEditorKey(k)).join(","));`)
 	for _, bad := range []string{"<img", "<b>n", `onfocus="x`} {
 		if strings.Contains(out, bad) {
@@ -6276,7 +6266,7 @@ console.log("keys " + ["Enter", "Escape", "a", "Tab"].map(k => S.noteEditorKey(k
 		}
 	}
 	for _, want := range []string{
-		`value="&quot;&gt;&lt;img src=x onerror=1&gt; &lt;b&gt;n&lt;/b&gt;"`, `data-cidr="192.0.2.1/32&quot; onfocus=&quot;x"`,
+		`value="&quot;&gt;&lt;img src=x onerror=1&gt; &lt;b&gt;n&lt;/b&gt;"`, `data-focus="note:input:static:192.0.2.1/32&quot; onfocus=&quot;x"`,
 		"noteSave", "noteCancel", "noteInput", "keys save,cancel,,",
 	} {
 		if !strings.Contains(out, want) {
@@ -6315,11 +6305,11 @@ func TestNoteEditorKeepsBusy(t *testing.T) {
 const b = s => console.log(JSON.stringify(s) + "=" + S.tableBusy(s));
 b({menuOpen:false, noteEditing:null});
 b({menuOpen:true, noteEditing:null});
-b({menuOpen:false, noteEditing:"192.0.2.1/32"});
-b({menuOpen:true, noteEditing:"192.0.2.1/32"});
+b({menuOpen:false, noteEditing:"static:192.0.2.1/32"});
+b({menuOpen:true, noteEditing:"static:192.0.2.1/32"});
 b({});`)
 	for _, want := range []string{`{"menuOpen":false,"noteEditing":null}=false`, `{"menuOpen":true,"noteEditing":null}=true`,
-		`{"menuOpen":false,"noteEditing":"192.0.2.1/32"}=true`, `{}=false`} {
+		`{"menuOpen":false,"noteEditing":"static:192.0.2.1/32"}=true`, `{}=false`} {
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("lacks %q:\n%s", want, out)
 		}
@@ -6328,7 +6318,7 @@ b({});`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"tableBusy(", "api/static/note", "noteEditorKey("} {
+	for _, want := range []string{"tableBusy(", "api/source/note", "noteEditorKey("} {
 		if !strings.Contains(string(app), want) {
 			t.Errorf("app.js lacks %q", want)
 		}
@@ -6399,7 +6389,7 @@ func TestNoteSaveIsGuardedAndAlwaysClosesTheEditor(t *testing.T) {
 // themes `.ui.input input` and nothing bare, so a bare input is a white box in
 // dark mode (seen in real Zoraxy 3.3.5, 20/12/2026).
 func TestNoteInputsAreFomanticInputs(t *testing.T) {
-	editor := runTemplatePageScript(t, `console.log(S.noteEditorHTML("10.40.0.9/32", "n"));`)
+	editor := runTemplatePageScript(t, `console.log(S.noteEditorHTML("static", "10.40.0.9/32", "n"));`)
 	if !regexp.MustCompile(`<span class="ui mini input"><input type="text" class="noteInput"`).MatchString(editor) {
 		t.Errorf("the static note editor's input is not inside a ui input:\n%s", editor)
 	}
@@ -6698,7 +6688,7 @@ func TestSourcesTablesCarryTheSelectionColumn(t *testing.T) {
 	out := runSourcesScript(t, sourcesFixtureTemplates+`
 const P = require("./www/templatepage.js");
 const res = {RuleID:"r", Resolved:{"many.example":["192.0.2.1"]}, Providers:[], Statics:[], Desired:{}};
-const cfg = {rule_id:"r", templates:["A", "gone"], fqdns:["many.example"], providers:["cloudflare"], static:[{cidr:"192.0.2.0/24"}]};
+const cfg = {rule_id:"r", templates:["A", "gone"], fqdns:[{name:"many.example"}], providers:["cloudflare"], static:[{cidr:"192.0.2.0/24"}]};
 console.log("rule " + S.renderSourcesTable(S.sourcesTableModel(cfg, res, templates, [], 0),
   {expandedTemplates:new Set(["A"]), selected:new Set(["fqdn:many.example", "fqdn:gone.example"])}));
 console.log("rows " + JSON.stringify(S.sourceSelRows(cfg)));
@@ -7215,19 +7205,19 @@ console.log("tpl=" + acts("template", {absorbable: false}));
 console.log("tplabs=" + acts("template", {absorbable: true}));
 console.log("missing=" + S.rowActions("template", true, {absorbable: true}).map(a => a.value).join(","));
 console.log("item " + S.rowMenuItemsHTML([{value: "move_to_template", label: "Move to template…", disabled: true, reason: "<b>why</b>"}]));
-const templates = [{id: "A", name: "Office", fqdns: ["dup.example.com"], static: [{cidr: "192.0.2.1/32", note: "x"}]},
-  {id: "B", name: "Other", fqdns: ["other.example.com"]}];
-const cfg = {rule_id: "r", templates: ["A", "B"], fqdns: ["dup.example.com", "own.example.com"]};
+const templates = [{id: "A", name: "Office", fqdns: [{name:"dup.example.com"}], static: [{cidr: "192.0.2.1/32", note: "x"}]},
+  {id: "B", name: "Other", fqdns: [{name:"other.example.com"}]}];
+const cfg = {rule_id: "r", templates: ["A", "B"], fqdns: [{name:"dup.example.com"}, {name:"own.example.com"}]};
 console.log("dups " + S.ownDuplicateCount(cfg, "A", templates) + " " + S.ownDuplicateCount(cfg, "B", templates));
 const model = S.sourcesTableModel(cfg, null, templates, [], 0);
 console.log("flags " + JSON.stringify(model.rows.map(r => [r.value, !!r.absorbable, r.canMove])));
 console.log("table " + S.renderSourcesTable(model, {expandedTemplates: new Set(["A"])}));
-const lone = S.sourcesTableModel({rule_id: "q", fqdns: ["own.example.com"]}, null, templates, [], 0);
+const lone = S.sourcesTableModel({rule_id: "q", fqdns: [{name:"own.example.com"}]}, null, templates, [], 0);
 console.log("lone " + S.renderSourcesTable(lone, {}));`)
 	for _, want := range []string{
-		"fqdn=add_to_template,move_to_template,remove", "provider=add_to_template,move_to_template,remove",
+		"fqdn=add_to_template,move_to_template,edit_note,remove", "provider=add_to_template,move_to_template,remove",
 		"static=add_to_template,move_to_template,edit_note,remove",
-		"nomove=add_to_template,move_to_template[no template to move into],remove",
+		"nomove=add_to_template,move_to_template[no template to move into],edit_note,remove",
 		"tpl=open,detach,unpack", "tplabs=open,detach,unpack,absorb", "missing=detach",
 		"dups 1 0",
 		`flags [["A",true,null],["B",false,null],["dup.example.com",false,true],["own.example.com",false,true]]`,
@@ -7416,17 +7406,17 @@ const names = {ruleName: id => ({r: "Mine", q: "Other " + x})[id], providerName:
 const p = {revision: "v", no_whitelist_change: false, rules: [
   {rule_id: "r", added: ["198.51.100.1/32"], removed: [], entries_after: 3},
   {rule_id: "q", added: ["198.51.100.1/32", x], removed: ["203.0.113.4/32"], entries_after: 3, unresolved_fqdns: ["new.example.com"]}],
-  copy: {added: {fqdns: ["a.example.com", x], providers: ["cloudflare"], static: [{cidr: "192.0.2.1/32", note: "n"}]},
-         already_present: {fqdns: ["b.example.com"]},
-         note_conflicts: [{cidr: "192.0.2.9/32", kept: "theirs " + x, discarded: "mine " + x}],
+  copy: {added: {fqdns: [{name:"a.example.com"}, {name:x}], providers: ["cloudflare"], static: [{cidr: "192.0.2.1/32", note: "n"}]},
+         already_present: {fqdns: [{name:"b.example.com"}]},
+         note_conflicts: [{kind:"static", value:"192.0.2.9/32", kept: "theirs " + x, discarded: "mine " + x}],
          skipped: [{entry: "10.0.0.1/32", reason: "never authorised " + x}]}};
 console.log("add " + C.renderToTemplateReport(p, Object.assign({mode: "add", ownerRule: "r"}, names)));
 console.log("move " + C.renderToTemplateReport(p, Object.assign({mode: "move", ownerRule: "r"}, names)));
 const quiet = {revision: "v", no_whitelist_change: true, rules: [{rule_id: "r", added: [], removed: [], entries_after: 1}],
-  copy: {added: {fqdns: ["a.example.com"]}}};
+  copy: {added: {fqdns: [{name:"a.example.com"}]}}};
 console.log("quiet " + C.renderToTemplateReport(quiet, Object.assign({mode: "move", ownerRule: "r"}, names)));
-console.log("ok " + C.toTemplateConfirmable("add", p) + " " + C.toTemplateConfirmable("add", {copy: {already_present: {fqdns: ["b"]}}}) +
-  " " + C.toTemplateConfirmable("move", {copy: {already_present: {fqdns: ["b"]}}}) + " " + C.toTemplateConfirmable("move", {copy: {}}));`)
+console.log("ok " + C.toTemplateConfirmable("add", p) + " " + C.toTemplateConfirmable("add", {copy: {already_present: {fqdns: [{name:"b"}]}}}) +
+  " " + C.toTemplateConfirmable("move", {copy: {already_present: {fqdns: [{name:"b"}]}}}) + " " + C.toTemplateConfirmable("move", {copy: {}}));`)
 	add, move, quiet := lineWith(out, "add "), lineWith(out, "move "), lineWith(out, "quiet ")
 	for _, want := range []string{"a.example.com", "— added", "Cloudflare", "b.example.com", "— already there",
 		"192.0.2.1/32", "Other &lt;i&gt;x&lt;/i&gt;", "gains 2", "loses 1", "203.0.113.4/32", "new.example.com",
@@ -7580,7 +7570,7 @@ const x = "<b>x</b>";
 const p = {revision: "v", no_whitelist_change: true,
   rules: [{rule_id: "r1", added: [], removed: [], entries_after: 3}],
   duplicates: [{kind: "fqdn", value: "a.example.com"}, {kind: "provider", value: "cloudflare"}, {kind: "static", value: "192.0.2.9/32"}],
-  note_differs: [{cidr: "192.0.2.9/32", own_note: "mine", template_note: "theirs"}]};
+  note_differs: [{kind:"static", value:"192.0.2.9/32", own_note: "mine", template_note: "theirs"}]};
 console.log("attach " + P.renderPreview(p, {ruleName, op: "attach", providerName: id => "Cloud " + x, alreadyAuthorised: ["198.51.100.4", x]}));
 console.log("tplowner " + P.renderPreview(p, {ruleName, op: "attach", ownerKind: "template"}));
 console.log("other " + P.renderPreview({revision: "v", no_whitelist_change: true, rules: [{rule_id: "r2", added: [], removed: [], entries_after: 1}]}, {ruleName, op: "sources_to_template"}));
@@ -7650,28 +7640,28 @@ func TestAbsorbChoices(t *testing.T) {
 const x = "<b>x</b>";
 const dups = [{kind: "fqdn", value: "a.example.com"}, {kind: "provider", value: "cloudflare"},
   {kind: "static", value: "192.0.2.1/32"}, {kind: "static", value: "192.0.2.9/32"}];
-const nd = [{cidr: "192.0.2.9/32", own_note: "mine " + x, template_note: "theirs " + x}];
+const nd = [{kind:"static", value:"192.0.2.9/32", own_note: "mine " + x, template_note: "theirs " + x}];
 const ctx = {ownerName: "Rule " + x, templateName: "Office " + x, providerName: id => "Cloudflare"};
 console.log("html " + C.absorbHTML(dups, nd, ctx));
 console.log("listed " + C.absorbHTML(dups, nd, Object.assign({listed: true}, ctx)));
 console.log("none [" + C.absorbHTML([], [], ctx) + "]");
 console.log("all " + JSON.stringify(C.absorbRefs(dups, nd, true, [])));
-console.log("notes " + JSON.stringify(C.absorbRefs(dups, nd, false, ["192.0.2.9/32"])));
-console.log("both " + JSON.stringify(C.absorbRefs(dups, nd, true, ["192.0.2.9/32"])));
+console.log("notes " + JSON.stringify(C.absorbRefs(dups, nd, false, ["static:192.0.2.9/32"])));
+console.log("both " + JSON.stringify(C.absorbRefs(dups, nd, true, ["static:192.0.2.9/32"])));
 console.log("nothing " + JSON.stringify(C.absorbRefs(dups, nd, false, [])) + " " + C.refsEmpty(C.absorbRefs(dups, nd, false, [])));`)
 	html := lineWith(out, "html ")
 	for _, want := range []string{
 		`class="absorbAll" data-focus="absorb:all" checked`,
 		"Also remove from Rule &lt;b&gt;x&lt;/b&gt; the 3 sources Office &lt;b&gt;x&lt;/b&gt; already brings",
 		"a.example.com", "Cloudflare", "192.0.2.1/32",
-		`class="absorbNote" data-cidr="192.0.2.9/32" data-focus="absorb:note:192.0.2.9/32">`,
+		`class="absorbNote" data-key="static:192.0.2.9/32" data-focus="absorb:note:static:192.0.2.9/32">`,
 		"mine &lt;b&gt;x&lt;/b&gt;", "theirs &lt;b&gt;x&lt;/b&gt;", "The whitelist stays the same either way.",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("absorb lacks %q:\n%s", want, html)
 		}
 	}
-	if strings.Contains(html, `data-cidr="192.0.2.9/32" data-focus="absorb:note:192.0.2.9/32" checked`) {
+	if strings.Contains(html, `data-key="static:192.0.2.9/32" data-focus="absorb:note:static:192.0.2.9/32" checked`) {
 		t.Errorf("a static with another note is ticked by default:\n%s", html)
 	}
 	if strings.Contains(html, "<b>x") {
@@ -7700,7 +7690,7 @@ console.log("nothing " + JSON.stringify(C.absorbRefs(dups, nd, false, [])) + " "
 // table names them; and the refs the routes take.
 func TestSelectedSourcesAndRefs(t *testing.T) {
 	out := runSourcesScript(t, `
-const owner = {fqdns: ["a.example.com", "b.example.com"], providers: ["cloudflare"], static: [{cidr: "2001:db8::1/128", note: "v6"}]};
+const owner = {fqdns: [{name:"a.example.com"}, {name:"b.example.com"}], providers: ["cloudflare"], static: [{cidr: "2001:db8::1/128", note: "v6"}]};
 const keys = new Set(["static:2001:db8::1/128", "fqdn:b.example.com", "provider:cloudflare", "fqdn:gone.example.com"]);
 console.log("sel " + JSON.stringify(S.selectedSources(keys, owner, [{id: "cloudflare", name: "Cloudflare"}])));`)
 	want := `sel [{"kind":"fqdn","value":"b.example.com","note":"","name":"b.example.com"},{"kind":"provider","value":"cloudflare","note":"","name":"Cloudflare"},{"kind":"static","value":"2001:db8::1/128","note":"v6","name":"2001:db8::1/128"}]`
@@ -7754,7 +7744,7 @@ func TestSourcesToTemplateWiring(t *testing.T) {
 // template offers to remove the duplicates it brings.
 func TestTemplatePageRowsOfferTemplateActions(t *testing.T) {
 	out := runTemplatePageScript(t, templatePageFixture+`
-const own = {id: "M", name: "Mine", fqdns: ["amm.example.net", "solo.example.net"], templates: ["LA"]};
+const own = {id: "M", name: "Mine", fqdns: [{name:"amm.example.net"}, {name:"solo.example.net"}], templates: ["LA"]};
 const all = templates.concat([own]);
 const model = P.templatePageModel(own, all, available, []);
 console.log("flags " + JSON.stringify(model.rows.map(r => [r.value, !!r.absorbable, r.canMove])));
@@ -7834,7 +7824,7 @@ func TestToTemplateDialogWiring(t *testing.T) {
 		}
 	}
 	ap := funcBody(t, app, "applyTicks")
-	for _, want := range []string{".absorbAll", ".absorbNote", ".adoptCidr", "data-cidr"} {
+	for _, want := range []string{".absorbAll", ".absorbNote", ".adoptCidr", "boxKey(this)"} {
 		if !strings.Contains(ap, want) {
 			t.Errorf("applyTicks lacks %s:\n%s", want, ap)
 		}
@@ -7889,8 +7879,8 @@ console.log("bar " + selBarHTML("rule", 2, 0, [{id: "add_to_template", label: "A
 func TestPickListDefaultsAndAlreadyHere(t *testing.T) {
 	out := runCopyScript(t, `
 const report = {
-  added: {templates:["t_aaaaaaaaaa"], fqdns:["a.example.net"], providers:["cf"], static:[{cidr:"192.0.2.1/32", note:"<b>lab</b>"}]},
-  already_present: {templates:[], fqdns:["<i>b.example.net</i>"], providers:[], static:[]},
+  added: {templates:["t_aaaaaaaaaa"], fqdns:[{name:"a.example.net"}], providers:["cf"], static:[{cidr:"192.0.2.1/32", note:"<b>lab</b>"}]},
+  already_present: {templates:[], fqdns:[{name:"<i>b.example.net</i>"}], providers:[], static:[]},
   note_conflicts:[], skipped:[], shortened_notes:[]};
 const items = C.pickItems(report, {templateName: id => "Office", providerName: id => "Cloudflare"});
 console.log("KEYS " + JSON.stringify(items.map(i => [i.key, !!i.here])));
@@ -7948,8 +7938,8 @@ console.log("MANUAL " + JSON.stringify(C.pickItems(report, {kinds: ["static"]}).
 func TestPickConfirmLabelAndParams(t *testing.T) {
 	out := runCopyScript(t, `
 const report = {
-  added: {templates:["t_aaaaaaaaaa"], fqdns:["a.example.net","c.example.net"], providers:["cf"], static:[{cidr:"192.0.2.1/32", note:""}]},
-  already_present: {templates:[], fqdns:["b.example.net"], providers:[], static:[{cidr:"198.51.100.0/24", note:""}]}};
+  added: {templates:["t_aaaaaaaaaa"], fqdns:[{name:"a.example.net"}, {name:"c.example.net"}], providers:["cf"], static:[{cidr:"192.0.2.1/32", note:""}]},
+  already_present: {templates:[], fqdns:[{name:"b.example.net"}], providers:[], static:[{cidr:"198.51.100.0/24", note:""}]}};
 const items = C.pickItems(report, {});
 const sel = C.pickDefault(items);
 console.log("L " + [C.pickConfirm("copy_sources", items, sel).label, C.pickConfirm("copy_manual", items, sel).label,
@@ -7982,7 +7972,7 @@ console.log(C.pickConfirm("copy_manual", items, C.pickDefault(items)).label);`)
 // unticked; an item new to the list comes ticked.
 func TestPickKeepsTicksOnReview(t *testing.T) {
 	out := runCopyScript(t, `
-const mk = f => C.pickItems({added:{fqdns:f}, already_present:{}}, {});
+const mk = f => C.pickItems({added:{fqdns:f.map(n => ({name:n}))}, already_present:{}}, {});
 const first = mk(["a.example.net","b.example.net"]);
 const sel = C.pickDefault(first); sel.keys.delete("fqdn:b.example.net");
 const again = mk(["a.example.net","b.example.net","c.example.net"]);
@@ -7999,8 +7989,8 @@ console.log(JSON.stringify(Array.from(C.pickDefault(again, first, sel).keys)));`
 func TestImportReviewPick(t *testing.T) {
 	out := runIOScript(t, `
 const C = require("./www/copy.js");
-const rule = {added: {templates:["t_bbbbbbbbbb"], fqdns:["new.example.com"], providers:["cf"], static:[{cidr:"198.51.100.4/32", note:"<lab>"}]},
-  already_present: {templates:[], fqdns:["own.example.com"], providers:[], static:[]}, note_conflicts:[], skipped:[], shortened_notes:[]};
+const rule = {added: {templates:["t_bbbbbbbbbb"], fqdns:[{name:"new.example.com"}], providers:["cf"], static:[{cidr:"198.51.100.4/32", note:"<lab>"}]},
+  already_present: {templates:[], fqdns:[{name:"own.example.com"}], providers:[], static:[]}, note_conflicts:[], skipped:[], shortened_notes:[]};
 const preview = {revision:"r", file_hash:"h", params_hash:"p", rules:[], import:{templates:[], rule: rule, kept:{}, settings:[], skipped:[], shortened_notes:[]}};
 const items = C.pickItems(rule, {kinds:["fqdn","provider","static"]});
 const params = {scope:"rule", from_rule:"src", rule_id:"r2"};
@@ -8076,7 +8066,7 @@ console.log("H " + (html.indexOf("&lt;long&gt;") >= 0) + " " + (html.indexOf("�
 // never counted.
 func TestPickListTemplatesThatComeWithTheRule(t *testing.T) {
 	out := runCopyScript(t, `
-const report = {added: {templates:["t_bbbbbbbbbb"], fqdns:["new.example.com"]}, already_present: {}};
+const report = {added: {templates:["t_bbbbbbbbbb"], fqdns:[{name:"new.example.com"}]}, already_present: {}};
 const items = C.pickItems(report, {fixed: ["template"], templateName: () => "<Branch>"});
 const sel = C.pickDefault(items);
 console.log("SEL " + JSON.stringify(Array.from(sel.keys)) + " " + C.pickConfirm("import", items, sel).label);
@@ -8104,7 +8094,7 @@ func TestImportConflictOffersReviewAgain(t *testing.T) {
 console.log("C " + IO.importConflict("the configuration changed since the preview — review it again") + " " +
   IO.importConflict("the file changed since the preview — review it again"));
 const st = IO.importStale({step:3, seq:2, busy:true, fileName:"f", info:{scope:"rule", rules:[]}, params:{scope:"rule", from_rule:"s", rule_id:"r"},
-  preview:{import:{templates:[], rule:{added:{fqdns:["a.example.net"]}}, settings:[]}, rules:[]}}, "the configuration changed since the preview — review it again");
+  preview:{import:{templates:[], rule:{added:{fqdns:[{name:"a.example.net"}]}}, settings:[]}, rules:[]}}, "the configuration changed since the preview — review it again");
 console.log("S " + st.stale + " " + st.busy + " " + st.seq);
 const html = IO.renderImportBody(st, {});
 console.log("H " + /<button[^>]*importReviewAgainBtn[^>]*data-focus="io:review-again"[^>]*>Review again/.test(html) + " " +
@@ -8158,7 +8148,7 @@ const run = (rule, templates) => {
   return btn(IO.renderImportBody(st, {}));
 };
 console.log("TPL " + run({added:{templates:["t_bbbbbbbbbb"]}, already_present:{}}, [{file_id:"t_bbbbbbbbbb", id:"t_bbbbbbbbbb", name:"B", outcome:"added"}]));
-console.log("MIX " + run({added:{templates:["t_bbbbbbbbbb"]}, already_present:{fqdns:["a.example.net"]}}, [{file_id:"t_bbbbbbbbbb", id:"t_bbbbbbbbbb", name:"B", outcome:"added"}]));`)
+console.log("MIX " + run({added:{templates:["t_bbbbbbbbbb"]}, already_present:{fqdns:[{name:"a.example.net"}]}}, [{file_id:"t_bbbbbbbbbb", id:"t_bbbbbbbbbb", name:"B", outcome:"added"}]));`)
 	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
 		if strings.Contains(l, "disabled") || !strings.HasSuffix(l, ">Import") {
 			t.Errorf("nothing to pick blocks Import: %s", l)
@@ -8175,7 +8165,7 @@ console.log("MIX " + run({added:{templates:["t_bbbbbbbbbb"]}, already_present:{f
 func TestPickBoxesFreezeAndPreviewAgain(t *testing.T) {
 	out := runIOScript(t, `
 const C = require("./www/copy.js");
-const rule = {added:{fqdns:["a.example.net","b.example.net"]}, already_present:{}};
+const rule = {added:{fqdns:[{name:"a.example.net"}, {name:"b.example.net"}]}, already_present:{}};
 const items = C.pickItems(rule, {});
 const frozen = C.pickListHTML("pick", items, C.pickDefault(items), true);
 console.log("F " + (frozen.match(/<input[^>]*>/g) || []).every(t => / disabled/.test(t)));
@@ -8214,7 +8204,7 @@ func TestCopyReportEmptyWordingFollowsTheRequest(t *testing.T) {
 	out := runCopyScript(t, `
 const empty = {templates:[], fqdns:[], providers:[], static:[]};
 const none = {added:empty, already_present:empty, note_conflicts:[], skipped:[], shortened_notes:[]};
-const present = Object.assign({}, none, {already_present:{templates:[], fqdns:["a.example.net"], providers:[], static:[]}});
+const present = Object.assign({}, none, {already_present:{templates:[], fqdns:[{name:"a.example.net"}], providers:[], static:[]}});
 const say = (k, r, o) => console.log(k + " " + JSON.stringify(P.renderCopyReport(r, o)));
 say("TFR_PLAIN", none, {op:"template_from_rule"});
 say("TFR_MANUAL", none, {op:"template_from_rule", withManual:true});
@@ -8352,22 +8342,26 @@ func keydownBody(t *testing.T, src, sel, child string) string {
 }
 
 // The note field never shows a note Add would not send. When the input
-// stops reading as an address the note is put aside and the field emptied;
-// when it reads as one again, the note put aside comes back, unless something
-// was typed meanwhile.
+// is emptied the note is put aside and the field emptied; a hostname and an
+// address both take it, and the note put aside comes back with either, unless
+// something was typed meanwhile.
 func TestSourceNoteFieldFollowsTheInput(t *testing.T) {
 	out := runRulePageScript(t, `
 const show = (l, r) => console.log(l + " " + JSON.stringify(r));
 show("typed", R.noteFieldAfterInput("10.0.0.1", "office", ""));
 show("to-host", R.noteFieldAfterInput("10.0.0.1x", "office", ""));
-show("still-host", R.noteFieldAfterInput("host.example", "", "office"));
+show("cleared", R.noteFieldAfterInput(" ", "office", ""));
+show("still-clear", R.noteFieldAfterInput("", "", "office"));
+show("host-back", R.noteFieldAfterInput("host.example", "", "office"));
 show("back", R.noteFieldAfterInput("10.0.0.2", "", "office"));
 show("back-typed", R.noteFieldAfterInput("10.0.0.2", "new", "office"));
 show("empty", R.noteFieldAfterInput("", "", ""));`)
 	for _, want := range []string{
 		`typed {"enabled":true,"value":"office","aside":""}`,
-		`to-host {"enabled":false,"value":"","aside":"office"}`,
-		`still-host {"enabled":false,"value":"","aside":"office"}`,
+		`to-host {"enabled":true,"value":"office","aside":""}`,
+		`cleared {"enabled":false,"value":"","aside":"office"}`,
+		`still-clear {"enabled":false,"value":"","aside":"office"}`,
+		`host-back {"enabled":true,"value":"office","aside":""}`,
 		`back {"enabled":true,"value":"office","aside":""}`,
 		`back-typed {"enabled":true,"value":"new","aside":""}`,
 		`empty {"enabled":false,"value":"","aside":""}`,
@@ -8472,11 +8466,11 @@ console.log("NOTE " + [S.noteEditorKey("Enter", true), S.noteEditorKey("Escape",
 // coming back does not find it open.
 func TestNoteEditorEndsWithItsPage(t *testing.T) {
 	out := runSourcesScript(t, `
-const ed = {rule:"r1", cidr:"x"}, et = {template:"t1", cidr:"y"};
+const ed = {rule:"r1", kind:"fqdn", value:"x"}, et = {template:"t1", kind:"static", value:"y"};
 const cases = [[ed, {kind:"rule", id:"r1", tab:null}], [ed, {kind:"rule", id:"r1", tab:"whitelist"}], [ed, {kind:"settings"}],
   [ed, {kind:"io"}], [ed, {kind:"rule", id:"r2"}], [ed, {kind:"template", id:"r1"}], [et, {kind:"template", id:"t1"}],
   [et, {kind:"rule", id:"t1"}], [null, {kind:"rule", id:"r1"}], [ed, null]];
-console.log("AFTER " + cases.map(([e, r]) => { const x = S.noteEditingAfterRoute(e, r); return x ? x.cidr : "-"; }).join(","));`)
+console.log("AFTER " + cases.map(([e, r]) => { const x = S.noteEditingAfterRoute(e, r); return x ? x.value : "-"; }).join(","));`)
 	if !strings.Contains(out, "AFTER x,x,-,-,-,-,y,-,-,x") {
 		t.Errorf("noteEditingAfterRoute:\n%s", out)
 	}
@@ -8487,8 +8481,8 @@ console.log("AFTER " + cases.map(([e, r]) => { const x = S.noteEditingAfterRoute
 	if !strings.Contains(funcBody(t, string(r), "syncRoute"), "noteEditing = noteEditingAfterRoute(noteEditing, route)") {
 		t.Error("a route change does not end the note editor")
 	}
-	if !strings.Contains(funcBody(t, appJS(t), "noteEditingCidr"), "noteEditingAfterRoute(") {
-		t.Error("noteEditingCidr has a here-check of its own")
+	if !strings.Contains(funcBody(t, appJS(t), "noteEditingKey"), "noteEditingAfterRoute(") {
+		t.Error("noteEditingKey has a here-check of its own")
 	}
 }
 
@@ -9531,9 +9525,9 @@ console.log("one " + R.ruleMissingHTML(1));
 console.log("many " + R.ruleMissingHTML(3));
 const gone = {RuleID: "gone", ListFailed: true, Errors: ["`+ruleGoneError+`"]};
 const other = {RuleID: "r", ListFailed: true, Errors: ["list r: connection refused"]};
-console.log("sum " + JSON.stringify(R.ruleHeaderSummary({rule_id: "gone", fqdns: ["a.example.com"]}, gone, null, []).items));
+console.log("sum " + JSON.stringify(R.ruleHeaderSummary({rule_id: "gone", fqdns: [{name:"a.example.com"}]}, gone, null, []).items));
 console.log("msgs " + JSON.stringify(R.ruleSyncMessages(gone)));
-console.log("othersum " + JSON.stringify(R.ruleHeaderSummary({rule_id: "r", fqdns: ["a.example.com"]}, other, null, []).items));
+console.log("othersum " + JSON.stringify(R.ruleHeaderSummary({rule_id: "r", fqdns: [{name:"a.example.com"}]}, other, null, []).items));
 console.log("othermsgs " + JSON.stringify(R.ruleSyncMessages(other)));`)
 	many := lineWith(out, "many ")
 	for _, want := range []string{
@@ -9572,7 +9566,7 @@ func TestForgetDialog(t *testing.T) {
 	out := runCopyScript(t, `
 const x = "<img src=x onerror=y>";
 const p = {revision: "v", no_whitelist_change: true, rules: [], forget: {rule_id: "gone",
-  fqdns: ["a.example.com", x], providers: ["cloudflare"], static: [{cidr: "10.70.0.7/32", note: x}], templates: ["t1"]}};
+  fqdns: [{name:"a.example.com"}, {name:x}], providers: ["cloudflare"], static: [{cidr: "10.70.0.7/32", note: x}], templates: ["t1"]}};
 console.log("title " + P.forgetTitle("Home " + x));
 console.log("body " + P.renderForget(p, {providerName: id => id === "cloudflare" ? "Cloudflare" : id, templateName: id => "Office " + x}));
 console.log("empty " + P.renderForget({forget: {rule_id: "gone", fqdns: [], providers: [], static: [], templates: []}}, {}));
@@ -9748,5 +9742,235 @@ func TestSidebarNamesKeepTheirDescenders(t *testing.T) {
 		if !regexp.MustCompile(re).MatchString(css) {
 			t.Errorf("index.html lacks a rule matching %s", re)
 		}
+	}
+}
+
+// A re-preview redraws the boxes and puts the ticks back by each box's key:
+// kind and value for a source with another note, the address for an adoption.
+func TestDialogTicksFindBothKindsOfBox(t *testing.T) {
+	b, err := content.ReadFile("www/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := string(b)
+	at := strings.Index(app, "function boxKey(")
+	if at < 0 {
+		t.Fatal("app.js has no boxKey")
+	}
+	end := strings.Index(app[at:], "\n}")
+	out := runNodeScript(t, app[at:at+end+2]+`
+const el = a => ({getAttribute: k => k in a ? a[k] : null});
+console.log(JSON.stringify([boxKey(el({"data-key": "fqdn:a.example.com"})), boxKey(el({"data-cidr": "192.0.2.1/32"}))]));`)
+	if strings.TrimSpace(out) != `["fqdn:a.example.com","192.0.2.1/32"]` {
+		t.Errorf("box keys = %s", out)
+	}
+	for _, f := range []string{"dialogTicks", "applyTicks"} {
+		if body := funcBody(t, app, f); !strings.Contains(body, "boxKey(this)") || strings.Contains(body, "data-cidr") {
+			t.Errorf("%s does not read a box by its key:\n%s", f, body)
+		}
+	}
+}
+
+// An own FQDN says its note under its name, a template's FQDN the note it has
+// there, read-only; one without a note keeps the plain row. The template page
+// has a Kind column, so its line is the note alone.
+func TestFQDNRowShowsNote(t *testing.T) {
+	out := runTemplatePageScript(t, `
+const tpl = {id:"t", name:"T", fqdns:[{name:"tpl.example.com", note:"front desk"}]};
+const cfg = {rule_id:"r", templates:["t"], fqdns:[{name:"nb.example.com", note:"notebook"}, {name:"plain.example.com"}]};
+const rows = S.renderSourcesTable(S.sourcesTableModel(cfg, null, [tpl], []), {expandedTemplates:new Set(["t"])}).split("<tr ");
+const row = n => rows.find(r => r.indexOf(n) >= 0 && r.indexOf("tplRow") < 0);
+console.log("OWN " + row("nb.example.com"));
+console.log("PLAIN " + row("plain.example.com"));
+console.log("CHILD " + row("tpl.example.com"));
+console.log("PAGE " + P.renderTemplateSourcesTable(P.templatePageModel(tpl, [tpl], [], []), {}));`)
+	own, plain, child, page := lineWith(out, "OWN "), lineWith(out, "PLAIN "), lineWith(out, "CHILD "), lineWith(out, "PAGE ")
+	if !strings.Contains(own, `<div class="graceNote">FQDN · notebook</div>`) {
+		t.Errorf("own row:\n%s", own)
+	}
+	if strings.Contains(plain, "FQDN") {
+		t.Errorf("a row without a note gained a line:\n%s", plain)
+	}
+	if !strings.Contains(child, "FQDN · front desk") || strings.Contains(child, "rowMenu") {
+		t.Errorf("template-reached row:\n%s", child)
+	}
+	if !strings.Contains(page, `<div class="graceNote">front desk</div>`) {
+		t.Errorf("template page row:\n%s", page)
+	}
+}
+
+// The editor opens on the row whose kind and value it was opened for: a
+// static spelled like an FQDN stays closed, on both pages.
+func TestNoteEditorOpensOnOneKindOnly(t *testing.T) {
+	out := runTemplatePageScript(t, `
+const src = {fqdns:[{name:"same", note:"f-note"}], static:[{cidr:"same", note:"s-note"}]};
+const cfg = Object.assign({rule_id:"r"}, src), tpl = Object.assign({id:"t", name:"T"}, src);
+const o = {noteEditing: S.sourceSelKey("fqdn", "same")};
+console.log("RULE " + S.renderSourcesTable(S.sourcesTableModel(cfg, null, [], []), o));
+console.log("PAGE " + P.renderTemplateSourcesTable(P.templatePageModel(tpl, [tpl], [], []), o));`)
+	for _, l := range []string{"RULE ", "PAGE "} {
+		h := lineWith(out, l)
+		if strings.Count(h, `class="noteInput"`) != 1 || !strings.Contains(h, `data-focus="note:input:fqdn:same"`) ||
+			!strings.Contains(h, `value="f-note"`) || !strings.Contains(h, "s-note") {
+			t.Errorf("%s: want the FQDN's editor alone:\n%s", l, h)
+		}
+	}
+	app := appJS(t)
+	if b := funcBody(t, app, "saveNoteEdit"); !strings.Contains(b, "params.kind = ed.kind") || !strings.Contains(b, "params.value = ed.value") {
+		t.Errorf("Save does not send the source being edited:\n%s", b)
+	}
+	if b := funcBody(t, app, "endNoteEdit"); !strings.Contains(b, `"menu:" + key`) {
+		t.Errorf("focus does not go back to the row's own menu:\n%s", b)
+	}
+}
+
+func TestAbsorbListsFQDNNoteDiffersApart(t *testing.T) {
+	out := runCopyScript(t, `
+const dups = [{kind:"fqdn", value:"a.example.com"}, {kind:"fqdn", value:"b.example.com"}];
+const nd = [{kind:"fqdn", value:"a.example.com", own_note:"mine", template_note:"theirs"}];
+console.log("html " + C.absorbHTML(dups, nd, {ownerName:"R", templateName:"T"}));
+console.log("all " + JSON.stringify(C.absorbRefs(dups, nd, true, []).fqdns));
+console.log("ticked " + JSON.stringify(C.absorbRefs(dups, nd, false, ["fqdn:a.example.com"]).fqdns));`)
+	html := lineWith(out, "html ")
+	for _, want := range []string{"the 1 source T already brings", `data-key="fqdn:a.example.com" data-focus="absorb:note:fqdn:a.example.com">`, "here «mine», in the template «theirs»"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("lacks %q:\n%s", want, html)
+		}
+	}
+	if !strings.Contains(out, `all ["b.example.com"]`) || !strings.Contains(out, `ticked ["a.example.com"]`) {
+		t.Errorf("refs:\n%s", out)
+	}
+}
+
+// Every dialog that lists sources says an FQDN's note as it says a static's,
+// and escapes it like everything else the operator or a file wrote.
+func TestDialogsShowFQDNNotesEscaped(t *testing.T) {
+	const hostile = `"><img src=x onerror=1>&`
+	const escaped = `&quot;&gt;&lt;img src=x onerror=1&gt;&amp;`
+	set := `const x = ` + "'" + hostile + "'" + `;
+const none = {templates:[], fqdns:[], providers:[], static:[]};
+const set = {templates:[], fqdns:[{name:"nb.example.com", note:x}], providers:[], static:[]};
+const rep = {added:set, already_present:none, note_conflicts:[{kind:"fqdn", value:"both.example.com", kept:x, discarded:x}], skipped:[], shortened_notes:[]};
+`
+	outs := map[string]string{
+		"copy and forget": runPreviewScript(t, set+`console.log("A " + P.renderCopyReport(rep, {})); console.log("B " + P.renderForget({forget:set}, {}));`),
+		"pick and absorb": runCopyScript(t, set+`
+const items = C.pickItems(rep, {});
+console.log("A " + C.pickListHTML("pick", items, {keys: new Set(items.map(i => i.key))}));
+console.log("B " + C.removeDialog([{kind:"fqdn", value:"nb.example.com", name:"nb.example.com", note:x}, {kind:"provider", value:"p", name:"P", note:""}], {name:"R", kind:"rule"}).body);
+console.log("C " + C.absorbHTML([], [{kind:"fqdn", value:"nb.example.com", own_note:x, template_note:x}], {ownerName:"R", templateName:"T"}));`),
+		"import": runIOScript(t, set+`
+const both = Object.assign({}, rep, {added:none, already_present:{templates:[], fqdns:[{name:"both.example.com", note:"file"}], providers:[], static:[]}});
+console.log("A " + IO.renderImportReport({import:{templates:[], rule:rep, kept:set}}, {}));
+console.log("B " + IO.renderImportReport({import:{templates:[], rule:both, kept:none}}, {}));`),
+		"rows": runTemplatePageScript(t, set+`
+const cfg = Object.assign({rule_id:"r"}, set), tpl = Object.assign({id:"t", name:"T"}, set);
+console.log("A " + S.renderSourcesTable(S.sourcesTableModel(cfg, null, [], []), {}));
+console.log("B " + P.renderTemplateSourcesTable(P.templatePageModel(tpl, [tpl], [], []), {}));
+console.log("C " + S.noteEditorHTML("fqdn", "nb.example.com", x));`),
+	}
+	for name, out := range outs {
+		if strings.Contains(out, "<img") {
+			t.Errorf("%s: unescaped note:\n%s", name, out)
+		}
+		for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+			if strings.Contains(l, "<") && !strings.Contains(l, escaped) {
+				t.Errorf("%s: no FQDN note in:\n%s", name, l)
+			}
+		}
+	}
+	if strings.Contains(outs["import"], "· file") {
+		t.Errorf("In both shows the file's note, not the one kept:\n%s", outs["import"])
+	}
+}
+
+// What the pages know of an FQDN's note reaches the sources the dialogs act on.
+func TestSourceModelsCarryFQDNNotes(t *testing.T) {
+	out := runSourcesScript(t, `
+const tpl = {id:"t", name:"T", fqdns:[{name:"tpl.example.com", note:"front desk"}]};
+const cfg = {rule_id:"r", templates:["t"], fqdns:[{name:"nb.example.com", note:"notebook"}]};
+console.log(JSON.stringify(S.effectiveSources(cfg, [tpl]).map(s => s.note)));
+console.log(JSON.stringify(S.selectedSources(new Set(["fqdn:nb.example.com"]), cfg, []).map(s => s.note)));`)
+	if strings.TrimSpace(out) != `["notebook","front desk"]`+"\n"+`["notebook"]` {
+		t.Errorf("notes = %s", out)
+	}
+}
+
+// A note is free text: one long word in it must break rather than widen its
+// table and push the ⋯ column out of a narrow frame.
+func TestLongNotesWrap(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), ".graceNote, #dialogBody .muted, .importRuleTable .muted { overflow-wrap: anywhere; }") {
+		t.Error("index.html does not let a long note break")
+	}
+}
+
+// A hand-edited file can name one source twice. The server keeps and edits the
+// first entry; the panel shows that one, once, so a note is never edited on a
+// row whose text belongs to another entry.
+func TestRepeatedSourceIsOneRow(t *testing.T) {
+	out := runTemplatePageScript(t, `
+const src = {fqdns:[{name:"a.example.com", note:"first"}, {name:"a.example.com", note:"second"}],
+  static:[{cidr:"10.0.0.1/32", note:"one"}, {cidr:"10.0.0.1/32", note:"two"}]};
+const cfg = Object.assign({rule_id:"r"}, src), tpl = Object.assign({id:"t", name:"T"}, src);
+const o = {noteEditing: "fqdn:a.example.com"};
+console.log("RULE " + S.renderSourcesTable(S.sourcesTableModel(cfg, null, [], []), o));
+console.log("PAGE " + P.renderTemplateSourcesTable(P.templatePageModel(tpl, [tpl], [], []), o));
+console.log("SEL " + S.sourceSelRows(cfg).length + " " + S.selectedSources(new Set(["fqdn:a.example.com"]), cfg, []).map(s => s.note).join());`)
+	for _, l := range []string{"RULE ", "PAGE "} {
+		h := lineWith(out, l)
+		if strings.Count(h, `class="noteInput"`) != 1 || strings.Count(h, "srcRow") != 2 || !strings.Contains(h, `value="first"`) ||
+			strings.Contains(h, "second") || strings.Contains(h, "two") {
+			t.Errorf("%s: want one row per source, with the first note:\n%s", l, h)
+		}
+	}
+	if !strings.Contains(out, "SEL 2 first\n") {
+		t.Errorf("selection:\n%s", out)
+	}
+}
+
+// A save that finishes after another row's note was opened leaves that editor,
+// and what is typed in it, alone.
+func TestFinishedSaveLeavesAnotherEditorOpen(t *testing.T) {
+	app := appJS(t)
+	fn := func(name string) string {
+		b := funcBody(t, app, name)
+		return b[:strings.Index(b, "\n}")+2]
+	}
+	out := runNodeScript(t, `
+let noteEditing = {rule:"r", kind:"fqdn", value:"a"}, noteSaving = false, reloaded, draws = 0;
+const sourceSelKey = (k, v) => k + ":" + v, noteText = v => v, notify = () => {};
+const chain = {find: () => chain, filter: () => chain, first: () => chain, val: () => "x", trigger: () => chain};
+const noteTable = () => chain, renderTable = () => { draws++; };
+let saved; const apiPost = (u, p, ok) => { saved = ok; };
+const loadState = () => ({always: f => { reloaded = f; }});
+`+fn("endNoteEdit")+fn("saveNoteEdit")+`
+const show = l => console.log(l + " " + (noteEditing ? noteEditing.value : "-"));
+saveNoteEdit(chain); saved(); reloaded(); show("alone");
+noteEditing = {rule:"r", kind:"fqdn", value:"a"};
+saveNoteEdit(chain); saved(); noteEditing = {rule:"r", kind:"fqdn", value:"b"}; draws = 0; reloaded(); show("after-reply"); console.log("draws " + draws);
+noteEditing = {rule:"r", kind:"fqdn", value:"a"};
+saveNoteEdit(chain); noteEditing = {rule:"r", kind:"fqdn", value:"b"}; saved(); reloaded(); show("before-reply");`)
+	for _, want := range []string{"alone -", "after-reply b", "draws 0", "before-reply b"} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// Semantic paints the text selected in a field near-black on grey, and
+// Zoraxy's dark sheet leaves it: in the dark theme every field of the panel
+// must state its own pair, or a note opened for editing (selected whole)
+// cannot be read.
+func TestDarkSelectedFieldTextIsReadable(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "html body.darkTheme input::selection, html body.darkTheme textarea::selection { background-color: #2f5f9e; color: #ffffff; }") {
+		t.Error("index.html leaves the dark theme's selected field text to Semantic")
 	}
 }

@@ -235,10 +235,14 @@ function renderImportReport(preview, opts) {
         // In both: the target's note, which is the one kept (note_conflicts
         // says which of the file's was dropped).
         const keptNote = {};
-        (rule.note_conflicts || []).forEach(c => { keptNote[c.cidr] = c.kept; });
-        const present = Object.assign({}, rule.already_present, {
-            static: ((rule.already_present || {}).static || []).map(e =>
-                Object.prototype.hasOwnProperty.call(keptNote, e.cidr) ? Object.assign({}, e, { note: keptNote[e.cidr] }) : e),
+        (rule.note_conflicts || []).forEach(c => { keptNote[c.kind + ":" + c.value] = c.kept; });
+        const here = rule.already_present || {};
+        const withKept = (kind, list, value) => (list || []).map(e => {
+            const key = kind + ":" + value(e);
+            return Object.prototype.hasOwnProperty.call(keptNote, key) ? Object.assign({}, e, { note: keptNote[key] }) : e;
+        });
+        const present = Object.assign({}, here, {
+            fqdns: withKept("fqdn", here.fqdns, e => e.name), static: withKept("static", here.static, e => e.cidr),
         });
         const added = items(rule.added), kept = items(rep.kept), both = items(present);
         html += '<div class="tableScroll"><table class="ui unstackable basic celled compact table importRuleTable"><thead><tr>' +

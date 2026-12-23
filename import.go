@@ -72,7 +72,7 @@ func ParseImport(b []byte) (ExportFile, error) {
 // Sanitise returns a cleaned copy of the file: every value that fails the
 // validators the panel already uses is dropped and listed in skipped with its
 // reason; a template whose name is invalid is dropped whole. Statics come out
-// canonical, notes cleaned and cut to MaxStaticNoteChars (shortened lists the
+// canonical, notes cleaned and cut to MaxNoteChars (shortened lists the
 // canonical CIDRs whose note was cut). Template references are kept as they
 // are: whether one resolves is for the merge, which knows the config. Settings
 // are carried over untouched; their setters validate them at import time.
@@ -92,8 +92,8 @@ func (f ExportFile) Sanitise(unroutable *UnroutableSet) (out ExportFile, skipped
 	shortened = []string{}
 	skip := func(entry, reason string) { skipped = append(skipped, Skipped{Entry: entry, Reason: reason}) }
 
-	clean := func(refs []string, fqdns, providers []string, statics []StaticEntry) SourceSet {
-		set := SourceSet{Templates: []string{}, FQDNs: []string{}, Providers: []string{}, Static: []StaticEntry{}}
+	clean := func(refs []string, fqdns []FQDNEntry, providers []string, statics []StaticEntry) SourceSet {
+		set := SourceSet{Templates: []string{}, FQDNs: []FQDNEntry{}, Providers: []string{}, Static: []StaticEntry{}}
 		seen := map[string]bool{}
 		for _, id := range refs {
 			if !seen["t"+id] {
@@ -101,7 +101,8 @@ func (f ExportFile) Sanitise(unroutable *UnroutableSet) (out ExportFile, skipped
 				set.Templates = append(set.Templates, id)
 			}
 		}
-		for _, fq := range fqdns {
+		for _, e := range fqdns {
+			fq := e.Name
 			if err := validateFQDN(fq); err != nil {
 				skip(fq, err.Error())
 				continue
@@ -111,7 +112,11 @@ func (f ExportFile) Sanitise(unroutable *UnroutableSet) (out ExportFile, skipped
 			fq = strings.TrimSpace(fq)
 			if !seen["f"+fq] {
 				seen["f"+fq] = true
-				set.FQDNs = append(set.FQDNs, fq)
+				note, cut := cleanNote(e.Note)
+				if cut {
+					shortened = append(shortened, fq)
+				}
+				set.FQDNs = append(set.FQDNs, FQDNEntry{Name: fq, Note: note})
 			}
 		}
 		for _, p := range providers {
@@ -254,8 +259,8 @@ func deriveTemplateID(seed string, n int) string {
 	return "t_" + templateIDEncoding.EncodeToString(sum[:])[:10]
 }
 
-// sameTemplateContent compares name and the four source lists as sets; statics
-// by staticKey plus note.
+// sameTemplateContent compares name and the four source lists as sets; FQDNs
+// by name plus note, statics by staticKey plus note.
 func sameTemplateContent(a, b TemplateConfig) bool {
 	if a.Name != b.Name {
 		return false
@@ -274,8 +279,15 @@ func sameTemplateContent(a, b TemplateConfig) bool {
 		}
 		return m
 	}
+	fqdns := func(list []FQDNEntry) map[FQDNEntry]bool {
+		m := make(map[FQDNEntry]bool, len(list))
+		for _, e := range list {
+			m[e] = true
+		}
+		return m
+	}
 	return reflect.DeepEqual(set(a.Templates), set(b.Templates)) &&
-		reflect.DeepEqual(set(a.FQDNs), set(b.FQDNs)) &&
+		reflect.DeepEqual(fqdns(a.FQDNs), fqdns(b.FQDNs)) &&
 		reflect.DeepEqual(set(a.Providers), set(b.Providers)) &&
 		reflect.DeepEqual(statics(a.Static), statics(b.Static))
 }
@@ -546,7 +558,7 @@ func OpImportTemplates(file ExportFile, ids []string, report *ImportReport) Op {
 				}
 			}
 			cand := TemplateConfig{ID: eff[id], Name: name, Templates: refs,
-				FQDNs: cloneStrings(src.FQDNs), Providers: cloneStrings(src.Providers), Static: cloneStatics(src.Static)}
+				FQDNs: cloneFQDNs(src.FQDNs), Providers: cloneStrings(src.Providers), Static: cloneStatics(src.Static)}
 
 			it := ImportedTemplate{FileID: id, Name: name}
 			if i := templateIndex(next, cand.ID); i >= 0 {
@@ -656,7 +668,7 @@ func OpImportRulePicked(file ExportFile, fromRule string, target Target, pick *S
 		for _, id := range file.DroppedTemplateIDs {
 			carried[id] = true
 		}
-		set := SourceSet{Templates: []string{}, FQDNs: cloneStrings(src.FQDNs),
+		set := SourceSet{Templates: []string{}, FQDNs: cloneFQDNs(src.FQDNs),
 			Providers: cloneStrings(src.Providers), Static: cloneStatics(src.Static)}
 		for _, ref := range src.Templates {
 			id, ok := assigned[ref]
@@ -683,7 +695,7 @@ func OpImportRulePicked(file ExportFile, fromRule string, target Target, pick *S
 			}
 		}
 		for _, f := range own.FQDNs {
-			if !containsString(set.FQDNs, f) {
+			if fqdnIndex(set.FQDNs, f.Name) < 0 {
 				kept.FQDNs = append(kept.FQDNs, f)
 			}
 		}

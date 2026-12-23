@@ -76,7 +76,7 @@ func TestSourcesToTemplateMovePreviewAndConfirm(t *testing.T) {
 	if len(p.Rules) == 1 && !reflect.DeepEqual(p.Rules[0].Added, []string{"203.0.113.5/32"}) {
 		t.Errorf("Q added %v", p.Rules[0].Added)
 	}
-	if p.Copy == nil || !reflect.DeepEqual(p.Copy.Added.FQDNs, []string{"r.example.com"}) {
+	if p.Copy == nil || !reflect.DeepEqual(p.Copy.Added.FQDNs, fq("r.example.com")) {
 		t.Errorf("report = %+v", p.Copy)
 	}
 	// Without a revision: refused.
@@ -89,10 +89,10 @@ func TestSourcesToTemplateMovePreviewAndConfirm(t *testing.T) {
 		t.Error("an existing target answers no id")
 	}
 	cfg := store.Snapshot()
-	if r := ruleOf(cfg, "R"); !reflect.DeepEqual(r.FQDNs, []string{"a.example.com"}) || len(r.Static) != 1 {
+	if r := ruleOf(cfg, "R"); !reflect.DeepEqual(r.FQDNs, fq("a.example.com")) || len(r.Static) != 1 {
 		t.Errorf("R = %+v", r)
 	}
-	if tpl := cfg.Templates[0]; !containsString(tpl.FQDNs, "r.example.com") || len(tpl.Static) != 1 {
+	if tpl := cfg.Templates[0]; !containsString(fqdnNames(tpl.FQDNs), "r.example.com") || len(tpl.Static) != 1 {
 		t.Errorf("Office = %+v", tpl)
 	}
 }
@@ -175,7 +175,7 @@ func TestAttachPreviewCarriesDuplicatesAndAbsorbs(t *testing.T) {
 	if !reflect.DeepEqual(p.Duplicates, wantDup) {
 		t.Errorf("duplicates = %+v, want %+v", p.Duplicates, wantDup)
 	}
-	if want := []NoteDiff{{CIDR: "198.51.100.2/32", OwnNote: "mine", TemplateNote: "theirs"}}; !reflect.DeepEqual(p.NoteDiffers, want) {
+	if want := []NoteDiff{{Kind: "static", Value: "198.51.100.2/32", OwnNote: "mine", TemplateNote: "theirs"}}; !reflect.DeepEqual(p.NoteDiffers, want) {
 		t.Errorf("note_differs = %+v", p.NoteDiffers)
 	}
 	// Present as arrays even when empty.
@@ -225,7 +225,7 @@ func TestAbsorbRoute(t *testing.T) {
 	form.Set("revision", p.Revision)
 	rec, body := post(api.handleAbsorb, form)
 	wantOK(t, rec, body, api)
-	if r := ruleOf(store.Snapshot(), "R"); !reflect.DeepEqual(r.FQDNs, []string{"r.example.com"}) || len(r.Static) != 1 {
+	if r := ruleOf(store.Snapshot(), "R"); !reflect.DeepEqual(r.FQDNs, fq("r.example.com")) || len(r.Static) != 1 {
 		t.Errorf("R = %+v", r)
 	}
 	// Not brought, and not attached.

@@ -205,18 +205,7 @@ func runReconcileLoop(client ZoraxyClient, newResolver func(servers []string) Re
 	runOnce := func() {
 		if jobs != nil {
 			jobs.drain(func(job Job) []JobOutcome {
-				// The last results are this goroutine's own: Set is only
-				// called below, so reading them here races no cycle.
-				_, last := status.Snapshot()
-				return runQueuedJob(client, store, last, job)
-			}, func(job Job) bool {
-				// Prepare rollback decides by address from the last result;
-				// queued before the first cycle it would only have the
-				// marker fallback, so it waits for that cycle. Not a whole
-				// interval: its handler's trigger stays buffered (capacity 1)
-				// until the select below, so the next runOnce follows at once.
-				lastRun, _ := status.Snapshot()
-				return job.Kind == JobPrepareRollback && lastRun.IsZero()
+				return runQueuedJob(client, store, job)
 			})
 		}
 		cfg := store.Snapshot()

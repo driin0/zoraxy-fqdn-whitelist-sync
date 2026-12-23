@@ -16,15 +16,15 @@ func moveCfg() *Config {
 	cfg := &Config{
 		UnroutableCIDRs: []string{},
 		Templates: []TemplateConfig{
-			{ID: "t_A", Name: "Office", Templates: []string{"t_N"}, FQDNs: []string{"a.example.com"}, Providers: []string{"cloudflare"}},
-			{ID: "t_N", Name: "Nested", FQDNs: []string{"n.example.com"},
+			{ID: "t_A", Name: "Office", Templates: []string{"t_N"}, FQDNs: fq("a.example.com"), Providers: []string{"cloudflare"}},
+			{ID: "t_N", Name: "Nested", FQDNs: fq("n.example.com"),
 				Static: []StaticEntry{{CIDR: "198.51.100.1/32", Note: "lab"}, {CIDR: "198.51.100.2/32", Note: "theirs"}}},
-			{ID: "t_X", Name: "Elsewhere", FQDNs: []string{"x.example.com"}},
-			{ID: "t_S", Name: "Shared", FQDNs: []string{"s.example.com"}},
+			{ID: "t_X", Name: "Elsewhere", FQDNs: fq("x.example.com")},
+			{ID: "t_S", Name: "Shared", FQDNs: fq("s.example.com")},
 		},
 		Rules: []RuleConfig{
 			{RuleID: "R", Templates: []string{"t_A"},
-				FQDNs:     []string{"r.example.com", "a.example.com"},
+				FQDNs:     fq("r.example.com", "a.example.com"),
 				Providers: []string{"cloudflare"},
 				Static: []StaticEntry{{CIDR: "203.0.113.5/32", Note: "desk"}, {CIDR: "198.51.100.1/32", Note: "lab"},
 					{CIDR: "198.51.100.2/32", Note: "mine"}}},
@@ -47,7 +47,7 @@ func flatOf(t *testing.T, cfg *Config, owner Target) []string {
 	}
 	eff, _, _ := Flatten(cfg, rule)
 	out := []string{}
-	for _, f := range eff.FQDNs {
+	for _, f := range fqdnNames(eff.FQDNs) {
 		out = append(out, "fqdn:"+f)
 	}
 	for _, p := range eff.Providers {
@@ -78,7 +78,7 @@ func TestDuplicatesDirectNestedAndNoteDiffers(t *testing.T) {
 	if !reflect.DeepEqual(same, wantSame) {
 		t.Errorf("same = %+v, want %+v", same, wantSame)
 	}
-	wantDiffers := []NoteDiff{{CIDR: "198.51.100.2/32", OwnNote: "mine", TemplateNote: "theirs"}}
+	wantDiffers := []NoteDiff{{Kind: "static", Value: "198.51.100.2/32", OwnNote: "mine", TemplateNote: "theirs"}}
 	if !reflect.DeepEqual(differs, wantDiffers) {
 		t.Errorf("noteDiffers = %+v, want %+v", differs, wantDiffers)
 	}
@@ -92,7 +92,7 @@ func TestDuplicatesDirectNestedAndNoteDiffers(t *testing.T) {
 func TestAttachWithAbsorbKeepsTheFlattenedSources(t *testing.T) {
 	cfg := moveCfg()
 	// R2 is not attached to Office yet, and holds two of its sources.
-	cfg.Rules = append(cfg.Rules, RuleConfig{RuleID: "R2", FQDNs: []string{"own.example.com", "n.example.com"},
+	cfg.Rules = append(cfg.Rules, RuleConfig{RuleID: "R2", FQDNs: fq("own.example.com", "n.example.com"),
 		Static: []StaticEntry{{CIDR: "198.51.100.1/32", Note: "lab"}}})
 	attachedOnly := cloneConfig(cfg)
 	mustApply(t, attachedOnly, OpAttachTemplate(Target{Rule: "R2"}, "t_A"))
@@ -103,7 +103,7 @@ func TestAttachWithAbsorbKeepsTheFlattenedSources(t *testing.T) {
 		t.Errorf("flattened = %v, want %v", got, want)
 	}
 	r2 := ruleOf(cfg, "R2")
-	if !reflect.DeepEqual(r2.Templates, []string{"t_A"}) || !reflect.DeepEqual(r2.FQDNs, []string{"own.example.com"}) || len(r2.Static) != 0 {
+	if !reflect.DeepEqual(r2.Templates, []string{"t_A"}) || !reflect.DeepEqual(r2.FQDNs, fq("own.example.com")) || len(r2.Static) != 0 {
 		t.Errorf("R2 = %+v, want Office attached and only own.example.com of its own", r2)
 	}
 }
@@ -128,14 +128,14 @@ func TestAbsorbRefusesARefTheTemplateDoesNotBring(t *testing.T) {
 		t.Errorf("flattened = %v, want %v", got, flat)
 	}
 	r := ruleOf(cfg, "R")
-	if !reflect.DeepEqual(r.FQDNs, []string{"r.example.com"}) || len(r.Providers) != 0 || len(r.Static) != 2 {
+	if !reflect.DeepEqual(r.FQDNs, fq("r.example.com")) || len(r.Providers) != 0 || len(r.Static) != 2 {
 		t.Errorf("R = %+v", r)
 	}
 }
 
 func TestAbsorbRefusesAnUnattachedTemplate(t *testing.T) {
 	cfg := moveCfg()
-	cfg.Rules[0].FQDNs = append(cfg.Rules[0].FQDNs, "x.example.com")
+	cfg.Rules[0].FQDNs = append(cfg.Rules[0].FQDNs, FQDNEntry{Name: "x.example.com"})
 	err := OpAbsorb(Target{Rule: "R"}, "t_X", SourceRefs{FQDNs: []string{"x.example.com"}})(cfg)
 	wantErr(t, err, `absorb needs a template rule "R" uses: Elsewhere`)
 	// Nested counts as used.
@@ -197,11 +197,11 @@ func assertMove(t *testing.T, to string) {
 		t.Errorf("flattened = %v, want %v", got, flat)
 	}
 	r := ruleOf(cfg, "R")
-	if containsString(r.FQDNs, "r.example.com") || len(r.Static) != 2 {
+	if containsString(fqdnNames(r.FQDNs), "r.example.com") || len(r.Static) != 2 {
 		t.Errorf("R still holds the moved sources: %+v", r)
 	}
 	tpl := templateByID(t, cfg, to)
-	if !containsString(tpl.FQDNs, "r.example.com") || !containsStatic(tpl.Static, StaticEntry{CIDR: "203.0.113.5/32", Note: "desk"}) {
+	if !containsString(fqdnNames(tpl.FQDNs), "r.example.com") || !containsStatic(tpl.Static, StaticEntry{CIDR: "203.0.113.5/32", Note: "desk"}) {
 		t.Errorf("%s = %+v, want the moved sources with their note", to, tpl)
 	}
 }
@@ -244,7 +244,7 @@ func TestMoveToANewTemplate(t *testing.T) {
 	}
 	mustApply(t, cfg, op)
 	tpl := templateByID(t, cfg, id)
-	if tpl.Name != "Fresh" || !reflect.DeepEqual(tpl.FQDNs, []string{"r.example.com"}) ||
+	if tpl.Name != "Fresh" || !reflect.DeepEqual(tpl.FQDNs, fq("r.example.com")) ||
 		!reflect.DeepEqual(tpl.Static, []StaticEntry{{CIDR: "203.0.113.5/32", Note: "desk"}}) {
 		t.Errorf("new template = %+v", tpl)
 	}
@@ -258,7 +258,7 @@ func TestMoveToANewTemplate(t *testing.T) {
 	cfg = moveCfg()
 	op, id = OpSourcesToTemplate(Target{Rule: "R"}, SourceRefs{FQDNs: []string{"r.example.com"}}, "", "Fresh", false, &report)
 	mustApply(t, cfg, op)
-	if r := ruleOf(cfg, "R"); !reflect.DeepEqual(r.Templates, []string{"t_A"}) || !containsString(r.FQDNs, "r.example.com") {
+	if r := ruleOf(cfg, "R"); !reflect.DeepEqual(r.Templates, []string{"t_A"}) || !containsString(fqdnNames(r.FQDNs), "r.example.com") {
 		t.Errorf("R = %+v, want it unchanged by an add", r)
 	}
 	if templateByID(t, cfg, id).Name != "Fresh" {
@@ -283,10 +283,10 @@ func TestMoveOfASourceTheTemplateAlreadyHas(t *testing.T) {
 	if got := templateByID(t, cfg, "t_A"); !reflect.DeepEqual(got, office) {
 		t.Errorf("Office = %+v, want it unchanged", got)
 	}
-	if containsString(ruleOf(cfg, "R").FQDNs, "a.example.com") {
+	if containsString(fqdnNames(ruleOf(cfg, "R").FQDNs), "a.example.com") {
 		t.Error("a.example.com still an own source of R")
 	}
-	if !reflect.DeepEqual(report.AlreadyPresent.FQDNs, []string{"a.example.com"}) || len(report.Added.FQDNs) != 0 {
+	if !reflect.DeepEqual(report.AlreadyPresent.FQDNs, fq("a.example.com")) || len(report.Added.FQDNs) != 0 {
 		t.Errorf("report = %+v", report)
 	}
 	if got := flatOf(t, cfg, Target{Rule: "R"}); !reflect.DeepEqual(got, flat) {
@@ -357,7 +357,7 @@ func TestStaticsKeepTheirNotes(t *testing.T) {
 	var report CopyReport
 	op, _ := OpSourcesToTemplate(Target{Rule: "R"}, SourceRefs{Statics: []string{"198.51.100.2/32"}}, "t_N", "", true, &report)
 	mustApply(t, cfg, op)
-	want := []NoteConflict{{CIDR: "198.51.100.2/32", Kept: "theirs", Discarded: "mine"}}
+	want := []NoteConflict{{Kind: "static", Value: "198.51.100.2/32", Kept: "theirs", Discarded: "mine"}}
 	if !reflect.DeepEqual(report.NoteConflicts, want) {
 		t.Errorf("conflicts = %+v, want %+v", report.NoteConflicts, want)
 	}
@@ -365,7 +365,7 @@ func TestStaticsKeepTheirNotes(t *testing.T) {
 
 func TestSelfTargetAndCycleAreRefused(t *testing.T) {
 	cfg := moveCfg()
-	cfg.Templates[0].FQDNs = append(cfg.Templates[0].FQDNs, "o.example.com")
+	cfg.Templates[0].FQDNs = append(cfg.Templates[0].FQDNs, FQDNEntry{Name: "o.example.com"})
 	var report CopyReport
 	for _, move := range []bool{false, true} {
 		op, _ := OpSourcesToTemplate(Target{Template: "t_A"}, SourceRefs{FQDNs: []string{"o.example.com"}}, "t_A", "", move, &report)
@@ -393,7 +393,7 @@ func TestSelfTargetAndCycleAreRefused(t *testing.T) {
 			{ID: "t_1", Name: "One", Templates: []string{"t_2"}},
 			{ID: "t_2", Name: "Two", Templates: []string{"t_3"}},
 			{ID: "t_3", Name: "Three", Templates: []string{"t_4"}},
-			{ID: "t_4", Name: "Four", FQDNs: []string{"d.example.com"}},
+			{ID: "t_4", Name: "Four", FQDNs: fq("d.example.com")},
 		},
 		Rules: []RuleConfig{{RuleID: "D", Templates: []string{"t_1"}}}}
 	op, _ := OpSourcesToTemplate(Target{Template: "t_4"}, SourceRefs{FQDNs: []string{"d.example.com"}}, "", "Five", true, &report)

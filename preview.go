@@ -205,7 +205,7 @@ func (s *ConfigStore) Preview(op Op, results []ReconcileResult, list func(ruleID
 		// The rule's last result was computed with its sources before the
 		// change: those are the FQDNs it answers for.
 		covered := map[string]bool{}
-		for _, fqdn := range effBefore.FQDNs {
+		for _, fqdn := range fqdnNames(effBefore.FQDNs) {
 			covered[fqdn] = true
 		}
 		d := diffRule(id, z,
@@ -346,7 +346,7 @@ type prediction struct {
 func (l lastSeen) predict(eff RuleConfig, z listed, u *UnroutableSet, frozen bool, covered map[string]bool) prediction {
 	p := prediction{desired: map[string]bool{}, statics: map[string]bool{}, graced: map[string]bool{}, frozen: frozen}
 	fromOthers := map[string]bool{} // desired forms some source wants outside grace
-	for _, fqdn := range eff.FQDNs {
+	for _, fqdn := range fqdnNames(eff.FQDNs) {
 		ips, ok, graced := l.resolution(eff.RuleID, fqdn, covered[fqdn])
 		if !ok {
 			// No answer independent of this rule's entries: what the cycle
@@ -495,10 +495,10 @@ func ruleOf(cfg *Config, id string) RuleConfig {
 }
 
 // sameSources reports whether two effective rules want the same sources,
-// whatever their order or where they come from. A static's note is not a
+// whatever their order or where they come from. A note is not a
 // source: it never reaches Zoraxy.
 func sameSources(a, b RuleConfig) bool {
-	return sameSet(a.FQDNs, b.FQDNs) &&
+	return sameSet(fqdnNames(a.FQDNs), fqdnNames(b.FQDNs)) &&
 		sameSet(a.Providers, b.Providers) &&
 		sameSet(staticKeys(a.Static), staticKeys(b.Static))
 }

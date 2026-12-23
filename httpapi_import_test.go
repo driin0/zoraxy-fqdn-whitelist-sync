@@ -117,7 +117,7 @@ func TestImportRefusesAChangedFile(t *testing.T) {
 	}
 
 	// The config edited in another tab: the same file answers the stale message.
-	if err := store.AddFQDN("r1", "tab.example.com"); err != nil {
+	if err := store.AddFQDN("r1", "tab.example.com", ""); err != nil {
 		t.Fatal(err)
 	}
 	before = store.Snapshot()
@@ -141,7 +141,7 @@ func TestImportRefusesAChangedFile(t *testing.T) {
 	}
 	cfg := store.Snapshot()
 	r2 := cfg.Rules[1]
-	if !reflect.DeepEqual(r2.FQDNs, []string{"new.example.com"}) || !reflect.DeepEqual(r2.Templates, []string{"t_bbbbbbbbbb"}) {
+	if !reflect.DeepEqual(r2.FQDNs, fq("new.example.com")) || !reflect.DeepEqual(r2.Templates, []string{"t_bbbbbbbbbb"}) {
 		t.Errorf("r2 = %+v", r2)
 	}
 	// The static inside the current never-authorise list was not saved.
@@ -161,7 +161,7 @@ func TestImportChangedFileWinsOverAStaleRevision(t *testing.T) {
 	api, store := importAPI(t)
 	fileA := importText("")
 	p := importPreviewOf(t, api, importForm(fileA, "scope", "rule", "from_rule", "src", "rule_id", "r2"))
-	if err := store.AddFQDN("r1", "tab.example.com"); err != nil {
+	if err := store.AddFQDN("r1", "tab.example.com", ""); err != nil {
 		t.Fatal(err)
 	}
 	before := store.Snapshot()
@@ -242,7 +242,7 @@ func TestImportPreviewCarriesTheReport(t *testing.T) {
 		t.Errorf("revision = %q, file_hash = %q", p.Revision, p.FileHash)
 	}
 	rep := p.Import
-	if rep.Rule == nil || !reflect.DeepEqual(rep.Rule.Added.FQDNs, []string{"new.example.com"}) {
+	if rep.Rule == nil || !reflect.DeepEqual(rep.Rule.Added.FQDNs, fq("new.example.com")) {
 		t.Errorf("rule = %+v", rep.Rule)
 	}
 	reasons := map[string]string{}
@@ -519,7 +519,7 @@ func TestImportRuleBringsOnlyThePickedSources(t *testing.T) {
 	if err := json.Unmarshal(p.Import, &rep); err != nil {
 		t.Fatal(err)
 	}
-	want := SourceSet{Templates: []string{"t_bbbbbbbbbb"}, FQDNs: []string{"new.example.com"},
+	want := SourceSet{Templates: []string{"t_bbbbbbbbbb"}, FQDNs: fq("new.example.com"),
 		Static: []StaticEntry{{CIDR: "198.51.100.4/32", Note: "lab"}}}
 	if rep.Rule == nil || string(mustJSON(t, rep.Rule.Added)) != string(mustJSON(t, want)) {
 		t.Errorf("added = %+v, want %+v", rep.Rule, want)
@@ -621,7 +621,7 @@ func TestImportRefusesChangedChoices(t *testing.T) {
 	// The choices previewed save.
 	rec, body = post(api.handleImport, confirmOf(form, p))
 	wantOK(t, rec, body, api)
-	if r2 := store.Snapshot().Rules[1]; !reflect.DeepEqual(r2.FQDNs, []string{"new.example.com"}) {
+	if r2 := store.Snapshot().Rules[1]; !reflect.DeepEqual(r2.FQDNs, fq("new.example.com")) {
 		t.Errorf("r2 = %+v", r2)
 	}
 }

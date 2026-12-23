@@ -55,7 +55,7 @@ function reachableSources(ids, templates) {
         keys.add(key);
         out.push({ kind: kind, value: value, note: note || "", via: via });
     };
-    order.forEach(t => (t.fqdns || []).forEach(f => add("fqdn", f, "", t.id)));
+    order.forEach(t => (t.fqdns || []).forEach(f => add("fqdn", f.name, f.note, t.id)));
     order.forEach(t => (t.providers || []).forEach(p => add("provider", p, "", t.id)));
     order.forEach(t => (t.static || []).forEach(s => add("static", s.cidr, s.note, t.id)));
     return out;

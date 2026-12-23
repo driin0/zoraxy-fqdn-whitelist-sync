@@ -296,7 +296,7 @@ func TestAdoptWithAttachSavesTheConfigFirst(t *testing.T) {
 		t.Fatalf("job %q: %+v, %v", id, st, ok)
 	}
 	var job Job
-	api.Jobs.drain(func(j Job) []JobOutcome { job = j; return nil }, nil)
+	api.Jobs.drain(func(j Job) []JobOutcome { job = j; return nil })
 	if job.RuleID != "r1" || strings.Join(job.CIDRs, ",") != "203.0.114.7/32,203.0.114.8/32" {
 		t.Errorf("queued job = %+v", job)
 	}
@@ -321,7 +321,7 @@ func TestAdoptWithAttachAbsorbs(t *testing.T) {
 		"absorb": {`{"fqdns":["a.example.com"]}`}, "revision": {store.Revision()}})
 	wantOK(t, rec, body, api)
 	r := store.Snapshot().Rules[0]
-	if len(r.Templates) != 1 || strings.Join(r.FQDNs, ",") != "b.example.com" {
+	if len(r.Templates) != 1 || strings.Join(fqdnNames(r.FQDNs), ",") != "b.example.com" {
 		t.Errorf("rule = %+v, want Office attached and a.example.com absorbed", r)
 	}
 }
@@ -343,7 +343,7 @@ func TestJobStatusExpires(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 	q.now = func() time.Time { return now }
 	id := q.Enqueue(Job{Kind: JobAdopt, RuleID: "r1", CIDRs: []string{"203.0.114.7/32"}})
-	q.drain(func(Job) []JobOutcome { return []JobOutcome{{CIDR: "203.0.114.7/32", Result: "done"}} }, nil)
+	q.drain(func(Job) []JobOutcome { return []JobOutcome{{CIDR: "203.0.114.7/32", Result: "done"}} })
 	if st, ok := q.Status(id); !ok || st.State != "done" || len(st.Outcomes) != 1 {
 		t.Fatalf("status = %+v, %v", st, ok)
 	}
@@ -387,330 +387,6 @@ func TestJobStatusExpires(t *testing.T) {
 	}
 }
 
-// v121Owner is the owner v1.2.1 reads from a comment: the whole text after
-// the marker (reconciler.go at v1.2.1, step 1), not the first token.
-func v121Owner(comment string) (string, bool) {
-	if !strings.HasPrefix(comment, MarkerPrefix) {
-		return "", false
-	}
-	return strings.TrimPrefix(comment, MarkerPrefix), true
-}
-
-// v121Desired is v1.2.1's desired set for rule after a cycle that answered
-// res: the CIDR of every address the rule's own FQDNs resolved to and every
-// prefix of its own providers (reconciler.go at v1.2.1, steps 2 and 2b).
-// Statics and templates do not exist there.
-func v121Desired(rule RuleConfig, res ReconcileResult) map[string]bool {
-	out := map[string]bool{}
-	for _, f := range rule.FQDNs {
-		for _, ip := range res.Resolved[f] {
-			out[canonicalEntry(ip)] = true
-		}
-	}
-	for _, ps := range res.Providers {
-		for _, id := range rule.Providers {
-			if ps.ID == id {
-				for _, p := range ps.Prefixes {
-					out[canonicalEntry(p)] = true
-				}
-			}
-		}
-	}
-	return out
-}
-
-// v121Keeps models v1.2.1's step 3b: a marked entry survives iff its
-// canonical form is in v1.2.1's desired set, whatever owner the marker names;
-// an unmarked one is an administrator's and is never touched.
-func v121Keeps(rule RuleConfig, res ReconcileResult, e WhitelistEntry) bool {
-	if _, marked := v121Owner(e.Comment); !marked {
-		return true
-	}
-	return v121Desired(rule, res)[canonicalEntry(e.IP)]
-}
-
-// assertV121RevokesNothingWanted checks, on every rule of cfg, that v1.2.1
-// would keep every entry this version wants (its last Desired, or an
-// adoptable static).
-func assertV121RevokesNothingWanted(t *testing.T, c *fakeClient, cfg *Config, results []ReconcileResult) {
-	t.Helper()
-	for _, rule := range cfg.Rules {
-		var res ReconcileResult
-		for _, r := range results {
-			if r.RuleID == rule.RuleID {
-				res = r
-			}
-		}
-		statics, _ := adoptableStatics(cfg, rule.RuleID)
-		c.mu.Lock()
-		entries := append([]WhitelistEntry(nil), c.entries[rule.RuleID]...)
-		c.mu.Unlock()
-		for _, e := range entries {
-			canonical := canonicalEntry(e.IP)
-			_, wanted := res.Desired[canonical]
-			if (wanted || statics[canonical]) && !v121Keeps(rule, res, e) {
-				t.Errorf("%s %s (%q): wanted here, and v1.2.1 would revoke it", rule.RuleID, e.IP, e.Comment)
-			}
-		}
-	}
-}
-
-func rollbackCfg() *Config {
-	return &Config{
-		Templates: []TemplateConfig{{
-			ID: "t_aaaaaaaaaa", Name: "Office",
-			FQDNs:     []string{"tpl.example.com"},
-			Providers: []string{"cloudflare"},
-			Static:    []StaticEntry{{CIDR: "203.0.114.9/32"}},
-		}},
-		Rules: []RuleConfig{
-			{RuleID: "r1", FQDNs: []string{"own.example.com"}, Static: []StaticEntry{{CIDR: "203.0.114.7/32"}, {CIDR: "203.0.114.8/32"}}, Templates: []string{"t_aaaaaaaaaa"}},
-			{RuleID: "r2", Providers: []string{"cloudflare"}, Templates: []string{"t_aaaaaaaaaa"}},
-		},
-	}
-}
-
-func rollbackJob() Job { return Job{ID: "j1", Kind: JobPrepareRollback} }
-
-// rollbackResults is what a cycle on rollbackCfg answered: own.example.com on
-// 198.51.100.10, tpl.example.com on 198.51.100.20, cloudflare on 104.16.0.0/13.
-func rollbackResults() []ReconcileResult {
-	cf := []ProviderStatus{{ID: "cloudflare", Prefixes: []string{"104.16.0.0/13"}}}
-	return []ReconcileResult{
-		{
-			RuleID:    "r1",
-			Resolved:  map[string][]string{"own.example.com": {"198.51.100.10"}, "tpl.example.com": {"198.51.100.20"}},
-			Providers: cf,
-			Desired: map[string]string{
-				"198.51.100.10/32": "own.example.com", "198.51.100.20/32": "tpl.example.com",
-				"104.16.0.0/13": "cloudflare", "203.0.114.7/32": ReservedOwner,
-				"203.0.114.8/32": ReservedOwner, "203.0.114.9/32": ReservedOwner,
-			},
-		},
-		{
-			RuleID:    "r2",
-			Resolved:  map[string][]string{"tpl.example.com": {"198.51.100.20"}},
-			Providers: cf,
-			Desired: map[string]string{
-				"198.51.100.20/32": "tpl.example.com", "104.16.0.0/13": "cloudflare", "203.0.114.9/32": ReservedOwner,
-			},
-		},
-	}
-}
-
-func wantRuleOutcome(t *testing.T, got []JobOutcome, ruleID, cidr, result string) JobOutcome {
-	t.Helper()
-	for _, o := range got {
-		if o.RuleID == ruleID && o.CIDR == cidr {
-			if o.Result != result {
-				t.Errorf("%s %s: result %q (%s), want %q", ruleID, cidr, o.Result, o.Detail, result)
-			}
-			return o
-		}
-	}
-	t.Fatalf("no outcome for %s %s in %+v", ruleID, cidr, got)
-	return JobOutcome{}
-}
-
-func TestPrepareRollbackReleasesWhatV121WouldRevoke(t *testing.T) {
-	c := newFakeClient()
-	c.entries["r1"] = []WhitelistEntry{
-		{EntryType: 1, IP: "203.0.114.7/32", Comment: "fqdn-sync:static"},
-		// Adopted: owner "static" here, "static Mario &amp; Co" in v1.2.1.
-		// Released either way, and its original comment comes back.
-		{EntryType: 1, IP: "203.0.114.8/32", Comment: "fqdn-sync:static Mario &amp; Co"},
-		{EntryType: 1, IP: "203.0.114.9/32", Comment: "fqdn-sync:static"},             // a template's static
-		{EntryType: 1, IP: "198.51.100.20/32", Comment: "fqdn-sync:tpl.example.com"},  // a template's FQDN
-		{EntryType: 1, IP: "104.16.0.0/13", Comment: "fqdn-sync:cloudflare"},          // a template's provider
-		{EntryType: 1, IP: "198.51.100.30/32", Comment: "fqdn-sync:gone.example.com"}, // nobody's any more
-		{EntryType: 1, IP: "192.0.2.1/32", Comment: "manual"},
-	}
-	c.entries["r2"] = []WhitelistEntry{
-		{EntryType: 1, IP: "198.51.100.20/32", Comment: "fqdn-sync:tpl.example.com"},
-	}
-	out := RunPrepareRollback(c, rollbackCfg(), rollbackResults(), rollbackJob())
-
-	wantRuleOutcome(t, out, "r1", "203.0.114.7/32", "done")
-	wantRuleOutcome(t, out, "r1", "203.0.114.8/32", "done")
-	wantRuleOutcome(t, out, "r1", "203.0.114.9/32", "done")
-	wantRuleOutcome(t, out, "r1", "198.51.100.20/32", "done")
-	wantRuleOutcome(t, out, "r1", "104.16.0.0/13", "done")
-	// Nothing wants it: left marked for the next cycle (and v1.2.1) to revoke.
-	gone := wantRuleOutcome(t, out, "r1", "198.51.100.30/32", "skipped")
-	if gone.Detail != "not wanted by this version: left marked" {
-		t.Errorf("detail = %q", gone.Detail)
-	}
-	wantRuleOutcome(t, out, "r2", "198.51.100.20/32", "done")
-	if len(out) != 7 {
-		t.Errorf("outcomes = %+v, want six released entries and one skipped", out)
-	}
-	if len(c.removed) != 0 {
-		t.Errorf("removed %v: prepare rollback only rewrites comments", c.removed)
-	}
-	want := map[string]string{
-		"203.0.114.7/32":   "released from fqdn-sync",
-		"203.0.114.8/32":   "Mario &amp; Co",
-		"203.0.114.9/32":   "released from fqdn-sync",
-		"198.51.100.20/32": "released from fqdn-sync",
-		"104.16.0.0/13":    "released from fqdn-sync",
-		"198.51.100.30/32": "fqdn-sync:gone.example.com",
-		"192.0.2.1/32":     "manual",
-	}
-	for ip, comment := range want {
-		if e, _ := entryOf(c, "r1", ip); e.Comment != comment {
-			t.Errorf("r1 %s: comment %q, want %q", ip, e.Comment, comment)
-		}
-	}
-	if e, _ := entryOf(c, "r2", "198.51.100.20/32"); e.Comment != "released from fqdn-sync" {
-		t.Errorf("r2: comment %q", e.Comment)
-	}
-	// What v1.2.1 would now do: keep everything wanted here, and revoke
-	// only the entry nothing wants.
-	assertV121RevokesNothingWanted(t, c, rollbackCfg(), rollbackResults())
-	if e, _ := entryOf(c, "r1", "198.51.100.30/32"); v121Keeps(rollbackCfg().Rules[0], rollbackResults()[0], e) {
-		t.Error("the model keeps the entry nothing wants: it no longer models v1.2.1")
-	}
-	b, _ := json.Marshal(out[0])
-	if !strings.Contains(string(b), `"rule_id":"r`) {
-		t.Errorf("an outcome does not name its rule in JSON: %s", b)
-	}
-}
-
-func TestPrepareRollbackKeepsOwnFQDNAndProviderEntries(t *testing.T) {
-	c := newFakeClient()
-	c.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "198.51.100.10/32", Comment: "fqdn-sync:own.example.com"}}
-	c.entries["r2"] = []WhitelistEntry{{EntryType: 1, IP: "104.16.0.0/13", Comment: "fqdn-sync:cloudflare"}}
-	out := RunPrepareRollback(c, rollbackCfg(), rollbackResults(), rollbackJob())
-	if len(out) != 0 || len(c.added)+len(c.removed) != 0 {
-		t.Fatalf("outcomes %+v, added %v removed %v: own sources must be left alone", out, c.added, c.removed)
-	}
-	if e, _ := entryOf(c, "r1", "198.51.100.10/32"); e.Comment != "fqdn-sync:own.example.com" {
-		t.Errorf("own FQDN entry: %q", e.Comment)
-	}
-	if e, _ := entryOf(c, "r2", "104.16.0.0/13"); e.Comment != "fqdn-sync:cloudflare" {
-		t.Errorf("own provider entry: %q", e.Comment)
-	}
-}
-
-func TestPrepareRollbackReportsAFailedListingPerRule(t *testing.T) {
-	c := newFakeClient()
-	c.listErr = errString("down")
-	out := RunPrepareRollback(c, rollbackCfg(), rollbackResults(), rollbackJob())
-	wantRuleOutcome(t, out, "r1", "", "failed")
-	wantRuleOutcome(t, out, "r2", "", "failed")
-}
-
-func TestAfterPrepareRollbackTheLoopRevokesNothingWanted(t *testing.T) {
-	c := newFakeClient()
-	c.entries["r1"] = []WhitelistEntry{
-		// Adopted earlier, original comment kept after the marker.
-		{EntryType: 1, IP: "203.0.114.8/32", Comment: "fqdn-sync:static Mario"},
-	}
-	cfg := rollbackCfg()
-	r := newProviderReconciler(c, &fakeFetcher{prefixes: []string{"104.16.0.0/13"}})
-	r.Resolver = &fakeResolver{m: map[string][]string{
-		"own.example.com": {"203.0.114.10"},
-		"tpl.example.com": {"203.0.114.20"},
-	}}
-	results := r.All(cfg, false)
-	for _, res := range results {
-		if len(res.Errors) != 0 {
-			t.Fatalf("first cycle %s: %v", res.RuleID, res.Errors)
-		}
-	}
-	// The static 203.0.114.7/32 is removed from the config before the job
-	// runs (the queue drains before the cycle that would revoke it).
-	cfg.Rules[0].Static = []StaticEntry{{CIDR: "203.0.114.8/32"}}
-
-	out := RunPrepareRollback(c, cfg, results, rollbackJob())
-	wantRuleOutcome(t, out, "r1", "203.0.114.7/32", "skipped")
-	released := 0
-	for _, o := range out {
-		if o.CIDR != "203.0.114.7/32" && o.Result != "done" {
-			t.Errorf("%s %s: %s (%s)", o.RuleID, o.CIDR, o.Result, o.Detail)
-		}
-		if o.Result == "done" {
-			released++
-		}
-	}
-	// On r1 the adopted static and the template's static, FQDN and
-	// provider; on r2 the template's static and FQDN (its own provider
-	// keeps cloudflare's range marked).
-	if released != 6 {
-		t.Fatalf("outcomes %+v, want six released", out)
-	}
-
-	added, removed := len(c.addedCopy()), len(c.removedCopy())
-	r.All(cfg, false)
-	if got := c.addedCopy()[added:]; len(got) != 0 {
-		t.Errorf("the cycle added %v after prepare rollback", got)
-	}
-	// Only the entry nothing wants is revoked.
-	if got := c.removedCopy()[removed:]; len(got) != 1 || got[0] != "203.0.114.7/32" {
-		t.Errorf("the cycle removed %v, want only the unwanted 203.0.114.7/32", got)
-	}
-	if e, _ := entryOf(c, "r1", "203.0.114.10/32"); e.Comment != "fqdn-sync:own.example.com" {
-		t.Errorf("the rule's own FQDN entry lost its marker: %q", e.Comment)
-	}
-	if e, _ := entryOf(c, "r1", "203.0.114.8/32"); e.Comment != "Mario" {
-		t.Errorf("adopted entry: %q", e.Comment)
-	}
-}
-
-func TestPrepareRollbackLeavesADetachedTemplatesEntryMarked(t *testing.T) {
-	c := newFakeClient()
-	c.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "203.0.114.20/32", Comment: "fqdn-sync:tpl.example.com"}}
-	cfg := rollbackCfg()
-	cfg.Rules[0].Templates = nil // detached: tpl.example.com is no source of r1 any more
-	// The cycle after the detach no longer wants it.
-	res := []ReconcileResult{{RuleID: "r1", Resolved: map[string][]string{"own.example.com": {"198.51.100.10"}},
-		Desired: map[string]string{"198.51.100.10/32": "own.example.com"}}}
-	out := RunPrepareRollback(c, cfg, res, rollbackJob())
-	o := wantRuleOutcome(t, out, "r1", "203.0.114.20/32", "skipped")
-	if o.Detail != "not wanted by this version: left marked" {
-		t.Errorf("detail = %q", o.Detail)
-	}
-	if len(c.added)+len(c.removed) != 0 {
-		t.Errorf("wrote: added %v removed %v", c.added, c.removed)
-	}
-	if e, _ := entryOf(c, "r1", "203.0.114.20/32"); e.Comment != "fqdn-sync:tpl.example.com" {
-		t.Errorf("comment = %q, want the marker kept", e.Comment)
-	}
-}
-
-func TestPrepareRollbackWritesNothingOnAnIncompleteRule(t *testing.T) {
-	c := newFakeClient()
-	c.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "203.0.114.20/32", Comment: "fqdn-sync:tpl.example.com"}}
-	cfg := rollbackCfg()
-	cfg.Rules[0].Templates = []string{"t_missing000"}
-	out := RunPrepareRollback(c, cfg, rollbackResults(), rollbackJob())
-	o := wantRuleOutcome(t, out, "r1", "", "failed")
-	if !strings.Contains(o.Detail, "rule is incomplete ("+IncompleteUnknownTemplate+")") {
-		t.Errorf("detail = %q", o.Detail)
-	}
-	for _, x := range out {
-		if x.RuleID == "r1" && x.CIDR != "" {
-			t.Errorf("an incomplete rule reported an entry: %+v", x)
-		}
-	}
-	if len(c.added)+len(c.removed) != 0 {
-		t.Errorf("wrote: added %v removed %v", c.added, c.removed)
-	}
-	if e, _ := entryOf(c, "r1", "203.0.114.20/32"); e.Comment != "fqdn-sync:tpl.example.com" {
-		t.Errorf("comment = %q", e.Comment)
-	}
-}
-
-func TestPrepareRollbackRouteQueuesAJob(t *testing.T) {
-	api, _ := newAPIServer(t, `{"rules":[{"rule_id":"r1"}]}`, &fakeLister{})
-	api.Jobs = NewJobQueue()
-	rec, body := post(api.handlePrepareRollback, url.Values{})
-	wantOK(t, rec, body, api)
-	if st, ok := api.Jobs.Status(body["job"].(string)); !ok || st.Kind != "prepare_rollback" || st.State != "queued" {
-		t.Errorf("status = %+v, %v", st, ok)
-	}
-}
-
 func TestRunJobRefusesATooNewConfig(t *testing.T) {
 	c := newFakeClient()
 	c.entries["r1"] = []WhitelistEntry{
@@ -720,15 +396,11 @@ func TestRunJobRefusesATooNewConfig(t *testing.T) {
 	cfg := jobCfg("203.0.114.7/32", "203.0.114.8/32")
 	cfg.Schema = CurrentSchema + 1
 	for _, job := range []Job{adoptJob("203.0.114.7/32"), releaseJob("203.0.114.8/32")} {
-		out := RunJob(c, cfg, nil, job)
+		out := RunJob(c, cfg, job)
 		o := wantOutcome(t, out, job.CIDRs[0], "skipped")
 		if o.Detail != ErrConfigTooNew.Error() {
 			t.Errorf("%s: detail %q", job.Kind, o.Detail)
 		}
-	}
-	out := RunJob(c, cfg, rollbackResults(), rollbackJob())
-	if len(out) != 1 || out[0].Result != "skipped" || out[0].Detail != ErrConfigTooNew.Error() {
-		t.Errorf("prepare rollback: %+v", out)
 	}
 	if len(c.added)+len(c.removed) != 0 {
 		t.Errorf("wrote on a too-new config: added %v removed %v", c.added, c.removed)
@@ -754,121 +426,6 @@ func TestAdoptKeepsTheOldFormWhenTheCanonicalOneDoesNotAppear(t *testing.T) {
 	}
 }
 
-// sharedCycle runs two cycles of cfg: the first with the resolver answering
-// first, the second after it answers then. It returns the second's results.
-func sharedCycles(t *testing.T, c *fakeClient, cfg *Config, first, then map[string][]string) []ReconcileResult {
-	t.Helper()
-	r := newProviderReconciler(c, &fakeFetcher{prefixes: []string{"104.16.0.0/13"}})
-	r.Resolver = &fakeResolver{m: first}
-	r.All(cfg, false)
-	r.Resolver = &fakeResolver{m: then}
-	results := r.All(cfg, false)
-	for _, res := range results {
-		if len(res.Errors) != 0 {
-			t.Fatalf("cycle %s: %v", res.RuleID, res.Errors)
-		}
-	}
-	return results
-}
-
-// A static on the address the rule's own FQDN resolved to first carries the
-// FQDN's marker (the FQDN pass runs first). Once the FQDN moves, the marker is
-// relabelled to the static, and v1.2.1 does not want the address and revokes
-// it, whatever the owner: prepare rollback must release it.
-func TestPrepareRollbackReleasesAStaticMarkedByAnOwnFQDNThatMoved(t *testing.T) {
-	c := newFakeClient()
-	cfg := &Config{Rules: []RuleConfig{{RuleID: "r1", FQDNs: []string{"own.example.com"},
-		Static: []StaticEntry{{CIDR: "203.0.114.50/32"}}}}}
-	results := sharedCycles(t, c, cfg,
-		map[string][]string{"own.example.com": {"203.0.114.50"}},
-		map[string][]string{"own.example.com": {"203.0.114.51"}})
-	if e, _ := entryOf(c, "r1", "203.0.114.50/32"); e.Comment != "fqdn-sync:static" {
-		t.Fatalf("setup: .50 is marked %q, want it relabelled to the static", e.Comment)
-	}
-
-	out := RunPrepareRollback(c, cfg, results, rollbackJob())
-	wantRuleOutcome(t, out, "r1", "203.0.114.50/32", "done")
-	if e, _ := entryOf(c, "r1", "203.0.114.51/32"); e.Comment != "fqdn-sync:own.example.com" {
-		t.Errorf("the own FQDN's current address lost its marker: %q", e.Comment)
-	}
-	assertV121RevokesNothingWanted(t, c, cfg, results)
-}
-
-// A template's FQDN and the rule's own FQDN on one address: the entry carries
-// the own FQDN's marker. Once the own FQDN moves, only the template's wants
-// it, which v1.2.1 does not know, and the marker is relabelled to it: prepare
-// rollback must release it.
-func TestPrepareRollbackReleasesATemplateFQDNsAddressMarkedByAnOwnFQDN(t *testing.T) {
-	c := newFakeClient()
-	cfg := rollbackCfg()
-	results := sharedCycles(t, c, cfg,
-		map[string][]string{"own.example.com": {"203.0.114.60"}, "tpl.example.com": {"203.0.114.60"}},
-		map[string][]string{"own.example.com": {"203.0.114.61"}, "tpl.example.com": {"203.0.114.60"}})
-	if e, _ := entryOf(c, "r1", "203.0.114.60/32"); e.Comment != "fqdn-sync:tpl.example.com" {
-		t.Fatalf("setup: .60 is marked %q, want it relabelled to the template's FQDN", e.Comment)
-	}
-
-	out := RunPrepareRollback(c, cfg, results, rollbackJob())
-	wantRuleOutcome(t, out, "r1", "203.0.114.60/32", "done")
-	if e, _ := entryOf(c, "r1", "203.0.114.61/32"); e.Comment != "fqdn-sync:own.example.com" {
-		t.Errorf("the own FQDN's current address lost its marker: %q", e.Comment)
-	}
-	assertV121RevokesNothingWanted(t, c, cfg, results)
-}
-
-// Still shared: v1.2.1 wants the address today, through the own FQDN, and
-// would revoke it the day that FQDN moves, while the static still wants it.
-// Released, so v1.2.1 sees an administrator's entry and leaves it alone.
-func TestPrepareRollbackReleasesAnAddressAStaticSharesWithAnOwnFQDN(t *testing.T) {
-	c := newFakeClient()
-	cfg := &Config{Rules: []RuleConfig{{RuleID: "r1", FQDNs: []string{"own.example.com"},
-		Static: []StaticEntry{{CIDR: "203.0.114.50/32"}}}}}
-	same := map[string][]string{"own.example.com": {"203.0.114.50"}}
-	results := sharedCycles(t, c, cfg, same, same)
-
-	out := RunPrepareRollback(c, cfg, results, rollbackJob())
-	wantRuleOutcome(t, out, "r1", "203.0.114.50/32", "done")
-	if e, _ := entryOf(c, "r1", "203.0.114.50/32"); e.Comment != "released from fqdn-sync" {
-		t.Errorf("comment = %q", e.Comment)
-	}
-	// The day the FQDN moves, v1.2.1 still keeps it: it is manual now.
-	moved := ReconcileResult{RuleID: "r1", Resolved: map[string][]string{"own.example.com": {"203.0.114.51"}}}
-	if e, _ := entryOf(c, "r1", "203.0.114.50/32"); !v121Keeps(cfg.Rules[0], moved, e) {
-		t.Error("v1.2.1 would revoke the static once the FQDN moves")
-	}
-}
-
-// Without a usable last cycle (none yet, or its listing failed) what v1.2.1
-// wants cannot be told: every entry this version wants by configuration is
-// released, the rule's own FQDN's included, rather than risk a lockout — and
-// the outcome says why.
-func TestPrepareRollbackWithoutALastCycleReleasesEverythingWanted(t *testing.T) {
-	for name, results := range map[string][]ReconcileResult{
-		"no result":   nil,
-		"list failed": {{RuleID: "r1", ListFailed: true}, {RuleID: "r2", ListFailed: true}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			c := newFakeClient()
-			c.entries["r1"] = []WhitelistEntry{
-				{EntryType: 1, IP: "198.51.100.10/32", Comment: "fqdn-sync:own.example.com"},
-				{EntryType: 1, IP: "203.0.114.7/32", Comment: "fqdn-sync:own.example.com"}, // a static under an FQDN's marker
-				{EntryType: 1, IP: "198.51.100.30/32", Comment: "fqdn-sync:gone.example.com"},
-			}
-			out := RunPrepareRollback(c, rollbackCfg(), results, rollbackJob())
-			for _, ip := range []string{"198.51.100.10/32", "203.0.114.7/32"} {
-				o := wantRuleOutcome(t, out, "r1", ip, "done")
-				if !strings.Contains(o.Detail, "rather than risk a lockout") {
-					t.Errorf("%s: detail %q does not say why", ip, o.Detail)
-				}
-			}
-			o := wantRuleOutcome(t, out, "r1", "198.51.100.30/32", "skipped")
-			if o.Detail != "not wanted by any source of this rule: left marked" {
-				t.Errorf("detail = %q", o.Detail)
-			}
-		})
-	}
-}
-
 // A preview taken before a queued adoption ran analysed a whitelist the job
 // then changed: confirming it must answer ErrStaleRevision. A job that
 // writes nothing leaves the revision alone.
@@ -878,14 +435,14 @@ func TestAJobThatWritesMovesTheRevision(t *testing.T) {
 	c.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "203.0.114.7/32", Comment: "office"}}
 
 	rev := s.Revision()
-	out := runQueuedJob(c, s, nil, adoptJob("203.0.114.8/32")) // nothing to adopt: no write
+	out := runQueuedJob(c, s, adoptJob("203.0.114.8/32")) // nothing to adopt: no write
 	wantOutcome(t, out, "203.0.114.8/32", "skipped")
 	if s.Revision() != rev {
 		t.Fatalf("a job that wrote nothing moved the revision")
 	}
 
 	preview := s.Revision()
-	out = runQueuedJob(c, s, nil, adoptJob("203.0.114.7/32"))
+	out = runQueuedJob(c, s, adoptJob("203.0.114.7/32"))
 	wantOutcome(t, out, "203.0.114.7/32", "done")
 	err := s.Apply(OpRemoveStatic(Target{Rule: "r1"}, "203.0.114.7/32"), preview)
 	if !errors.Is(err, ErrStaleRevision) {
@@ -893,42 +450,6 @@ func TestAJobThatWritesMovesTheRevision(t *testing.T) {
 	}
 	if err := s.Apply(OpRemoveStatic(Target{Rule: "r1"}, "203.0.114.7/32"), s.Revision()); err != nil {
 		t.Fatalf("apply under the current revision: %v", err)
-	}
-}
-
-// A prepare-rollback queued before the first cycle has nothing to decide by
-// address and would take the no-last-result fallback: it waits for a result,
-// in order, while the jobs queued after it still run.
-func TestPrepareRollbackWaitsForTheFirstResult(t *testing.T) {
-	q := NewJobQueue()
-	rollback := q.Enqueue(Job{Kind: JobPrepareRollback})
-	adopt := q.Enqueue(Job{Kind: JobAdopt, RuleID: "r1", CIDRs: []string{"203.0.114.7/32"}})
-	haveResult := false
-	hold := func(j Job) bool { return j.Kind == JobPrepareRollback && !haveResult }
-	var ran []JobKind
-	run := func(j Job) []JobOutcome { ran = append(ran, j.Kind); return nil }
-
-	q.drain(run, hold)
-	if len(ran) != 1 || ran[0] != JobAdopt {
-		t.Fatalf("first drain ran %v, want only the adopt job", ran)
-	}
-	if st, _ := q.Status(rollback); st.State != "queued" {
-		t.Errorf("rollback state = %q, want queued", st.State)
-	}
-	if st, _ := q.Status(adopt); st.State != "done" {
-		t.Errorf("adopt state = %q, want done", st.State)
-	}
-	if q.queued() != 1 {
-		t.Errorf("queued = %d, want the held rollback", q.queued())
-	}
-
-	haveResult = true
-	q.drain(run, hold)
-	if len(ran) != 2 || ran[1] != JobPrepareRollback {
-		t.Fatalf("second drain ran %v, want the rollback", ran)
-	}
-	if st, _ := q.Status(rollback); st.State != "done" {
-		t.Errorf("rollback state = %q, want done", st.State)
 	}
 }
 
@@ -1114,7 +635,7 @@ func TestAdoptCarriesTheClickedSpelling(t *testing.T) {
 	rec, body := post(api.handleAdopt, url.Values{"rule_id": {"r1"}, "cidrs": {"2001:db8::7/128"}, "keep": {"2001:DB8::7/128, 2001:db8:0::7/128"}})
 	wantOK(t, rec, body, api)
 	var job Job
-	api.Jobs.drain(func(j Job) []JobOutcome { job = j; return nil }, nil)
+	api.Jobs.drain(func(j Job) []JobOutcome { job = j; return nil })
 	if strings.Join(job.Keep, "|") != "2001:DB8::7/128| 2001:db8:0::7/128" {
 		t.Errorf("keep = %q", job.Keep)
 	}
@@ -1143,35 +664,12 @@ func TestAdoptNeverRemovesAPaddedSpelling(t *testing.T) {
 	}
 }
 
-// An adopted entry whose static was removed is relabelled to the template's
-// FQDN that still wants the address, keeping the operator's comment after the
-// marker. v1.2.1 does not know templates and would revoke it, so prepare
-// rollback releases it, and the original comment comes back.
-func TestPrepareRollbackRestoresTheCommentOfARelabelledAdoptedEntry(t *testing.T) {
-	c := newFakeClient()
-	c.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "203.0.114.70/32", Comment: "fqdn-sync:static Mario &amp; Co"}}
-	cfg := &Config{
-		Templates: []TemplateConfig{{ID: "t_aaaaaaaaaa", Name: "Office", FQDNs: []string{"tpl.example.com"}}},
-		Rules:     []RuleConfig{{RuleID: "r1", Templates: []string{"t_aaaaaaaaaa"}}},
-	}
-	dns := map[string][]string{"tpl.example.com": {"203.0.114.70"}}
-	results := sharedCycles(t, c, cfg, dns, dns)
-	if e, _ := entryOf(c, "r1", "203.0.114.70/32"); e.Comment != "fqdn-sync:tpl.example.com Mario &amp; Co" {
-		t.Fatalf("setup: .70 is marked %q, want it relabelled to the template's FQDN with its text", e.Comment)
-	}
-	out := RunPrepareRollback(c, cfg, results, rollbackJob())
-	wantRuleOutcome(t, out, "r1", "203.0.114.70/32", "done")
-	if e, _ := entryOf(c, "r1", "203.0.114.70/32"); e.Comment != "Mario &amp; Co" {
-		t.Errorf("comment after rollback = %q, want the original", e.Comment)
-	}
-}
-
 // static -> FQDN -> static: the text travels with both relabels, and Release
 // of the static gives the original comment back.
 func TestReleaseRestoresTheCommentOfARelabelledEntry(t *testing.T) {
 	c := newFakeClient()
 	c.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "203.0.114.7/32", Comment: "fqdn-sync:a.example.com Mario &amp; Co"}}
-	cfg := &Config{Rules: []RuleConfig{{RuleID: "r1", FQDNs: []string{"a.example.com"}, Static: []StaticEntry{{CIDR: "203.0.114.7/32"}}}}}
+	cfg := &Config{Rules: []RuleConfig{{RuleID: "r1", FQDNs: fq("a.example.com"), Static: []StaticEntry{{CIDR: "203.0.114.7/32"}}}}}
 	r := NewReconciler(c, &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.114.9"}}}, 0)
 	if res := r.Rule(cfg.Rules[0]); len(res.Relabelled) != 1 {
 		t.Fatalf("setup: relabelled %v errors %v", res.Relabelled, res.Errors)
@@ -1287,7 +785,7 @@ func TestAdoptRouteCarriesTheNamedSpellings(t *testing.T) {
 		rec, body := post(api.handleAdopt, form)
 		wantOK(t, rec, body, api)
 		var job Job
-		api.Jobs.drain(func(j Job) []JobOutcome { job = j; return nil }, nil)
+		api.Jobs.drain(func(j Job) []JobOutcome { job = j; return nil })
 		if !job.RemoveNamedOnly || len(job.Remove) != len(c.want) || (len(c.want) > 0 && !reflect.DeepEqual(job.Remove, c.want)) {
 			t.Errorf("remove %q: job RemoveNamedOnly %v Remove %+v", c.remove, job.RemoveNamedOnly, job.Remove)
 		}

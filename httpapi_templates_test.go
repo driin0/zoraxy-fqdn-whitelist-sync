@@ -184,19 +184,19 @@ func TestStaticNoteRoute(t *testing.T) {
 	api, store := tplAPI(t)
 	post(api.handleStaticAdd, url.Values{"rule_id": {"r1"}, "cidr": {"10.0.0.1"}})
 	drained(api.Trigger)
-	rec, body := post(api.handleStaticNote, url.Values{"rule_id": {"r1"}, "cidr": {"10.0.0.1"}, "note": {"new"}})
+	rec, body := post(api.handleSourceNote, url.Values{"rule_id": {"r1"}, "kind": {"static"}, "value": {"10.0.0.1"}, "note": {"new"}})
 	wantOK(t, rec, body, api)
 	if store.Snapshot().Rules[0].Static[0].Note != "new" {
 		t.Error("note not set")
 	}
-	rec, _ = post(api.handleStaticNote, url.Values{"rule_id": {"r1"}, "cidr": {"10.9.9.9"}, "note": {"x"}})
+	rec, _ = post(api.handleSourceNote, url.Values{"rule_id": {"r1"}, "kind": {"static"}, "value": {"10.9.9.9"}, "note": {"x"}})
 	wantRefused(t, rec, http.StatusBadRequest, api)
 }
 
 func TestTemplateRoutesAnswer409OnAStaleRevision(t *testing.T) {
 	api, store := tplAPI(t)
 	stale := store.Revision()
-	if err := store.AddFQDN("r2", "z.example.com"); err != nil {
+	if err := store.AddFQDN("r2", "z.example.com", ""); err != nil {
 		t.Fatal(err)
 	}
 	want := "the configuration changed since the preview — review it again"
@@ -301,7 +301,7 @@ func TestPreviewRouteRefusals(t *testing.T) {
 
 	// A Zoraxy failure while listing is a bad gateway, and still no write.
 	api.Entries = fakeIPs{err: os.ErrDeadlineExceeded}
-	if err := api.Store.AddFQDN("r1", "l.example.com"); err != nil {
+	if err := api.Store.AddFQDN("r1", "l.example.com", ""); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 	before := api.Store.Snapshot()
@@ -519,7 +519,7 @@ func TestPreviewOfCopyManualCarriesTheReport(t *testing.T) {
 
 	// copy_sources: the source rule's own sources, no fingerprint.
 	p = previewOf(t, api, url.Values{"op": {"copy_sources"}, "from_rule": {"r2"}, "rule_id": {"r1"}})
-	if p.Entries != "" || p.Copy == nil || !reflect.DeepEqual(p.Copy.Added.FQDNs, []string{"b.example.com"}) ||
+	if p.Entries != "" || p.Copy == nil || !reflect.DeepEqual(p.Copy.Added.FQDNs, fq("b.example.com")) ||
 		!reflect.DeepEqual(p.Copy.Added.Providers, []string{"cloudflare"}) {
 		t.Errorf("copy_sources preview = %+v", p)
 	}
@@ -541,7 +541,7 @@ func TestPreviewOfUnpackSaysNoWhitelistChange(t *testing.T) {
 		if !p.NoWhitelistChange {
 			t.Errorf("%v: no_whitelist_change = false", form)
 		}
-		if p.Copy == nil || !reflect.DeepEqual(p.Copy.Added.FQDNs, []string{"a.example.com"}) {
+		if p.Copy == nil || !reflect.DeepEqual(p.Copy.Added.FQDNs, fq("a.example.com")) {
 			t.Errorf("%v: copy = %+v", form, p.Copy)
 		}
 		if p.Entries != "" {
@@ -551,7 +551,7 @@ func TestPreviewOfUnpackSaysNoWhitelistChange(t *testing.T) {
 	rec, body := post(api.handleAttach("unpack"), url.Values{"id": {tplID}, "rule_id": {"r1"}, "revision": {store.Revision()}})
 	wantOK(t, rec, body, api)
 	cfg := store.Snapshot()
-	if len(cfg.Rules[0].Templates) != 0 || !reflect.DeepEqual(cfg.Rules[0].FQDNs, []string{"a.example.com"}) || templateIndex(cfg, tplID) < 0 {
+	if len(cfg.Rules[0].Templates) != 0 || !reflect.DeepEqual(cfg.Rules[0].FQDNs, fq("a.example.com")) || templateIndex(cfg, tplID) < 0 {
 		t.Errorf("after unpack: rule %+v", cfg.Rules[0])
 	}
 	rec, body = post(api.handleAttach("unpack_all"), url.Values{"id": {"t_bbbbbbbbbb"}, "revision": {store.Revision()}})
@@ -585,7 +585,7 @@ func TestCopySourcesRefusesTheSameRule(t *testing.T) {
 	rec, body := post(api.handleAttach("copy_sources"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}, "revision": {rev}})
 	wantOK(t, rec, body, api)
 	r1 := store.Snapshot().Rules[0]
-	if !reflect.DeepEqual(r1.FQDNs, []string{"b.example.com"}) || !reflect.DeepEqual(r1.Templates, []string{tplID}) {
+	if !reflect.DeepEqual(r1.FQDNs, fq("b.example.com")) || !reflect.DeepEqual(r1.Templates, []string{tplID}) {
 		t.Errorf("r1 after copy = %+v", r1)
 	}
 }
@@ -600,7 +600,7 @@ func TestTemplateFromRuleAnswersTheNewID(t *testing.T) {
 	if id == "" || i < 0 {
 		t.Fatalf("id %q not in config", id)
 	}
-	if tpl := cfg.Templates[i]; tpl.Name != "Saved" || !reflect.DeepEqual(tpl.FQDNs, []string{"b.example.com"}) || len(tpl.Static) != 1 {
+	if tpl := cfg.Templates[i]; tpl.Name != "Saved" || !reflect.DeepEqual(tpl.FQDNs, fq("b.example.com")) || len(tpl.Static) != 1 {
 		t.Errorf("template = %+v", tpl)
 	}
 
@@ -664,7 +664,7 @@ func confirmAdopt(api *APIServer, p previewBody, cidrs string) (*httptest.Respon
 func queuedJob(t *testing.T, api *APIServer) Job {
 	t.Helper()
 	var jobs []Job
-	api.Jobs.drain(func(j Job) []JobOutcome { jobs = append(jobs, j); return nil }, nil)
+	api.Jobs.drain(func(j Job) []JobOutcome { jobs = append(jobs, j); return nil })
 	if len(jobs) != 1 {
 		t.Fatalf("queued jobs = %+v, want one", jobs)
 	}
@@ -940,7 +940,7 @@ func TestAdoptManualNoteFromComment(t *testing.T) {
 	api, store, _ := adoptAPI(t, ips)
 	cidrs := "10.40.0.9/32,10.40.0.10/32"
 	p := previewOf(t, api, adoptForm(cidrs))
-	cut := strings.Repeat("y", MaxStaticNoteChars-1) + "…"
+	cut := strings.Repeat("y", MaxNoteChars-1) + "…"
 	want := []StaticEntry{
 		{CIDR: "10.40.0.9/32", Note: "<img src=x onerror=alert(1)> Mario & Co"},
 		{CIDR: "10.40.0.10/32", Note: cut},
@@ -1054,7 +1054,7 @@ func TestAdoptManualRefusesAnInvalidNote(t *testing.T) {
 	rev := store.Revision()
 	for name, notes := range map[string]string{
 		"control": `{"10.40.0.9/32":"a\u0007b"}`,
-		"long":    `{"10.40.0.9/32":"` + strings.Repeat("y", MaxStaticNoteChars+1) + `"}`,
+		"long":    `{"10.40.0.9/32":"` + strings.Repeat("y", MaxNoteChars+1) + `"}`,
 		"json":    `[1`,
 	} {
 		form := adoptForm("10.40.0.9/32")
@@ -1128,7 +1128,7 @@ func TestCopySourcesCopiesOnlyThePickedSources(t *testing.T) {
 	if p.Copy == nil {
 		t.Fatal("no copy report")
 	}
-	want := SourceSet{FQDNs: []string{"b.example.com"}, Static: []StaticEntry{{CIDR: "198.51.100.4/32", Note: "lab"}}}
+	want := SourceSet{FQDNs: fq("b.example.com"), Static: []StaticEntry{{CIDR: "198.51.100.4/32", Note: "lab"}}}
 	if got, _ := json.Marshal(p.Copy.Added); string(got) != string(mustJSON(t, want)) {
 		t.Errorf("added = %s, want %s", got, mustJSON(t, want))
 	}
@@ -1137,7 +1137,7 @@ func TestCopySourcesCopiesOnlyThePickedSources(t *testing.T) {
 	rec, body := post(api.handleAttach("copy_sources"), form)
 	wantOK(t, rec, body, api)
 	r1 := store.Snapshot().Rules[0]
-	if !reflect.DeepEqual(r1.FQDNs, []string{"b.example.com"}) || len(r1.Providers) != 0 ||
+	if !reflect.DeepEqual(r1.FQDNs, fq("b.example.com")) || len(r1.Providers) != 0 ||
 		!reflect.DeepEqual(r1.Static, []StaticEntry{{CIDR: "198.51.100.4/32", Note: "lab"}}) ||
 		!reflect.DeepEqual(r1.Templates, []string{tplID}) {
 		t.Errorf("r1 after a picked copy = %+v", r1)

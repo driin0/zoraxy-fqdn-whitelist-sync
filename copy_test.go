@@ -15,9 +15,9 @@ func TestCopySourcesIsAUnion(t *testing.T) {
 		UnroutableCIDRs: []string{"10.255.0.0/16"},
 		Templates:       []TemplateConfig{{ID: "t_x", Name: "X"}},
 		Rules: []RuleConfig{
-			{RuleID: "A", FQDNs: []string{"a.example.net"}, Providers: []string{"cloudflare"},
+			{RuleID: "A", FQDNs: fq("a.example.net"), Providers: []string{"cloudflare"},
 				Static: []StaticEntry{{CIDR: "203.0.113.7/32", Note: "office"}}, Templates: []string{"t_x"}},
-			{RuleID: "B", FQDNs: []string{"a.example.net"},
+			{RuleID: "B", FQDNs: fq("a.example.net"),
 				Static: []StaticEntry{{CIDR: "203.0.113.7", Note: "vpn"}}},
 		},
 	}
@@ -30,20 +30,20 @@ func TestCopySourcesIsAUnion(t *testing.T) {
 	mustApply(t, cfg, OpCopySources(src, Target{Rule: "B"}, &report))
 
 	b := cfg.Rules[1]
-	if !reflect.DeepEqual(b.FQDNs, []string{"a.example.net"}) || !reflect.DeepEqual(b.Providers, []string{"cloudflare"}) ||
+	if !reflect.DeepEqual(b.FQDNs, fq("a.example.net")) || !reflect.DeepEqual(b.Providers, []string{"cloudflare"}) ||
 		!reflect.DeepEqual(b.Templates, []string{"t_x"}) {
 		t.Errorf("B = %+v, want each source once", b)
 	}
 	if !reflect.DeepEqual(b.Static, []StaticEntry{{CIDR: "203.0.113.7/32", Note: "vpn"}}) {
 		t.Errorf("B statics = %+v, want one entry with the target's note", b.Static)
 	}
-	if want := []NoteConflict{{CIDR: "203.0.113.7/32", Kept: "vpn", Discarded: "office"}}; !reflect.DeepEqual(report.NoteConflicts, want) {
+	if want := []NoteConflict{{Kind: "static", Value: "203.0.113.7/32", Kept: "vpn", Discarded: "office"}}; !reflect.DeepEqual(report.NoteConflicts, want) {
 		t.Errorf("conflicts = %+v, want %+v", report.NoteConflicts, want)
 	}
 	if want := (SourceSet{Providers: []string{"cloudflare"}, Templates: []string{"t_x"}}); !reflect.DeepEqual(report.Added, want) {
 		t.Errorf("added = %+v, want %+v", report.Added, want)
 	}
-	if want := (SourceSet{FQDNs: []string{"a.example.net"}, Static: []StaticEntry{{CIDR: "203.0.113.7/32", Note: "office"}}}); !reflect.DeepEqual(report.AlreadyPresent, want) {
+	if want := (SourceSet{FQDNs: fq("a.example.net"), Static: []StaticEntry{{CIDR: "203.0.113.7/32", Note: "office"}}}); !reflect.DeepEqual(report.AlreadyPresent, want) {
 		t.Errorf("already present = %+v, want %+v", report.AlreadyPresent, want)
 	}
 
@@ -121,15 +121,15 @@ func TestCopyReportEncodesEmptyListsAsArrays(t *testing.T) {
 }
 
 func TestOwnSourcesIsADeepCopy(t *testing.T) {
-	cfg := &Config{Rules: []RuleConfig{{RuleID: "A", FQDNs: []string{"a.example.net"}, Providers: []string{"cloudflare"},
+	cfg := &Config{Rules: []RuleConfig{{RuleID: "A", FQDNs: fq("a.example.net"), Providers: []string{"cloudflare"},
 		Templates: []string{"t_x"}, Static: []StaticEntry{{CIDR: "203.0.113.7/32", Note: "n"}}}}}
 	src, err := ownSources(cfg, Target{Rule: "A"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	src.FQDNs[0], src.Providers[0], src.Templates[0], src.Static[0].Note = "x", "x", "x", "x"
+	src.FQDNs[0].Name, src.Providers[0], src.Templates[0], src.Static[0].Note = "x", "x", "x", "x"
 	r := cfg.Rules[0]
-	if r.FQDNs[0] != "a.example.net" || r.Providers[0] != "cloudflare" || r.Templates[0] != "t_x" || r.Static[0].Note != "n" {
+	if r.FQDNs[0].Name != "a.example.net" || r.Providers[0] != "cloudflare" || r.Templates[0] != "t_x" || r.Static[0].Note != "n" {
 		t.Errorf("config changed through the copy: %+v", r)
 	}
 }
@@ -180,10 +180,10 @@ func TestManualCommentBecomesASafeNote(t *testing.T) {
 	}
 	long := strings.Repeat("è", 300)
 	note, cut = noteFromComment(long)
-	if !cut || utf8.RuneCountInString(note) != MaxStaticNoteChars || !strings.HasSuffix(note, "…") {
+	if !cut || utf8.RuneCountInString(note) != MaxNoteChars || !strings.HasSuffix(note, "…") {
 		t.Errorf("long note: %d runes, cut = %v", utf8.RuneCountInString(note), cut)
 	}
-	exact := strings.Repeat("x", MaxStaticNoteChars)
+	exact := strings.Repeat("x", MaxNoteChars)
 	if note, cut = noteFromComment(exact); note != exact || cut {
 		t.Errorf("a note of exactly the limit must stay whole")
 	}
@@ -209,8 +209,8 @@ func TestManualCommentBecomesASafeNote(t *testing.T) {
 // to a control character, and a comment escaped twice (one unescape only).
 func TestManualAsStaticsEdgeCases(t *testing.T) {
 	u, _ := NewUnroutableSet(nil)
-	over := strings.Repeat("x", MaxStaticNoteChars+1)
-	cut := strings.Repeat("x", MaxStaticNoteChars-1) + "…"
+	over := strings.Repeat("x", MaxNoteChars+1)
+	cut := strings.Repeat("x", MaxNoteChars-1) + "…"
 	for _, c := range []struct {
 		name        string
 		ip, comment string
@@ -267,7 +267,7 @@ func TestManualDuplicatesCollapse(t *testing.T) {
 // confirmation would be refused as stale about half the time.
 func TestManualAsStaticsIgnoresListingOrder(t *testing.T) {
 	u, _ := NewUnroutableSet(nil)
-	long := strings.Repeat("n", MaxStaticNoteChars+5)
+	long := strings.Repeat("n", MaxNoteChars+5)
 	a := []WhitelistEntry{
 		manualEntry("198.51.100.4", "office"),
 		manualEntry(" 198.51.100.4/32 ", "vpn"),
@@ -328,8 +328,8 @@ func unpackCfg() *Config {
 	cfg := &Config{
 		UnroutableCIDRs: []string{},
 		Templates: []TemplateConfig{
-			{ID: "t_C", Name: "Child", FQDNs: []string{"c.example.net"}},
-			{ID: "t_P", Name: "Parent", Templates: []string{"t_C"}, FQDNs: []string{"p.example.net"},
+			{ID: "t_C", Name: "Child", FQDNs: fq("c.example.net")},
+			{ID: "t_P", Name: "Parent", Templates: []string{"t_C"}, FQDNs: fq("p.example.net"),
 				Static: []StaticEntry{{CIDR: "203.0.113.7/32", Note: "office"}}},
 			{ID: "t_Q", Name: "Other", Templates: []string{"t_P"}},
 		},
@@ -359,7 +359,7 @@ func TestUnpackHereDeduplicatesAndKeepsTheTemplate(t *testing.T) {
 	if !reflect.DeepEqual(r.Templates, []string{"t_C"}) {
 		t.Errorf("R templates = %v, want t_C once and no t_P", r.Templates)
 	}
-	if !reflect.DeepEqual(r.FQDNs, []string{"p.example.net"}) ||
+	if !reflect.DeepEqual(r.FQDNs, fq("p.example.net")) ||
 		!reflect.DeepEqual(r.Static, []StaticEntry{{CIDR: "203.0.113.7/32", Note: "office"}}) {
 		t.Errorf("R = %+v, want the template's fqdn and static", r)
 	}
@@ -389,12 +389,12 @@ func TestUnpackEverywhereDeletesTheTemplate(t *testing.T) {
 		t.Fatal("t_P still exists")
 	}
 	for _, r := range cfg.Rules {
-		if containsString(r.Templates, "t_P") || !containsString(r.FQDNs, "p.example.net") || len(r.Static) != 1 {
+		if containsString(r.Templates, "t_P") || !containsString(fqdnNames(r.FQDNs), "p.example.net") || len(r.Static) != 1 {
 			t.Errorf("rule %s = %+v, want the sources and no t_P", r.RuleID, r)
 		}
 	}
 	q := cfg.Templates[templateIndex(cfg, "t_Q")]
-	if len(q.Templates) != 1 || q.Templates[0] != "t_C" || !containsString(q.FQDNs, "p.example.net") {
+	if len(q.Templates) != 1 || q.Templates[0] != "t_C" || !containsString(fqdnNames(q.FQDNs), "p.example.net") {
 		t.Errorf("t_Q = %+v, want the sources and t_C", q)
 	}
 	// Three parents, each adds the fqdn and static: nothing lost in the report.
@@ -404,7 +404,7 @@ func TestUnpackEverywhereDeletesTheTemplate(t *testing.T) {
 }
 
 func TestUnpackEverywhereWithoutParentsJustDeletes(t *testing.T) {
-	cfg := &Config{Templates: []TemplateConfig{{ID: "t_x", Name: "X", FQDNs: []string{"a.example.net"}}}}
+	cfg := &Config{Templates: []TemplateConfig{{ID: "t_x", Name: "X", FQDNs: fq("a.example.net")}}}
 	var report CopyReport
 	mustApply(t, cfg, OpUnpackEverywhere("t_x", &report))
 	if len(cfg.Templates) != 0 {
@@ -512,7 +512,7 @@ func TestUnpackHereIntoATemplateParent(t *testing.T) {
 	var report CopyReport
 	mustApply(t, cfg, OpUnpackHere("t_P", Target{Template: "t_Q"}, &report))
 	q := cfg.Templates[templateIndex(cfg, "t_Q")]
-	if !reflect.DeepEqual(q.Templates, []string{"t_C"}) || !containsString(q.FQDNs, "p.example.net") || len(q.Static) != 1 {
+	if !reflect.DeepEqual(q.Templates, []string{"t_C"}) || !containsString(fqdnNames(q.FQDNs), "p.example.net") || len(q.Static) != 1 {
 		t.Errorf("t_Q = %+v, want t_P replaced by its sources and t_C", q)
 	}
 	if templateIndex(cfg, "t_P") < 0 {
@@ -527,8 +527,8 @@ func TestUnpackEverywhereKeepsEachParentsNoteAndReportsConflicts(t *testing.T) {
 	var report CopyReport
 	mustApply(t, cfg, OpUnpackEverywhere("t_P", &report))
 	wantConflicts := []NoteConflict{
-		{CIDR: "203.0.113.7/32", Kept: "r-note", Discarded: "office"},
-		{CIDR: "203.0.113.7/32", Kept: "s-note", Discarded: "office"},
+		{Kind: "static", Value: "203.0.113.7/32", Kept: "r-note", Discarded: "office"},
+		{Kind: "static", Value: "203.0.113.7/32", Kept: "s-note", Discarded: "office"},
 	}
 	if !reflect.DeepEqual(report.NoteConflicts, wantConflicts) {
 		t.Errorf("conflicts = %+v, want %+v", report.NoteConflicts, wantConflicts)
@@ -544,7 +544,7 @@ func templateFromRuleCfg() *Config {
 	cfg := &Config{
 		UnroutableCIDRs: []string{},
 		Templates:       []TemplateConfig{{ID: "t_x", Name: "Existing"}},
-		Rules: []RuleConfig{{RuleID: "R", Templates: []string{"t_x"}, FQDNs: []string{"a.example.net"},
+		Rules: []RuleConfig{{RuleID: "R", Templates: []string{"t_x"}, FQDNs: fq("a.example.net"),
 			Providers: []string{"cloudflare"}, Static: []StaticEntry{{CIDR: "203.0.113.7/32", Note: "office"}}}},
 	}
 	canonicaliseStatics(cfg)
@@ -567,7 +567,7 @@ func TestTemplateFromRuleCopiesOwnSourcesAndManual(t *testing.T) {
 		t.Fatalf("template %q not created", id)
 	}
 	tpl := cfg.Templates[i]
-	if tpl.Name != "Saved" || !reflect.DeepEqual(tpl.FQDNs, []string{"a.example.net"}) ||
+	if tpl.Name != "Saved" || !reflect.DeepEqual(tpl.FQDNs, fq("a.example.net")) ||
 		!reflect.DeepEqual(tpl.Providers, []string{"cloudflare"}) || !reflect.DeepEqual(tpl.Templates, []string{"t_x"}) {
 		t.Errorf("template = %+v", tpl)
 	}
@@ -691,7 +691,7 @@ func TestTemplateFromRuleRefusesWhenEveryStaticIsSkipped(t *testing.T) {
 func TestUnpackWithADanglingReferenceExplainsItself(t *testing.T) {
 	build := func() *Config {
 		return &Config{
-			Templates: []TemplateConfig{{ID: "t_P", Name: "Office", Templates: []string{"t_gone"}, FQDNs: []string{"p.example.net"}}},
+			Templates: []TemplateConfig{{ID: "t_P", Name: "Office", Templates: []string{"t_gone"}, FQDNs: fq("p.example.net")}},
 			Rules:     []RuleConfig{{RuleID: "R", Templates: []string{"t_P"}}},
 		}
 	}
@@ -718,18 +718,18 @@ func TestCopyReportListsADuplicateInTheSourceAsAlreadyPresent(t *testing.T) {
 	// source lists twice is Added once and AlreadyPresent after.
 	cfg := &Config{}
 	var report CopyReport
-	mustApply(t, cfg, OpCopySources(SourceSet{FQDNs: []string{"a.example.net", "a.example.net"}}, Target{Rule: "B"}, &report))
-	if !reflect.DeepEqual(report.Added.FQDNs, []string{"a.example.net"}) ||
-		!reflect.DeepEqual(report.AlreadyPresent.FQDNs, []string{"a.example.net"}) {
+	mustApply(t, cfg, OpCopySources(SourceSet{FQDNs: fq("a.example.net", "a.example.net")}, Target{Rule: "B"}, &report))
+	if !reflect.DeepEqual(report.Added.FQDNs, fq("a.example.net")) ||
+		!reflect.DeepEqual(report.AlreadyPresent.FQDNs, fq("a.example.net")) {
 		t.Errorf("report = %+v", report)
 	}
-	if !reflect.DeepEqual(cfg.Rules[0].FQDNs, []string{"a.example.net"}) {
+	if !reflect.DeepEqual(cfg.Rules[0].FQDNs, fq("a.example.net")) {
 		t.Errorf("target = %+v, want the value once", cfg.Rules[0].FQDNs)
 	}
 }
 
 func TestOwnSourcesRefusesAnEmptyTarget(t *testing.T) {
-	cfg := &Config{Rules: []RuleConfig{{RuleID: "A", FQDNs: []string{"a.example.net"}}}}
+	cfg := &Config{Rules: []RuleConfig{{RuleID: "A", FQDNs: fq("a.example.net")}}}
 	for _, tg := range []Target{{}, {Rule: "  "}} {
 		_, err := ownSources(cfg, tg)
 		if err == nil || !strings.Contains(err.Error(), "target is empty") {

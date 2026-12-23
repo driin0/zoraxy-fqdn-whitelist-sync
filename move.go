@@ -27,10 +27,11 @@ type SourceRef struct {
 	Value string `json:"value"`
 }
 
-// NoteDiff is a static an owner shares with a template under another note.
+// NoteDiff is an FQDN or a static an owner shares with a template under another note.
 // TemplateNote is the one the template brings (the first on its walk).
 type NoteDiff struct {
-	CIDR         string `json:"cidr"`
+	Kind         string `json:"kind"` // fqdn | static
+	Value        string `json:"value"`
 	OwnNote      string `json:"own_note"`
 	TemplateNote string `json:"template_note"`
 }
@@ -60,11 +61,12 @@ func pickOwn(cfg *Config, owner Target, refs SourceRefs) (SourceSet, error) {
 	}
 	var out SourceSet
 	for _, f := range refs.FQDNs {
-		if !containsString(own.FQDNs, f) {
+		i := fqdnIndex(own.FQDNs, f)
+		if i < 0 {
 			return SourceSet{}, notOwn(f)
 		}
-		if !containsString(out.FQDNs, f) {
-			out.FQDNs = append(out.FQDNs, f)
+		if fqdnIndex(out.FQDNs, f) < 0 {
+			out.FQDNs = append(out.FQDNs, own.FQDNs[i])
 		}
 	}
 	for _, p := range refs.Providers {
@@ -103,7 +105,7 @@ func removeOwn(next *Config, owner Target, set SourceSet) error {
 	if err != nil {
 		return err
 	}
-	*refs.FQDNs, _ = without(*refs.FQDNs, func(v string) bool { return containsString(set.FQDNs, v) })
+	*refs.FQDNs, _ = without(*refs.FQDNs, func(e FQDNEntry) bool { return fqdnIndex(set.FQDNs, e.Name) >= 0 })
 	*refs.Providers, _ = without(*refs.Providers, func(v string) bool { return containsString(set.Providers, v) })
 	drop := map[string]bool{}
 	for _, e := range set.Static {
@@ -222,8 +224,8 @@ func OpRemoveSources(owner Target, refs SourceRefs) Op {
 
 // Duplicates lists the owner's own sources that template id already brings,
 // directly or through nested templates: the same FQDN, the same provider, the
-// same canonical static, in the owner's order. noteDiffers holds the statics
-// among them whose notes differ. Both are empty, never nil.
+// same canonical static, in the owner's order. noteDiffers holds the FQDNs
+// and statics among them whose notes differ. Both are empty, never nil.
 func Duplicates(cfg *Config, owner Target, id string) (same []SourceRef, noteDiffers []NoteDiff) {
 	same, noteDiffers = []SourceRef{}, []NoteDiff{}
 	own, err := ownSources(cfg, owner)
@@ -231,10 +233,6 @@ func Duplicates(cfg *Config, owner Target, id string) (same []SourceRef, noteDif
 		return same, noteDiffers
 	}
 	brought, _, _ := Flatten(cfg, RuleConfig{Templates: []string{id}})
-	fqdns := map[string]bool{}
-	for _, f := range brought.FQDNs {
-		fqdns[f] = true
-	}
 	providers := map[string]bool{}
 	for _, p := range brought.Providers {
 		providers[p] = true
@@ -244,8 +242,13 @@ func Duplicates(cfg *Config, owner Target, id string) (same []SourceRef, noteDif
 		statics[staticOriginKey(e.CIDR)] = e.Note
 	}
 	for _, f := range own.FQDNs {
-		if fqdns[f] {
-			same = append(same, SourceRef{Kind: "fqdn", Value: f})
+		i := fqdnIndex(brought.FQDNs, f.Name)
+		if i < 0 {
+			continue
+		}
+		same = append(same, SourceRef{Kind: "fqdn", Value: f.Name})
+		if note := brought.FQDNs[i].Note; note != f.Note {
+			noteDiffers = append(noteDiffers, NoteDiff{Kind: "fqdn", Value: f.Name, OwnNote: f.Note, TemplateNote: note})
 		}
 	}
 	for _, p := range own.Providers {
@@ -260,7 +263,7 @@ func Duplicates(cfg *Config, owner Target, id string) (same []SourceRef, noteDif
 		}
 		same = append(same, SourceRef{Kind: "static", Value: e.CIDR})
 		if note != e.Note {
-			noteDiffers = append(noteDiffers, NoteDiff{CIDR: e.CIDR, OwnNote: e.Note, TemplateNote: note})
+			noteDiffers = append(noteDiffers, NoteDiff{Kind: "static", Value: e.CIDR, OwnNote: e.Note, TemplateNote: note})
 		}
 	}
 	return same, noteDiffers
@@ -294,7 +297,7 @@ func OpAbsorb(owner Target, id string, refs SourceRefs) Op {
 		notBrought := func(v string) error {
 			return fmt.Errorf("not brought by %s: %s", templateName(next, id), v)
 		}
-		for _, f := range src.FQDNs {
+		for _, f := range fqdnNames(src.FQDNs) {
 			if !brought["fqdn:"+f] {
 				return notBrought(f)
 			}

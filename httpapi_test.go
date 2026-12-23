@@ -212,12 +212,12 @@ func TestRegisterWrapsEveryMutatingHandlerInPostOnly(t *testing.T) {
 		"/api/static/add", "/api/static/remove",
 		"/api/template/create", "/api/template/rename", "/api/template/delete",
 		"/api/template/attach", "/api/template/detach",
-		"/api/source/add", "/api/source/remove", "/api/static/note", "/api/preview",
+		"/api/source/add", "/api/source/remove", "/api/source/note", "/api/preview",
 		"/api/copy/sources", "/api/copy/manual", "/api/template/from-rule",
 		"/api/template/unpack", "/api/template/unpack-all",
 		"/api/sources/to-template", "/api/sources/remove", "/api/template/absorb",
 		"/api/import/preview", "/api/import",
-		"/api/adopt", "/api/adopt-manual", "/api/release", "/api/prepare-rollback",
+		"/api/adopt", "/api/adopt-manual", "/api/release",
 	}
 	for _, path := range mutating {
 		rec := httptest.NewRecorder()
@@ -902,5 +902,18 @@ func TestEntriesViewMarksStaticCandidates(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), key) {
 			t.Errorf("the JSON does not carry %s: %s", key, rec.Body)
 		}
+	}
+}
+
+// Going back to v1.2.x is restoring the backup made before the config changed
+// format: the job that rewrote the whitelist for it is gone, route included.
+func TestPrepareRollbackIsGone(t *testing.T) {
+	api, _ := newAPIServer(t, `{"rules":[{"rule_id":"default","fqdns":[]}]}`, &fakeLister{})
+	const base = "/testui-rollback"
+	api.Register(base)
+	rec := httptest.NewRecorder()
+	http.DefaultServeMux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, base+"/api/prepare-rollback", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("POST api/prepare-rollback: code = %d, want 404", rec.Code)
 	}
 }

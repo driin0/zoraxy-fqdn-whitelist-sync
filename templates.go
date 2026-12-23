@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode"
@@ -17,7 +18,7 @@ type TemplateConfig struct {
 	ID        string        `json:"id"`
 	Name      string        `json:"name"`
 	Templates []string      `json:"templates,omitempty"`
-	FQDNs     []string      `json:"fqdns,omitempty"`
+	FQDNs     []FQDNEntry   `json:"fqdns,omitempty"`
 	Providers []string      `json:"providers,omitempty"`
 	Static    []StaticEntry `json:"static,omitempty"`
 }
@@ -67,7 +68,7 @@ type Target struct {
 // (`rule "x"`, `template "Name"`).
 type sourceLists struct {
 	Templates *[]string
-	FQDNs     *[]string
+	FQDNs     *[]FQDNEntry
 	Providers *[]string
 	Static    *[]StaticEntry
 	Label     string
@@ -102,7 +103,7 @@ func sourcesOf(next *Config, t Target, create bool) (*sourceLists, error) {
 		if !create {
 			return nil, fmt.Errorf("rule %q not found", t.Rule)
 		}
-		next.Rules = append(next.Rules, RuleConfig{RuleID: t.Rule, FQDNs: []string{}})
+		next.Rules = append(next.Rules, RuleConfig{RuleID: t.Rule, FQDNs: []FQDNEntry{}})
 		idx = len(next.Rules) - 1
 	}
 	r := &next.Rules[idx]
@@ -319,20 +320,24 @@ func detachTemplate(t Target, id string) Op {
 	}
 }
 
-func OpAddFQDN(t Target, fqdn string) Op {
+func OpAddFQDN(t Target, fqdn, note string) Op {
 	fqdn = strings.TrimSpace(fqdn)
 	return touching(t, func(next *Config) error {
 		if err := validateFQDN(fqdn); err != nil {
+			return err
+		}
+		note, err := validateNote(note)
+		if err != nil {
 			return err
 		}
 		refs, err := sourcesOf(next, t, true)
 		if err != nil {
 			return err
 		}
-		if containsString(*refs.FQDNs, fqdn) {
+		if fqdnIndex(*refs.FQDNs, fqdn) >= 0 {
 			return fmt.Errorf("fqdn %q already present in %s", fqdn, refs.Label)
 		}
-		*refs.FQDNs = append(*refs.FQDNs, fqdn)
+		*refs.FQDNs = append(*refs.FQDNs, FQDNEntry{Name: fqdn, Note: note})
 		return nil
 	})
 }
@@ -343,7 +348,7 @@ func OpRemoveFQDN(t Target, fqdn string) Op {
 		if err != nil {
 			return err
 		}
-		kept, found := without(*refs.FQDNs, func(v string) bool { return v == fqdn })
+		kept, found := without(*refs.FQDNs, func(e FQDNEntry) bool { return e.Name == fqdn })
 		if !found {
 			return fmt.Errorf("fqdn %q not found in %s", fqdn, refs.Label)
 		}
@@ -454,10 +459,10 @@ func OpRemoveStatic(t Target, cidr string) Op {
 	})
 }
 
-// OpSetStaticNote replaces the note of one static, matched like
-// OpRemoveStatic. The address is untouched, so the whitelist does not change.
-func OpSetStaticNote(t Target, cidr, note string) Op {
-	key := staticKey(cidr)
+// OpSetSourceNote replaces the note of one own source: an FQDN by name, a
+// static matched like OpRemoveStatic. What the source authorises is untouched,
+// so the whitelist does not change. A provider has no note.
+func OpSetSourceNote(t Target, kind, value, note string) Op {
 	return touching(t, func(next *Config) error {
 		note, err := validateNote(note)
 		if err != nil {
@@ -467,13 +472,23 @@ func OpSetStaticNote(t Target, cidr, note string) Op {
 		if err != nil {
 			return err
 		}
-		for i := range *refs.Static {
-			if staticKey((*refs.Static)[i].CIDR) == key {
-				(*refs.Static)[i].Note = note
+		switch kind {
+		case "fqdn":
+			if i := fqdnIndex(*refs.FQDNs, value); i >= 0 {
+				(*refs.FQDNs)[i].Note = note
 				return nil
 			}
+		case "static":
+			for i := range *refs.Static {
+				if staticKey((*refs.Static)[i].CIDR) == staticKey(value) {
+					(*refs.Static)[i].Note = note
+					return nil
+				}
+			}
+		default:
+			return errors.New("kind must be fqdn or static")
 		}
-		return fmt.Errorf("static %q not found in %s", cidr, refs.Label)
+		return fmt.Errorf("%s %q not found in %s", kind, value, refs.Label)
 	})
 }
 
@@ -488,8 +503,8 @@ func containsString(list []string, v string) bool {
 
 // without returns list minus the values drop matches (never nil, so a rule
 // emptied of its last FQDN still saves "fqdns": []), and whether any matched.
-func without(list []string, drop func(string) bool) ([]string, bool) {
-	kept := []string{}
+func without[T any](list []T, drop func(T) bool) ([]T, bool) {
+	kept := []T{}
 	found := false
 	for _, v := range list {
 		if drop(v) {

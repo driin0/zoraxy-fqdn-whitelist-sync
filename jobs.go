@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// Jobs are the plugin's only writes to Zoraxy outside reconciliation: adopt,
-// release and prepare rollback. They rewrite comments, so they must not race a
+// Jobs are the plugin's only writes to Zoraxy outside reconciliation: adopt
+// and release. They rewrite comments, so they must not race a
 // cycle — one running on an older snapshot would list a freshly marked entry
 // its config does not desire and revoke it. Handlers therefore only queue
 // them; the loop goroutine drains the queue between cycles, each job on a
@@ -23,9 +23,8 @@ import (
 type JobKind string
 
 const (
-	JobAdopt           JobKind = "adopt"
-	JobRelease         JobKind = "release"
-	JobPrepareRollback JobKind = "prepare_rollback"
+	JobAdopt   JobKind = "adopt"
+	JobRelease JobKind = "release"
 )
 
 // Job is a request. Its CIDRs are what the browser asked for, not facts: every
@@ -61,15 +60,10 @@ type NamedSpelling struct {
 
 // JobOutcome is what one CIDR of a job came to: done, skipped (nothing
 // written, Detail says why) or failed (a write or a listing went wrong).
-// RuleID is set only by prepare rollback, which runs over every rule; adopt
-// and release name their rule in the request, and their JSON is unchanged.
-// A prepare-rollback outcome with an empty CIDR is about the whole rule (its
-// listing failed) or the whole job (a too-new config).
 type JobOutcome struct {
 	CIDR   string `json:"cidr"`
 	Result string `json:"result"`
 	Detail string `json:"detail"`
-	RuleID string `json:"rule_id,omitempty"`
 }
 
 const (
@@ -157,27 +151,13 @@ func (q *JobQueue) Status(id string) (JobStatus, bool) {
 
 // drain runs every queued job, in order, through run. Only the loop goroutine
 // calls it, between cycles: that is what makes it the single writer. A job
-// queued while drain runs waits for the next drain. A job hold returns true
-// for stays queued, ahead of anything queued since, and is offered again on
-// the next drain; hold may be nil.
-func (q *JobQueue) drain(run func(Job) []JobOutcome, hold func(Job) bool) {
+// queued while drain runs waits for the next drain.
+func (q *JobQueue) drain(run func(Job) []JobOutcome) {
 	q.mu.Lock()
 	jobs := q.pending
 	q.pending = nil
 	q.mu.Unlock()
-	var held []Job
-	defer func() {
-		if len(held) > 0 {
-			q.mu.Lock()
-			q.pending = append(held, q.pending...)
-			q.mu.Unlock()
-		}
-	}()
 	for _, job := range jobs {
-		if hold != nil && hold(job) {
-			held = append(held, job)
-			continue
-		}
 		q.setState(job.ID, "running", nil)
 		outcomes := run(job)
 		if outcomes == nil {
@@ -226,13 +206,9 @@ func (q *JobQueue) pruneLocked() {
 
 // RunJob dispatches job to its runner. A config written by a newer version
 // refuses every job, as Preview and Apply refuse it: this binary cannot know
-// what that config wants, so it rewrites no comment on its behalf. results
-// are the reconciler's last ones; only prepare rollback reads them.
-func RunJob(client ZoraxyClient, cfg *Config, results []ReconcileResult, job Job) []JobOutcome {
+// what that config wants, so it rewrites no comment on its behalf.
+func RunJob(client ZoraxyClient, cfg *Config, job Job) []JobOutcome {
 	if cfg.TooNew() {
-		if job.Kind == JobPrepareRollback {
-			return []JobOutcome{{Result: OutcomeSkipped, Detail: ErrConfigTooNew.Error()}}
-		}
 		return eachCIDR(job, OutcomeSkipped, ErrConfigTooNew.Error())
 	}
 	switch job.Kind {
@@ -240,8 +216,6 @@ func RunJob(client ZoraxyClient, cfg *Config, results []ReconcileResult, job Job
 		return RunAdopt(client, cfg, job)
 	case JobRelease:
 		return RunRelease(client, cfg, job)
-	case JobPrepareRollback:
-		return RunPrepareRollback(client, cfg, results, job)
 	}
 	return eachCIDR(job, OutcomeFailed, fmt.Sprintf("unsupported job kind %q", job.Kind))
 }
@@ -266,9 +240,9 @@ func (w *writeCounter) RemoveWhitelistIP(ruleID, ip string) error {
 // runQueuedJob is how the loop runs a job: on a fresh snapshot, and, when the
 // job wrote anything, moving the store's revision afterwards, so a preview
 // taken before the job no longer confirms.
-func runQueuedJob(client ZoraxyClient, store *ConfigStore, last []ReconcileResult, job Job) []JobOutcome {
+func runQueuedJob(client ZoraxyClient, store *ConfigStore, job Job) []JobOutcome {
 	wc := &writeCounter{ZoraxyClient: client}
-	out := RunJob(wc, store.Snapshot(), last, job)
+	out := RunJob(wc, store.Snapshot(), job)
 	if wc.n > 0 {
 		store.NoteJobWrite()
 	}
@@ -700,228 +674,6 @@ func RunRelease(client ZoraxyClient, cfg *Config, job Job) []JobOutcome {
 	return out
 }
 
-// RunPrepareRollback is the step before installing v1.2.x. v1.2.1 knows only
-// a rule's own fqdns and providers, and its step 3b removes every marked entry
-// whose canonical form its own sources do not want right now, whatever the
-// owner the marker names. A marker names the first source that wanted the
-// address (relabelled only once that source stops), so the owner says little:
-// a static sharing an address with one of the rule's own FQDNs carries that
-// FQDN's marker, and v1.2.1 revokes it as soon as the FQDN moves.
-//
-// So the decision is by address (rollbackPlan): on every rule of cfg, a marked
-// entry this version wants is released exactly as RunRelease does it when
-// v1.2.1 would not want it, or when a source v1.2.1 does not know wants it too
-// (a static, or a template's FQDN or provider): v1.2.1 keeps it today, but
-// would revoke it when its own source moves. Released entries become manual:
-// still authorised, no longer synced, and skipped by both versions as an
-// administrator's. A marked entry only the rule's own sources want keeps its
-// marker, and one this version does not want is reported skipped: both
-// versions revoke it, which is what it is waiting for.
-//
-// results are the reconciler's last results, read on the loop goroutine:
-// what v1.2.1 wants is what the rule's own sources answered on the last cycle.
-//
-// Outcomes list released and skipped entries (and failures), each naming its
-// rule, by the key as Zoraxy stores it. job carries no rule and no CIDRs.
-func RunPrepareRollback(client ZoraxyClient, cfg *Config, results []ReconcileResult, job Job) []JobOutcome {
-	out := []JobOutcome{}
-	for _, rule := range cfg.Rules {
-		var last *ReconcileResult
-		for i := range results {
-			if results[i].RuleID == rule.RuleID {
-				last = &results[i]
-				break
-			}
-		}
-		out = append(out, prepareRollbackRule(client, cfg, rule, last)...)
-	}
-	return out
-}
-
-// rollbackPlan decides, per marked entry of one rule, whether prepare
-// rollback releases it. Without a usable last result (none yet, or its
-// listing failed) the addresses are unknown: an entry this version wants by
-// configuration — an effective static, or an owner that is still an effective
-// source — is released rather than risk a lockout, at the cost of one that
-// v1.2.1 would have kept turning manual.
-type rollbackPlan struct {
-	known      bool
-	thisWants  map[string]bool // canonical forms this version wants: onlyThis and v121Wants
-	onlyThis   map[string]bool // wanted by a source v1.2.1 does not know: statics, templates' FQDNs and providers
-	v121Wants  map[string]bool // v1.2.1's desired set: own FQDNs' last addresses, own providers' last prefixes
-	statics    map[string]bool // effective statics a cycle would keep
-	sources    map[string]bool // effective FQDNs and providers
-	unroutable *UnroutableSet  // nil when unroutable_cidrs is invalid
-}
-
-func newRollbackPlan(cfg *Config, rule RuleConfig, last *ReconcileResult) rollbackPlan {
-	eff, _, _ := Flatten(cfg, rule)
-	p := rollbackPlan{
-		thisWants: map[string]bool{}, onlyThis: map[string]bool{}, v121Wants: map[string]bool{},
-		sources: map[string]bool{},
-	}
-	statics, err := adoptableStatics(cfg, rule.RuleID)
-	if err != nil {
-		// unroutable_cidrs is invalid: no filter can be applied, so every
-		// effective static counts, as the address was configured.
-		statics = map[string]bool{}
-		for _, e := range eff.Static {
-			if pr, ok := canonicalPrefix(strings.TrimSpace(e.CIDR)); ok {
-				statics[pr.String()] = true
-			}
-		}
-	}
-	p.statics = statics
-	if u, err := NewUnroutableSet(cfg.UnroutableCIDRs); err == nil {
-		p.unroutable = u
-	}
-	own := map[string]bool{}
-	for _, f := range rule.FQDNs {
-		own[f] = true
-	}
-	for _, pr := range rule.Providers {
-		own[pr] = true
-	}
-	for _, f := range eff.FQDNs {
-		p.sources[f] = true
-	}
-	for _, pr := range eff.Providers {
-		p.sources[pr] = true
-	}
-	if last == nil || last.ListFailed {
-		return p
-	}
-	p.known = true
-	// What this version wants is the last cycle's Desired, read per source
-	// and kept only for sources the job's snapshot still has: the queue
-	// drains before the cycle that follows a config change, and a source
-	// removed since must not have its addresses released into permanent
-	// manual entries. Statics are read from the snapshot itself.
-	for c := range statics {
-		p.onlyThis[c] = true
-	}
-	// Resolved holds addresses as answered (or, in grace, the canonical
-	// forms kept); v1.2.1 stores the CIDR of each.
-	mark := func(set map[string]bool, addrs []string) {
-		for _, a := range addrs {
-			set[canonicalEntry(a)] = true
-		}
-	}
-	for _, f := range eff.FQDNs {
-		if own[f] {
-			mark(p.v121Wants, last.Resolved[f])
-		} else {
-			mark(p.onlyThis, last.Resolved[f])
-		}
-	}
-	for _, ps := range last.Providers {
-		if !p.sources[ps.ID] {
-			continue
-		}
-		if own[ps.ID] {
-			mark(p.v121Wants, ps.Prefixes)
-		} else {
-			mark(p.onlyThis, ps.Prefixes)
-		}
-	}
-	for _, set := range []map[string]bool{p.onlyThis, p.v121Wants} {
-		for c := range set {
-			p.thisWants[c] = true
-		}
-	}
-	return p
-}
-
-// decide answers whether to release the marked entry with owner at canonical,
-// and, when not, why (reported as skipped; "" for an entry v1.2.1 keeps
-// anyway, which is left alone without a word).
-func (p rollbackPlan) decide(owner, canonical string) (release bool, skipped string) {
-	// Nothing overlapping unroutable_cidrs is wanted: the cycle revokes it.
-	// Releasing it would turn a pending revocation into a permanent manual
-	// authorisation.
-	if p.unroutable != nil && p.unroutable.Overlaps(canonical) {
-		return false, "overlaps unroutable_cidrs, not wanted by this version: left marked"
-	}
-	if !p.known {
-		if p.statics[canonical] || (owner != ReservedOwner && p.sources[owner]) {
-			return true, ""
-		}
-		return false, "not wanted by any source of this rule: left marked"
-	}
-	switch {
-	case !p.thisWants[canonical]:
-		return false, "not wanted by this version: left marked"
-	case p.onlyThis[canonical] || !p.v121Wants[canonical]:
-		return true, ""
-	}
-	return false, ""
-}
-
-func prepareRollbackRule(client ZoraxyClient, cfg *Config, rule RuleConfig, last *ReconcileResult) []JobOutcome {
-	// A frozen rule cannot know what it wants: an unknown template's sources
-	// would look unwanted here, while this version's cycle keeps them. Write
-	// nothing and say so.
-	if reason := IncompleteReason(cfg, rule); reason != "" {
-		return []JobOutcome{{RuleID: rule.RuleID, Result: OutcomeFailed,
-			Detail: fmt.Sprintf("rule is incomplete (%s): fix it before preparing a rollback", reason)}}
-	}
-	plan := newRollbackPlan(cfg, rule, last)
-
-	entries, err := client.ListWhitelistIP(rule.RuleID)
-	if err != nil {
-		return []JobOutcome{{RuleID: rule.RuleID, Result: OutcomeFailed, Detail: "listing the rule failed: " + err.Error()}}
-	}
-	entries = append([]WhitelistEntry(nil), entries...)
-
-	type written struct {
-		key, failed string
-	}
-	var out []JobOutcome
-	var done []written
-	for _, e := range entries {
-		owner, _, marked := parseMarker(e.Comment)
-		if !marked {
-			continue
-		}
-		release, skipped := plan.decide(owner, canonicalEntry(e.IP))
-		if !release {
-			if skipped != "" {
-				out = append(out, JobOutcome{RuleID: rule.RuleID, CIDR: e.IP, Result: OutcomeSkipped, Detail: skipped})
-			}
-			continue
-		}
-		w := written{key: e.IP}
-		if err := client.AddWhitelistIP(rule.RuleID, e.IP, releasedCommentOf(e.Comment)); err != nil {
-			w.failed = "rewriting the comment failed: " + err.Error()
-		}
-		done = append(done, w)
-	}
-	if len(done) == 0 {
-		return out
-	}
-
-	released := "released"
-	if !plan.known {
-		released = "released: this rule has no usable last cycle, so whether v1.2.1 keeps it could not be told — released rather than risk a lockout"
-	}
-	final, err := client.ListWhitelistIP(rule.RuleID)
-	for _, w := range done {
-		o := JobOutcome{RuleID: rule.RuleID, CIDR: w.key, Result: OutcomeDone, Detail: released}
-		if err != nil {
-			o.Result, o.Detail = OutcomeFailed, "the write was sent but re-listing the rule failed: "+err.Error()
-		} else if e, present := findIP(final, w.key); !present {
-			o.Result, o.Detail = OutcomeFailed, "the entry is no longer listed"
-		} else if _, _, marked := parseMarker(e.Comment); marked {
-			o.Result, o.Detail = OutcomeFailed, "the entry is not listed as a manual entry after the write"
-		}
-		if o.Result == OutcomeFailed && w.failed != "" {
-			o.Detail = w.failed
-		}
-		out = append(out, o)
-	}
-	return out
-}
-
 // splitCIDRs reads the comma-separated cidrs parameter.
 func splitCIDRs(s string) []string {
 	var out []string
@@ -1026,18 +778,6 @@ func (a *APIServer) handleRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := a.Jobs.Enqueue(Job{Kind: JobRelease, RuleID: ruleID, CIDRs: cidrs})
-	a.trigger()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": id})
-}
-
-// handlePrepareRollback queues a prepare-rollback job over every rule. The
-// panel polls api/job for the released entries.
-func (a *APIServer) handlePrepareRollback(w http.ResponseWriter, r *http.Request) {
-	if a.Jobs == nil {
-		writeErr(w, http.StatusServiceUnavailable, errJobsUnavailable.Error())
-		return
-	}
-	id := a.Jobs.Enqueue(Job{Kind: JobPrepareRollback})
 	a.trigger()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": id})
 }

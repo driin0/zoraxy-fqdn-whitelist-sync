@@ -89,8 +89,13 @@
         #fqdnTable td[class*="status-"] > *,
         #fqdnTable td[class*="status-"] > * > i.icon { color: inherit !important; }
         #fqdnTable td .graceNote { color: var(--text_color_secondary, #888); font-size: 0.9em; }
+        /* A note is free text: a long word breaks instead of widening its table. */
+        .graceNote, #dialogBody .muted, .importRuleTable .muted { overflow-wrap: anywhere; }
         .noteEditor { display: inline-flex; flex-wrap: wrap; gap: 0.4em; align-items: center; max-width: 100%; }
         .noteEditor .noteInput { min-width: 14em; max-width: 100%; }
+        /* Semantic paints the text selected in a field near-black on grey, and
+           Zoraxy's dark sheet leaves it so (#ffffff on #2f5f9e: 6.46). */
+        html body.darkTheme input::selection, html body.darkTheme textarea::selection { background-color: #2f5f9e; color: #ffffff; }
         .muted { color: var(--text_color_secondary, #888); }
 
         /* The page header: kicker, name and summary on the left, the help
@@ -404,8 +409,7 @@
         body.darkTheme #restoreUnroutableBtn:focus,
         body.darkTheme #refreshBtn:focus,
         body.darkTheme #howtoBtn:focus,
-        body.darkTheme #dialogCancelBtn:focus,
-        body.darkTheme #prepareRollbackBtn:focus {
+        body.darkTheme #dialogCancelBtn:focus {
             border: 1px solid var(--button_border_color, #dedede) !important;
         }
         /* Every picker -- the selection dropdowns (selects.js, .fqdnSelect)
@@ -592,7 +596,7 @@
              rgba(0,0,0,.85), 1.18 on the dark menu (#1a1a1e);
            - a filled green button (Add, Save): white on Fomantic's #21ba45,
              2.57 on both themes; --fqdn-go is one fill for both;
-           - a basic red button (Remove, Detach, Prepare rollback): #db2828,
+           - a basic red button (Remove, Detach): #db2828,
              3.87 on the dark panel (darktheme.css repaints every basic
              button but the red ones);
            - in light only, where darktheme.css paints the dark side itself:
@@ -976,8 +980,8 @@
                     <div class="templateOnly reachesBlock" id="templateReaches" style="display:none;"></div>
                     <!-- One add field for FQDNs and static addresses: rulepage.js's
                          classifySource picks the route, the server validates. The note
-                         is a static address's, so it is enabled only while the input
-                         reads as one.
+                         goes with either, so it is enabled while the input holds
+                         something.
 
                          A .ui.form with a .field on purpose: Semantic styles inputs
                          through that context, and a bare <input> lifted out of it
@@ -1118,17 +1122,6 @@
                                          reviewed before it takes effect. -->
                                     <button class="ui basic mini button" id="restoreUnroutableBtn" data-focus="settings:restore"><i class="undo icon"></i>Restore built-in ranges</button>
                                     <div class="settingResult" aria-live="polite"></div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="ui red segment settingsGroup">
-                            <h3 class="ui header">Maintenance</h3>
-                            <div class="field settingField">
-                                <label>Prepare rollback</label>
-                                <div class="settingControl">
-                                    <div>Needed before installing v1.2.x, which knows neither templates nor static addresses. Shows what it costs before doing anything.</div>
-                                    <button class="ui basic red button settingRollback" id="prepareRollbackBtn" data-focus="settings:rollback"><i class="undo icon"></i>Prepare rollback to v1.2.x…</button>
                                 </div>
                             </div>
                         </div>

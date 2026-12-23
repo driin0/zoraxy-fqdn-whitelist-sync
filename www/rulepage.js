@@ -36,19 +36,18 @@ function classifySource(raw) {
     return "fqdn";
 }
 
-// The note belongs to a static address: it is offered only while the input
-// reads as one.
+// A hostname and an address both take a note; an empty input has nothing to
+// put one on.
 function noteEnabled(raw) {
-    return classifySource(raw) === "static";
+    return String(raw == null ? "" : raw).trim() !== "";
 }
 
 // The note field after the add input changes: raw is the input, shown what
 // the note field holds, aside a note put aside earlier. The field never shows
-// a note Add would not send: when the input stops reading as an address the
-// note is put aside and the field emptied (and disabled); when it reads as one
-// again, the note put aside comes back, unless something was typed meanwhile.
-// So retyping the address does not lose the note, and a hostname never shows
-// one. Returns {enabled, value, aside}.
+// a note Add would not send: when the input is emptied the note is put aside
+// and the field emptied (and disabled); when it holds something again, the
+// note put aside comes back, unless something was typed meanwhile. So retyping
+// the source does not lose its note. Returns {enabled, value, aside}.
 function noteFieldAfterInput(raw, shown, aside) {
     const s = String(shown == null ? "" : shown);
     const a = String(aside == null ? "" : aside);
@@ -59,9 +58,7 @@ function noteFieldAfterInput(raw, shown, aside) {
 // What Add sends for the input, the note and the page's target ({rule_id} or
 // {template_id}), or null when there is nothing to send. On a rule the change
 // goes straight to its route; on a template it is previewed first (preview:
-// true) and confirmed against api/source/add. The note goes only with a static
-// address: one typed while the input read as an address is dropped once the
-// input has become a hostname.
+// true) and confirmed against api/source/add.
 function addRequest(value, note, target) {
     const v = String(value == null ? "" : value).trim();
     const t = target || {};
@@ -69,13 +66,12 @@ function addRequest(value, note, target) {
     const isStatic = classifySource(v) === "static";
     const n = String(note == null ? "" : note).trim();
     if (t.template_id) {
-        const params = { template_id: t.template_id, kind: isStatic ? "static" : "fqdn", value: v };
-        if (isStatic) params.note = n;
+        const params = { template_id: t.template_id, kind: isStatic ? "static" : "fqdn", value: v, note: n };
         return { preview: true, op: "source_add", endpoint: "./api/source/add", params: params };
     }
     return isStatic
         ? { preview: false, endpoint: "./api/static/add", params: { rule_id: t.rule_id, cidr: v, note: n } }
-        : { preview: false, endpoint: "./api/fqdn/add", params: { rule_id: t.rule_id, fqdn: v } };
+        : { preview: false, endpoint: "./api/fqdn/add", params: { rule_id: t.rule_id, fqdn: v, note: n } };
 }
 
 // The add box's secondary button, which the rule page and the template page

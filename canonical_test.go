@@ -90,7 +90,7 @@ func TestReconcileDoesNotChurnPluginWrittenEntries(t *testing.T) {
 	}
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.4", "2001:db8::1"}}}
 	rec := NewReconciler(client, resolver, 0)
-	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+	rule := RuleConfig{RuleID: "default", FQDNs: fq("a.example.com")}
 
 	for i := 0; i < 2; i++ {
 		res := rec.Rule(rule)

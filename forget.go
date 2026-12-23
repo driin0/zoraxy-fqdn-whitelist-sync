@@ -17,7 +17,7 @@ import (
 // ForgetReport is what forgetting a rule drops from the plugin's config.
 type ForgetReport struct {
 	RuleID    string        `json:"rule_id"`
-	FQDNs     []string      `json:"fqdns"`
+	FQDNs     []FQDNEntry   `json:"fqdns"`
 	Providers []string      `json:"providers"`
 	Static    []StaticEntry `json:"static"`
 	Templates []string      `json:"templates"`
@@ -32,7 +32,7 @@ func OpForgetRule(id string, report *ForgetReport) Op {
 				continue
 			}
 			*report = ForgetReport{RuleID: id,
-				FQDNs:     append([]string{}, r.FQDNs...),
+				FQDNs:     cloneFQDNs(r.FQDNs),
 				Providers: append([]string{}, r.Providers...),
 				Static:    append([]StaticEntry{}, r.Static...),
 				Templates: append([]string{}, r.Templates...)}

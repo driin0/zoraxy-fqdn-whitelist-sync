@@ -83,7 +83,7 @@ func parseMarker(comment string) (owner, rest string, ok bool) {
 // relabelledComment is comment with its owner token replaced by to. What
 // follows the token (an adopted entry's original comment, HTML-escaped as
 // Zoraxy stored it) is kept byte for byte, separator included, so a later
-// release or rollback can still give it back (releasedCommentOf). A comment
+// release can still give it back (releasedCommentOf). A comment
 // that is not ours becomes the bare marker.
 func relabelledComment(comment, to string) string {
 	if !strings.HasPrefix(comment, MarkerPrefix) {

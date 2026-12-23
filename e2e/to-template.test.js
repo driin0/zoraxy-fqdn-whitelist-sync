@@ -70,6 +70,9 @@ const comments = async (ruleID, ip) => find(await zx.whitelist(ruleID), ip).map(
 const ruleState = async ruleID => (await k.state()).rules.find(r => r.rule_id === ruleID) || {};
 const tplState = async id => (await k.state()).templates.find(t => t.id === id);
 
+// names lists the FQDNs of a source list by name.
+const names = list => (list || []).map(f => f.name);
+
 // refs builds the fqdns/providers/statics params, each a JSON array.
 const refs = ({ fqdns = [], providers = [], statics = [] }) => ({
     fqdns: JSON.stringify(fqdns), providers: JSON.stringify(providers), statics: JSON.stringify(statics),
@@ -118,7 +121,7 @@ test("adding two sources of rule A to template T, which rule B uses: B gains the
     // A keeps its own sources: Add copies.
     assert.deepStrictEqual(await ruleState(A), ownBefore);
     const tpl = await tplState(T);
-    assert.deepStrictEqual(tpl.fqdns, [f1]);
+    assert.deepStrictEqual(names(tpl.fqdns), [f1]);
     assert.deepStrictEqual(tpl.static, [{ cidr: "10.81.0.0/28", note: "Desk & co" }]);
 });
 
@@ -146,7 +149,7 @@ test("moving a source of A into template T, which A uses, leaves A's Zoraxy entr
     assert.deepStrictEqual(rs.static || [], [], "the moved static is still A's own");
     assert.deepStrictEqual(rs.templates, [T]);
     const tpl = await tplState(T);
-    assert.deepStrictEqual([...tpl.fqdns].sort(), [kept, moved].sort());
+    assert.deepStrictEqual(names(tpl.fqdns).sort(), [kept, moved].sort());
     assert.deepStrictEqual(tpl.static, [{ cidr: "10.82.0.0/28", note: "Bench" }]);
 });
 
@@ -166,11 +169,11 @@ test("moving sources of A to a new template leaves A's Zoraxy entries as they we
 
     const tpl = await tplState(res.id);
     assert.strictEqual(tpl.name, "Moved here");
-    assert.deepStrictEqual(tpl.fqdns, [moved]);
+    assert.deepStrictEqual(names(tpl.fqdns), [moved]);
     assert.deepStrictEqual(tpl.static, [{ cidr: "10.83.0.0/28", note: "Lab" }]);
     const rs = await ruleState(A);
     assert.deepStrictEqual(rs.templates, [res.id], "the new template is not attached to A");
-    assert.deepStrictEqual(rs.fqdns, [stays]);
+    assert.deepStrictEqual(names(rs.fqdns), [stays]);
     assert.deepStrictEqual(rs.static || [], []);
 });
 
@@ -195,7 +198,7 @@ test("removing two sources at once revokes both entries on the next cycle", opts
     assert.deepStrictEqual(await comments(A, "10.84.0.0/28"), [], "the removed static's entry is still there");
     assert.deepStrictEqual(await comments(A, ipOf(stays)), [FQDN_COMMENT(stays)], "the source not removed lost its entry");
     const rs = await ruleState(A);
-    assert.deepStrictEqual(rs.fqdns, [stays]);
+    assert.deepStrictEqual(names(rs.fqdns), [stays]);
     assert.deepStrictEqual(rs.static || [], []);
 });
 
@@ -213,7 +216,7 @@ test("copying two of three sources from another rule brings only the two picked"
     await k.cycle();
 
     const rs = await ruleState(B);
-    assert.deepStrictEqual(rs.fqdns, [f1]);
+    assert.deepStrictEqual(names(rs.fqdns), [f1]);
     assert.deepStrictEqual(rs.static, [{ cidr: "10.85.0.0/28", note: "Picked" }]);
     assert.deepStrictEqual(await comments(B, ipOf(f1)), [FQDN_COMMENT(f1)]);
     assert.deepStrictEqual(await comments(B, "10.85.0.0/28"), [STATIC_MARKER]);
@@ -235,13 +238,13 @@ test("importing a rule from a file with one source unticked brings only the tick
     // f2 is unticked: the pick names f1 and the static only.
     const params = { file, scope: "rule", from_rule: A, rule_id: C, ...refs({ fqdns: [f1], statics: ["10.86.0.0/28"] }) };
     const p = await k.post("/api/import/preview", params);
-    assert.deepStrictEqual(p.import.rule.added.fqdns, [f1], JSON.stringify(p.import.rule));
+    assert.deepStrictEqual(names(p.import.rule.added.fqdns), [f1], JSON.stringify(p.import.rule));
     const res = await k.post("/api/import", { ...params, revision: p.revision, file_hash: p.file_hash, params_hash: p.params_hash });
     assert.deepStrictEqual(res, { ok: true });
     await k.cycle();
 
     const rs = await ruleState(C);
-    assert.deepStrictEqual(rs.fqdns, [f1]);
+    assert.deepStrictEqual(names(rs.fqdns), [f1]);
     assert.deepStrictEqual(rs.static, [{ cidr: "10.86.0.0/28", note: "Ticked" }]);
     assert.deepStrictEqual(await comments(C, ipOf(f1)), [FQDN_COMMENT(f1)]);
     assert.deepStrictEqual(await comments(C, "10.86.0.0/28"), [STATIC_MARKER]);
@@ -274,7 +277,7 @@ test("attaching a template with absorb removes the duplicates from the rule's ow
         assert.deepStrictEqual(await comments(R, ip), [c], `${ip} on R after the absorb`);
     }
     const rs = await ruleState(R);
-    assert.deepStrictEqual(rs.fqdns, [own], "the absorbed FQDN is still the rule's own");
+    assert.deepStrictEqual(names(rs.fqdns), [own], "the absorbed FQDN is still the rule's own");
     assert.deepStrictEqual(rs.static || [], [], "the absorbed static is still the rule's own");
     assert.deepStrictEqual(rs.templates, [T]);
 });

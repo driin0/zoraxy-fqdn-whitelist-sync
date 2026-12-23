@@ -221,7 +221,7 @@ func TestLoadKeepsAnUnparseableStaticAsWrittenThroughASave(t *testing.T) {
 	}
 }
 
-func TestV121ConfigLoadsAndGainsSchemaThreeOnSave(t *testing.T) {
+func TestV121ConfigLoadsAndGainsTheCurrentSchemaOnSave(t *testing.T) {
 	s := loadStore(t, `{"interval_seconds":60,"rules":[{"rule_id":"default","fqdns":["a.example.com"],"providers":["cloudflare"]}]}`)
 	if snap := s.Snapshot(); snap.Schema != 1 || snap.TooNew() {
 		t.Fatalf("schema = %d, TooNew = %v; want 1, false", snap.Schema, snap.TooNew())
@@ -240,8 +240,8 @@ func TestV121ConfigLoadsAndGainsSchemaThreeOnSave(t *testing.T) {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		t.Fatal(err)
 	}
-	if raw.Schema != 3 {
-		t.Errorf("saved schema = %d, want 3", raw.Schema)
+	if raw.Schema != CurrentSchema {
+		t.Errorf("saved schema = %d, want %d", raw.Schema, CurrentSchema)
 	}
 	if len(raw.Rules) != 1 {
 		t.Fatalf("rules = %d, want 1", len(raw.Rules))
@@ -249,8 +249,8 @@ func TestV121ConfigLoadsAndGainsSchemaThreeOnSave(t *testing.T) {
 	if _, ok := raw.Rules[0]["static"]; ok {
 		t.Error(`a rule without statics gained a "static" key, want it omitted`)
 	}
-	var fqdns []string
-	if err := json.Unmarshal(raw.Rules[0]["fqdns"], &fqdns); err != nil || len(fqdns) != 1 || fqdns[0] != "a.example.com" {
+	var fqdns []map[string]string
+	if err := json.Unmarshal(raw.Rules[0]["fqdns"], &fqdns); err != nil || len(fqdns) != 1 || len(fqdns[0]) != 1 || fqdns[0]["name"] != "a.example.com" {
 		t.Errorf("fqdns = %s, want them kept", raw.Rules[0]["fqdns"])
 	}
 }

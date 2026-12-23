@@ -56,7 +56,7 @@ before(async () => {
     await k.firstCycle();
     A = await zx.createAccessRule("e2e-io-A");
     await k.previewAndApply("/api/template/attach", "attach", { rule_id: A, id: OFFICE });
-    await k.previewAndApply("/api/source/add", "source_add", { rule_id: A, kind: "fqdn", value: OWN_FQDN });
+    await k.previewAndApply("/api/source/add", "source_add", { rule_id: A, kind: "fqdn", value: OWN_FQDN, note: "Notebook" });
     await k.previewAndApply("/api/source/add", "source_add", { rule_id: A, kind: "static", value: "10.62.0.1/32", note: "Desk" });
     await k.cycle();
 });
@@ -124,7 +124,7 @@ test("export, delete a template and the rule's sources, import the rule back: th
     const outcomes = Object.fromEntries(preview.import.templates.map(t => [t.file_id, t.outcome]));
     assert.deepStrictEqual(outcomes, { [OFFICE]: "added", [CORE]: "identical" }, JSON.stringify(preview.import.templates));
     assert.deepStrictEqual(preview.import.rule.added.templates, [OFFICE]);
-    assert.deepStrictEqual(preview.import.rule.added.fqdns, [OWN_FQDN]);
+    assert.deepStrictEqual(preview.import.rule.added.fqdns, [{ name: OWN_FQDN, note: "Notebook" }]);
     assert.deepStrictEqual(preview.import.rule.added.static, [{ cidr: "10.62.0.1/32", note: "Desk" }]);
     assert.deepStrictEqual(preview.import.skipped || [], []);
     assert.deepStrictEqual(res, { ok: true });
@@ -133,6 +133,7 @@ test("export, delete a template and the rule's sources, import the rule back: th
     assert.deepStrictEqual(sorted(await zx.whitelist(A)), original, "one export-delete-import cycle changed the whitelist");
     const rs = await ruleState(A);
     assert.deepStrictEqual(rs.templates, [OFFICE]);
+    assert.deepStrictEqual(rs.fqdns, [{ name: OWN_FQDN, note: "Notebook" }]);
     assert.deepStrictEqual(rs.static, [{ cidr: "10.62.0.1/32", note: "Desk" }]);
 });
 
@@ -216,7 +217,7 @@ test("a file changed between preview and confirmation answers 409", opts, async 
     // The revision was still current: the refusal is the hash's.
     const st = await k.state();
     assert.strictEqual(st.revision, p.revision, "something was saved");
-    assert.ok(!(await ruleState(A)).fqdns.includes("late.io.test"), "the changed file reached the rule");
+    assert.ok(!(await ruleState(A)).fqdns.some(f => f.name === "late.io.test"), "the changed file reached the rule");
     await k.cycle();
     assert.deepStrictEqual(sorted(await zx.whitelist(A)), listing, "a refused import moved the whitelist");
 });
@@ -237,4 +238,15 @@ test("choices changed between preview and confirmation answer 409", opts, async 
     assert.strictEqual(st.revision, p.revision, "something was saved");
     await k.cycle();
     assert.deepStrictEqual(sorted(await zx.whitelist(A)), listing, "a refused import moved the whitelist");
+});
+
+test("an older file, whose FQDNs are bare strings, still imports", opts, async () => {
+    const target = await zx.createAccessRule("e2e-io-old");
+    const file = JSON.stringify({ format: "fqdn-whitelist-sync-export", version: 1, schema: 3, scope: "rule", templates: [],
+        rules: [{ rule_id: "x", name: "Old", fqdns: [OWN_FQDN] }] });
+    const { preview } = await importApply({ file, scope: "rule", from_rule: "x", rule_id: target });
+    assert.deepStrictEqual(preview.import.rule.added.fqdns, [{ name: OWN_FQDN }]);
+    await k.cycle();
+    assert.deepStrictEqual((await ruleState(target)).fqdns, [{ name: OWN_FQDN }]);
+    assert.deepStrictEqual(find(await zx.whitelist(target), "10.62.1.1/32").map(e => e.Comment), [`fqdn-sync:${OWN_FQDN}`]);
 });

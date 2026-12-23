@@ -83,12 +83,12 @@ func TestSanitiseSkipsEveryInvalidValue(t *testing.T) {
 		{ID: "bad3", Name: "ctl\x07name"},
 		{ID: "bad4", Name: "bad\xffutf"},
 		{ID: "t1", Name: "Good",
-			FQDNs:     []string{"ok.example.com", "not a host", "*.example.com", ""},
+			FQDNs:     fq("ok.example.com", "not a host", "*.example.com", ""),
 			Providers: []string{"cloudflare", "nosuch", ReservedOwner},
 			Static:    []StaticEntry{{CIDR: "10.0.0.0/4"}, {CIDR: "garbage"}, {CIDR: "192.0.2.5"}, {CIDR: "198.51.100.9/32"}, {CIDR: "10.1.2.3/32", Note: "ok"}},
 		},
 	}
-	f.Rules = []ExportRule{{RuleID: "r1", FQDNs: []string{"bad_host.example.com"}, Providers: []string{"x"}, Static: []StaticEntry{{CIDR: "0.0.0.0/0"}}}}
+	f.Rules = []ExportRule{{RuleID: "r1", FQDNs: fq("bad_host.example.com"), Providers: []string{"x"}, Static: []StaticEntry{{CIDR: "0.0.0.0/0"}}}}
 	un, err := NewUnroutableSet([]string{"198.51.100.0/24"})
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +128,7 @@ func TestSanitiseSkipsEveryInvalidValue(t *testing.T) {
 		t.Errorf("skipped %d entries, want %d: %+v", len(skipped), len(want), skipped)
 	}
 	tpl := out.Templates[0]
-	if !reflect.DeepEqual(tpl.FQDNs, []string{"ok.example.com"}) || !reflect.DeepEqual(tpl.Providers, []string{"cloudflare"}) {
+	if !reflect.DeepEqual(tpl.FQDNs, fq("ok.example.com")) || !reflect.DeepEqual(tpl.Providers, []string{"cloudflare"}) {
 		t.Errorf("kept lists = %v %v", tpl.FQDNs, tpl.Providers)
 	}
 	if !reflect.DeepEqual(tpl.Static, []StaticEntry{{CIDR: "192.0.2.5/32"}, {CIDR: "10.1.2.3/32", Note: "ok"}}) {
@@ -144,8 +144,8 @@ func quoted(s string) string { return fmt.Sprintf("%q", s) }
 func TestSanitiseKeepsValidValuesCanonical(t *testing.T) {
 	f := importFile()
 	f.Templates = []TemplateConfig{{ID: "t1", Name: "  Spaced  ", Templates: []string{"t2", "gone"},
-		FQDNs: []string{" A.Example.com "}, Static: []StaticEntry{{CIDR: " 10.1.2.3 "}, {CIDR: "::ffff:10.1.2.4"}, {CIDR: "10.1.2.3/32", Note: "dup"}}}}
-	f.Rules = []ExportRule{{RuleID: "r1", Name: "Of\x00fice", Templates: []string{"t1"}, FQDNs: []string{"b.example.com", "b.example.com"},
+		FQDNs: fq(" A.Example.com "), Static: []StaticEntry{{CIDR: " 10.1.2.3 "}, {CIDR: "::ffff:10.1.2.4"}, {CIDR: "10.1.2.3/32", Note: "dup"}}}}
+	f.Rules = []ExportRule{{RuleID: "r1", Name: "Of\x00fice", Templates: []string{"t1"}, FQDNs: fq("b.example.com", "b.example.com"),
 		Providers: []string{"cloudflare"}, Static: []StaticEntry{{CIDR: "10.9.0.0/16", Note: " keep &amp; <b> "}}}}
 	f.Settings = &ExportSettings{IntervalSeconds: 90}
 	out, skipped, shortened := f.Sanitise(nil)
@@ -166,7 +166,7 @@ func TestSanitiseKeepsValidValuesCanonical(t *testing.T) {
 	if r.Name != "Of fice" {
 		t.Errorf("rule name = %q", r.Name)
 	}
-	if !reflect.DeepEqual(r.FQDNs, []string{"b.example.com"}) {
+	if !reflect.DeepEqual(r.FQDNs, fq("b.example.com")) {
 		t.Errorf("fqdns = %v", r.FQDNs)
 	}
 	// A JSON note is not HTML: it is kept as written.
@@ -193,7 +193,7 @@ func TestSanitiseShortensLongNotes(t *testing.T) {
 		t.Errorf("shortened = %v", shortened)
 	}
 	n := out.Rules[0].Static[0].Note
-	if len([]rune(n)) != MaxStaticNoteChars || !strings.HasSuffix(n, "…") {
+	if len([]rune(n)) != MaxNoteChars || !strings.HasSuffix(n, "…") {
 		t.Errorf("note has %d runes: %q", len([]rune(n)), n)
 	}
 }
@@ -229,13 +229,13 @@ func outcomes(rep ImportReport) map[string]string {
 
 func TestImportingTwiceIsIdempotent(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{
-		{ID: tid("a"), Name: "Lavoro", FQDNs: []string{"a.example.com"}},
+		{ID: tid("a"), Name: "Lavoro", FQDNs: fq("a.example.com")},
 	}}
 	file := importFile()
 	file.Templates = []TemplateConfig{
 		// Same content as the config's, lists in another order and spelled apart.
-		{ID: tid("a"), Name: "Lavoro", FQDNs: []string{"a.example.com"}},
-		{ID: tid("b"), Name: "Casa", Templates: []string{tid("a")}, FQDNs: []string{"b.example.com", "c.example.com"},
+		{ID: tid("a"), Name: "Lavoro", FQDNs: fq("a.example.com")},
+		{ID: tid("b"), Name: "Casa", Templates: []string{tid("a")}, FQDNs: fq("b.example.com", "c.example.com"),
 			Static: []StaticEntry{{CIDR: "203.0.113.7/32", Note: "ufficio"}}},
 	}
 	rep, err := runImport(t, cfg, file, nil)
@@ -253,7 +253,7 @@ func TestImportingTwiceIsIdempotent(t *testing.T) {
 	snapshot := string(mustJSON(t, cfg))
 
 	// Reorder the file's lists: sets compare equal.
-	file.Templates[1].FQDNs = []string{"c.example.com", "b.example.com"}
+	file.Templates[1].FQDNs = fq("c.example.com", "b.example.com")
 	rep, err = runImport(t, cfg, file, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -279,13 +279,13 @@ func TestImportingTwiceIsIdempotent(t *testing.T) {
 
 func TestConflictingIDBecomesARewiredCopy(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{
-		{ID: tid("c"), Name: "Base", FQDNs: []string{"old.example.com"}},
+		{ID: tid("c"), Name: "Base", FQDNs: fq("old.example.com")},
 	}}
 	file := importFile()
 	file.Templates = []TemplateConfig{
 		{ID: tid("p"), Name: "Parent", Templates: []string{tid("m")}},
-		{ID: tid("m"), Name: "Middle", Templates: []string{tid("c")}, FQDNs: []string{"m.example.com"}},
-		{ID: tid("c"), Name: "Base", FQDNs: []string{"new.example.com"}},
+		{ID: tid("m"), Name: "Middle", Templates: []string{tid("c")}, FQDNs: fq("m.example.com")},
+		{ID: tid("c"), Name: "Base", FQDNs: fq("new.example.com")},
 	}
 	rep, err := runImport(t, cfg, file, nil)
 	if err != nil {
@@ -314,20 +314,20 @@ func TestConflictingIDBecomesARewiredCopy(t *testing.T) {
 		t.Errorf("parent refs %v", got)
 	}
 	// The original is untouched.
-	if got := idx(tid("c")); got.Name != "Base" || !reflect.DeepEqual(got.FQDNs, []string{"old.example.com"}) {
+	if got := idx(tid("c")); got.Name != "Base" || !reflect.DeepEqual(got.FQDNs, fq("old.example.com")) {
 		t.Errorf("original changed: %+v", got)
 	}
 }
 
 func TestCopyReferencingACopyIsRewired(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{
-		{ID: tid("a"), Name: "A", FQDNs: []string{"1.example.com"}},
+		{ID: tid("a"), Name: "A", FQDNs: fq("1.example.com")},
 		{ID: tid("b"), Name: "B", Templates: []string{tid("a")}},
 	}}
 	file := importFile()
 	file.Templates = []TemplateConfig{
 		{ID: tid("b"), Name: "B", Templates: []string{tid("a")}},
-		{ID: tid("a"), Name: "A", FQDNs: []string{"2.example.com"}},
+		{ID: tid("a"), Name: "A", FQDNs: fq("2.example.com")},
 	}
 	rep, err := runImport(t, cfg, file, nil)
 	if err != nil {
@@ -356,7 +356,7 @@ func TestImportedNameCollisionIsSuffixed(t *testing.T) {
 		{ID: tid("b"), Name: "Lavoro (imported)"},
 	}}
 	file := importFile()
-	file.Templates = []TemplateConfig{{ID: tid("c"), Name: "lavoro", FQDNs: []string{"x.example.com"}}}
+	file.Templates = []TemplateConfig{{ID: tid("c"), Name: "lavoro", FQDNs: fq("x.example.com")}}
 	rep, err := runImport(t, cfg, file, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -367,8 +367,8 @@ func TestImportedNameCollisionIsSuffixed(t *testing.T) {
 	}
 	// Two file templates that clash with each other get consecutive suffixes.
 	file.Templates = []TemplateConfig{
-		{ID: tid("d"), Name: "Nuovo", FQDNs: []string{"1.example.com"}},
-		{ID: tid("e"), Name: "NUOVO", FQDNs: []string{"2.example.com"}},
+		{ID: tid("d"), Name: "Nuovo", FQDNs: fq("1.example.com")},
+		{ID: tid("e"), Name: "NUOVO", FQDNs: fq("2.example.com")},
 	}
 	rep, _ = runImport(t, cfg, file, nil)
 	if rep.Templates[0].NewName != "" || rep.Templates[1].NewName != "NUOVO (imported)" {
@@ -377,7 +377,7 @@ func TestImportedNameCollisionIsSuffixed(t *testing.T) {
 	// A long name is cut so the suffixed one still fits.
 	long := strings.Repeat("x", MaxTemplateNameChars)
 	cfg.Templates = append(cfg.Templates, TemplateConfig{ID: tid("f"), Name: long})
-	file.Templates = []TemplateConfig{{ID: tid("g"), Name: long, FQDNs: []string{"3.example.com"}}}
+	file.Templates = []TemplateConfig{{ID: tid("g"), Name: long, FQDNs: fq("3.example.com")}}
 	rep, _ = runImport(t, cfg, file, nil)
 	if n := len([]rune(rep.Templates[0].NewName)); n > MaxTemplateNameChars || !strings.HasSuffix(rep.Templates[0].NewName, " (imported)") {
 		t.Errorf("long name = %q (%d)", rep.Templates[0].NewName, n)
@@ -392,8 +392,8 @@ func TestCollisionSuffixesFollowFileOrder(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{{ID: tid("a"), Name: "Same"}}}
 	file := importFile()
 	file.Templates = []TemplateConfig{
-		{ID: tid("x"), Name: "Same", Templates: []string{tid("y")}, FQDNs: []string{"x.example.com"}},
-		{ID: tid("y"), Name: "same", FQDNs: []string{"y.example.com"}},
+		{ID: tid("x"), Name: "Same", Templates: []string{tid("y")}, FQDNs: fq("x.example.com")},
+		{ID: tid("y"), Name: "same", FQDNs: fq("y.example.com")},
 	}
 	rep, err := runImport(t, cfg, file, nil)
 	if err != nil {
@@ -410,12 +410,12 @@ func TestCollisionSuffixesFollowFileOrder(t *testing.T) {
 
 	// Copied over conflicting ids: the same order.
 	cfg = &Config{Schema: CurrentSchema, Templates: []TemplateConfig{
-		{ID: tid("x"), Name: "Same", FQDNs: []string{"old-x.example.com"}},
-		{ID: tid("y"), Name: "Other", FQDNs: []string{"old-y.example.com"}},
+		{ID: tid("x"), Name: "Same", FQDNs: fq("old-x.example.com")},
+		{ID: tid("y"), Name: "Other", FQDNs: fq("old-y.example.com")},
 	}}
 	file.Templates = []TemplateConfig{
 		{ID: tid("x"), Name: "Same", Templates: []string{tid("y")}},
-		{ID: tid("y"), Name: "Same", FQDNs: []string{"y.example.com"}},
+		{ID: tid("y"), Name: "Same", FQDNs: fq("y.example.com")},
 	}
 	rep, err = runImport(t, cfg, file, nil)
 	if err != nil {
@@ -469,12 +469,12 @@ func TestUnknownReferenceIsDroppedWithAReason(t *testing.T) {
 
 func TestReferenceToASanitisedAwayTemplateDoesNotResolveToTheConfig(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{
-		{ID: tid("b"), Name: "Same id in the config", FQDNs: []string{"c.example.com"}},
+		{ID: tid("b"), Name: "Same id in the config", FQDNs: fq("c.example.com")},
 	}}
 	file := importFile()
 	file.Templates = []TemplateConfig{
 		{ID: tid("a"), Name: "A", Templates: []string{tid("b")}},
-		{ID: tid("b"), Name: "  ", FQDNs: []string{"f.example.com"}}, // invalid name: Sanitise drops it
+		{ID: tid("b"), Name: "  ", FQDNs: fq("f.example.com")}, // invalid name: Sanitise drops it
 	}
 	clean, skipped, _ := file.Sanitise(nil)
 	if len(skipped) != 1 || len(clean.Templates) != 1 {
@@ -504,8 +504,8 @@ func TestEmptyAndDuplicateFileIDsAreSkipped(t *testing.T) {
 	file := importFile()
 	file.Templates = []TemplateConfig{
 		{ID: "", Name: "No id"},
-		{ID: tid("d"), Name: "Dup one", FQDNs: []string{"1.example.com"}},
-		{ID: tid("d"), Name: "Dup two", FQDNs: []string{"2.example.com"}},
+		{ID: tid("d"), Name: "Dup one", FQDNs: fq("1.example.com")},
+		{ID: tid("d"), Name: "Dup two", FQDNs: fq("2.example.com")},
 		{ID: tid("a"), Name: "Fine", Templates: []string{tid("d"), ""}},
 	}
 	rep, err := runImport(t, cfg, file, nil)
@@ -538,7 +538,7 @@ func TestImportMintsAnIDWhenTheFilesIsNotOurs(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema}
 	file := importFile()
 	file.Templates = []TemplateConfig{
-		{ID: "../../etc", Name: "Odd", FQDNs: []string{"1.example.com"}},
+		{ID: "../../etc", Name: "Odd", FQDNs: fq("1.example.com")},
 		{ID: tid("a"), Name: "Child", Templates: []string{"../../etc"}},
 	}
 	rep, err := runImport(t, cfg, file, nil)
@@ -597,13 +597,13 @@ func TestImportRefusedWhenItWouldMakeACycle(t *testing.T) {
 
 func TestCycleThroughConflictingIDsIsRefused(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{
-		{ID: tid("a"), Name: "A", FQDNs: []string{"local-a.example.com"}},
-		{ID: tid("b"), Name: "B", Templates: []string{tid("a")}, FQDNs: []string{"local-b.example.com"}},
+		{ID: tid("a"), Name: "A", FQDNs: fq("local-a.example.com")},
+		{ID: tid("b"), Name: "B", Templates: []string{tid("a")}, FQDNs: fq("local-b.example.com")},
 	}}
 	file := importFile()
 	file.Templates = []TemplateConfig{
-		{ID: tid("a"), Name: "A", Templates: []string{tid("b")}, FQDNs: []string{"file-a.example.com"}},
-		{ID: tid("b"), Name: "B", Templates: []string{tid("a")}, FQDNs: []string{"file-b.example.com"}},
+		{ID: tid("a"), Name: "A", Templates: []string{tid("b")}, FQDNs: fq("file-a.example.com")},
+		{ID: tid("b"), Name: "B", Templates: []string{tid("a")}, FQDNs: fq("file-b.example.com")},
 	}
 	before := append([]TemplateConfig(nil), cfg.Templates...)
 	_, err := runImport(t, cfg, file, nil)
@@ -617,11 +617,11 @@ func TestCycleThroughConflictingIDsIsRefused(t *testing.T) {
 
 func TestReimportDoesNotPileUpCopies(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{
-		{ID: tid("c"), Name: "Base", FQDNs: []string{"old.example.com"}},
+		{ID: tid("c"), Name: "Base", FQDNs: fq("old.example.com")},
 	}}
 	file := importFile()
 	file.Templates = []TemplateConfig{
-		{ID: tid("c"), Name: "Base", FQDNs: []string{"new.example.com"}},
+		{ID: tid("c"), Name: "Base", FQDNs: fq("new.example.com")},
 		{ID: tid("p"), Name: "Parent", Templates: []string{tid("c")}},
 	}
 	first, err := runImport(t, cfg, file, nil)
@@ -651,8 +651,8 @@ func TestDuplicateIDWithADroppedHolderSkipsTheOtherToo(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema}
 	file := importFile()
 	file.Templates = []TemplateConfig{
-		{ID: tid("d"), Name: "Good", FQDNs: []string{"1.example.com"}},
-		{ID: tid("d"), Name: " ", FQDNs: []string{"2.example.com"}},
+		{ID: tid("d"), Name: "Good", FQDNs: fq("1.example.com")},
+		{ID: tid("d"), Name: " ", FQDNs: fq("2.example.com")},
 	}
 	clean, _, _ := file.Sanitise(nil)
 	rep, err := runImport(t, cfg, clean, nil)
@@ -747,16 +747,16 @@ func ruleFile(r ExportRule, tpls ...TemplateConfig) ExportFile {
 
 func TestImportRuleIsAUnionOntoTheTarget(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Rules: []RuleConfig{{RuleID: "mine",
-		FQDNs:  []string{"own.example.com", "both.example.com"},
+		FQDNs:  fq("own.example.com", "both.example.com"),
 		Static: []StaticEntry{{CIDR: "203.0.113.7/32", Note: "mio"}, {CIDR: "198.51.100.9/32", Note: "solo mio"}}}}}
-	file := ruleFile(ExportRule{RuleID: "theirs", FQDNs: []string{"both.example.com", "new.example.com"},
+	file := ruleFile(ExportRule{RuleID: "theirs", FQDNs: fq("both.example.com", "new.example.com"),
 		Static: []StaticEntry{{CIDR: "203.0.113.7/32", Note: "loro"}, {CIDR: "192.0.2.5/32", Note: "nuovo"}}})
 	var rep ImportReport
 	if err := OpImportRule(file, "theirs", Target{Rule: "mine"}, &rep)(cfg); err != nil {
 		t.Fatal(err)
 	}
 	r := cfg.Rules[0]
-	if !reflect.DeepEqual(r.FQDNs, []string{"own.example.com", "both.example.com", "new.example.com"}) {
+	if !reflect.DeepEqual(r.FQDNs, fq("own.example.com", "both.example.com", "new.example.com")) {
 		t.Errorf("fqdns = %v", r.FQDNs)
 	}
 	if len(r.Static) != 3 || r.Static[0].Note != "mio" {
@@ -765,10 +765,10 @@ func TestImportRuleIsAUnionOntoTheTarget(t *testing.T) {
 	if rep.Rule == nil || len(rep.Rule.NoteConflicts) != 1 || rep.Rule.NoteConflicts[0].Kept != "mio" {
 		t.Fatalf("rule report = %+v", rep.Rule)
 	}
-	if !reflect.DeepEqual(rep.Rule.Added.FQDNs, []string{"new.example.com"}) {
+	if !reflect.DeepEqual(rep.Rule.Added.FQDNs, fq("new.example.com")) {
 		t.Errorf("added = %+v", rep.Rule.Added)
 	}
-	if rep.Kept == nil || !reflect.DeepEqual(rep.Kept.FQDNs, []string{"own.example.com"}) ||
+	if rep.Kept == nil || !reflect.DeepEqual(rep.Kept.FQDNs, fq("own.example.com")) ||
 		len(rep.Kept.Static) != 1 || rep.Kept.Static[0].CIDR != "198.51.100.9/32" {
 		t.Errorf("kept = %+v", rep.Kept)
 	}
@@ -784,10 +784,10 @@ func TestImportRuleIsAUnionOntoTheTarget(t *testing.T) {
 
 func TestImportRuleRewiresToCopiedTemplates(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{
-		{ID: tid("c"), Name: "Base", FQDNs: []string{"old.example.com"}},
+		{ID: tid("c"), Name: "Base", FQDNs: fq("old.example.com")},
 	}}
 	file := ruleFile(ExportRule{RuleID: "theirs", Templates: []string{tid("c"), tid("z")}},
-		TemplateConfig{ID: tid("c"), Name: "Base", FQDNs: []string{"new.example.com"}},
+		TemplateConfig{ID: tid("c"), Name: "Base", FQDNs: fq("new.example.com")},
 		TemplateConfig{ID: tid("u"), Name: "Unrelated"})
 	var rep ImportReport
 	if err := OpImportRule(file, "theirs", Target{Rule: "mine"}, &rep)(cfg); err != nil {
@@ -816,11 +816,11 @@ func TestImportRuleRewiresToCopiedTemplates(t *testing.T) {
 
 func TestImportRuleTwiceIsIdempotent(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{
-		{ID: tid("c"), Name: "Base", FQDNs: []string{"old.example.com"}},
+		{ID: tid("c"), Name: "Base", FQDNs: fq("old.example.com")},
 	}}
-	file := ruleFile(ExportRule{RuleID: "theirs", Templates: []string{tid("c")}, FQDNs: []string{"x.example.com"},
+	file := ruleFile(ExportRule{RuleID: "theirs", Templates: []string{tid("c")}, FQDNs: fq("x.example.com"),
 		Static: []StaticEntry{{CIDR: "203.0.113.7/32", Note: "n"}}},
-		TemplateConfig{ID: tid("c"), Name: "Base", FQDNs: []string{"new.example.com"}})
+		TemplateConfig{ID: tid("c"), Name: "Base", FQDNs: fq("new.example.com")})
 	var rep ImportReport
 	if err := OpImportRule(file, "theirs", Target{Rule: "mine"}, &rep)(cfg); err != nil {
 		t.Fatal(err)
@@ -839,7 +839,7 @@ func TestImportRuleTwiceIsIdempotent(t *testing.T) {
 
 func TestImportRuleRefusals(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{{ID: tid("a"), Name: "A"}}}
-	file := ruleFile(ExportRule{RuleID: "theirs", FQDNs: []string{"x.example.com"}})
+	file := ruleFile(ExportRule{RuleID: "theirs", FQDNs: fq("x.example.com")})
 	var rep ImportReport
 	if err := OpImportRule(file, "theirs", Target{Template: tid("a")}, &rep)(cfg); err == nil {
 		t.Error("a template target must be refused")
@@ -862,7 +862,7 @@ func TestSettingsOnlyWhenTicked(t *testing.T) {
 	mk := func() *Config {
 		return &Config{Schema: CurrentSchema, IntervalSeconds: 300, GraceSeconds: 0, ProviderIntervalSeconds: 3600}
 	}
-	file := ruleFile(ExportRule{RuleID: "theirs", FQDNs: []string{"x.example.com"}})
+	file := ruleFile(ExportRule{RuleID: "theirs", FQDNs: fq("x.example.com")})
 	file.Scope = "all"
 	file.Settings = fileSettings()
 
@@ -983,11 +983,11 @@ func TestInvalidSettingIsSkipped(t *testing.T) {
 
 func TestReimportReuseNeedsTheExactImportedName(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{
-		{ID: tid("e"), Name: "Base Extra", FQDNs: []string{"x.example.com"}},
-		{ID: tid("d"), Name: "Base (imported)", FQDNs: []string{"same.example.com"}},
+		{ID: tid("e"), Name: "Base Extra", FQDNs: fq("x.example.com")},
+		{ID: tid("d"), Name: "Base (imported)", FQDNs: fq("same.example.com")},
 	}}
 	file := importFile()
-	file.Templates = []TemplateConfig{{ID: tid("e"), Name: "Base Extra", FQDNs: []string{"same.example.com"}}}
+	file.Templates = []TemplateConfig{{ID: tid("e"), Name: "Base Extra", FQDNs: fq("same.example.com")}}
 	rep, err := runImport(t, cfg, file, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1004,10 +1004,10 @@ func TestReimportReuseNeedsTheExactImportedName(t *testing.T) {
 
 func TestImportRuleWithNoTemplatesImportsNone(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Rules: []RuleConfig{{RuleID: "mine"}},
-		Templates: []TemplateConfig{{ID: tid("a"), Name: "Lavoro", FQDNs: []string{"a.example.com"}}}}
-	file := ruleFile(ExportRule{RuleID: "theirs", FQDNs: []string{"new.example.com"}},
-		TemplateConfig{ID: tid("b"), Name: "Casa", FQDNs: []string{"b.example.com"}},
-		TemplateConfig{ID: tid("a"), Name: "Lavoro", FQDNs: []string{"other.example.com"}})
+		Templates: []TemplateConfig{{ID: tid("a"), Name: "Lavoro", FQDNs: fq("a.example.com")}}}
+	file := ruleFile(ExportRule{RuleID: "theirs", FQDNs: fq("new.example.com")},
+		TemplateConfig{ID: tid("b"), Name: "Casa", FQDNs: fq("b.example.com")},
+		TemplateConfig{ID: tid("a"), Name: "Lavoro", FQDNs: fq("other.example.com")})
 	before := cloneConfig(cfg).Templates
 	var rep ImportReport
 	if err := OpImport(file, "rule", "theirs", Target{Rule: "mine"}, false, &rep)(cfg); err != nil {
@@ -1019,7 +1019,7 @@ func TestImportRuleWithNoTemplatesImportsNone(t *testing.T) {
 	if len(rep.Templates) != 0 {
 		t.Errorf("report templates = %+v", rep.Templates)
 	}
-	if !reflect.DeepEqual(cfg.Rules[0].FQDNs, []string{"new.example.com"}) {
+	if !reflect.DeepEqual(cfg.Rules[0].FQDNs, fq("new.example.com")) {
 		t.Errorf("rule = %+v", cfg.Rules[0])
 	}
 }
@@ -1106,7 +1106,7 @@ func TestForeignIDIsMappedDeterministically(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema}
 	file := importFile()
 	file.Templates = []TemplateConfig{
-		{ID: "../../etc", Name: "Odd", FQDNs: []string{"1.example.com"}},
+		{ID: "../../etc", Name: "Odd", FQDNs: fq("1.example.com")},
 		{ID: tid("a"), Name: "Child", Templates: []string{"../../etc"}},
 	}
 	first, err := runImport(t, cfg, file, nil)
@@ -1130,7 +1130,7 @@ func TestForeignIDIsMappedDeterministically(t *testing.T) {
 		t.Errorf("templates went from %d to %d", n, len(cfg.Templates))
 	}
 	// Changed content takes the copy path, not a fresh add.
-	file.Templates[0].FQDNs = []string{"2.example.com"}
+	file.Templates[0].FQDNs = fq("2.example.com")
 	third, err := runImport(t, cfg, file, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1162,12 +1162,12 @@ func TestMappedIDSkipsAnotherFileTemplatesID(t *testing.T) {
 func TestPreviewAndApplyMintTheSameIDs(t *testing.T) {
 	base := func() *Config {
 		return &Config{Schema: CurrentSchema, Templates: []TemplateConfig{
-			{ID: tid("c"), Name: "Base", FQDNs: []string{"old.example.com"}},
+			{ID: tid("c"), Name: "Base", FQDNs: fq("old.example.com")},
 		}}
 	}
 	file := importFile()
 	file.Templates = []TemplateConfig{
-		{ID: tid("c"), Name: "Base", FQDNs: []string{"new.example.com"}},
+		{ID: tid("c"), Name: "Base", FQDNs: fq("new.example.com")},
 		{ID: "weird id", Name: "Weird", Templates: []string{tid("c")}},
 	}
 	a, err := runImport(t, base(), file, nil)

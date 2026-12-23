@@ -71,11 +71,11 @@ func loadStore(t *testing.T, content string) *ConfigStore {
 
 func TestConfigStoreAddFQDNPersistsAndSnapshots(t *testing.T) {
 	s := loadStore(t, `{"interval_seconds":300,"rules":[{"rule_id":"default","fqdns":[]}]}`)
-	if err := s.AddFQDN("default", "casa.example.com"); err != nil {
+	if err := s.AddFQDN("default", "casa.example.com", ""); err != nil {
 		t.Fatalf("add: %v", err)
 	}
 	snap := s.Snapshot()
-	if len(snap.Rules) != 1 || len(snap.Rules[0].FQDNs) != 1 || snap.Rules[0].FQDNs[0] != "casa.example.com" {
+	if len(snap.Rules) != 1 || len(snap.Rules[0].FQDNs) != 1 || snap.Rules[0].FQDNs[0].Name != "casa.example.com" {
 		t.Fatalf("snapshot = %+v, unexpected", snap.Rules)
 	}
 	// persisted?
@@ -83,14 +83,14 @@ func TestConfigStoreAddFQDNPersistsAndSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
-	if len(reloaded.Rules[0].FQDNs) != 1 || reloaded.Rules[0].FQDNs[0] != "casa.example.com" {
+	if len(reloaded.Rules[0].FQDNs) != 1 || reloaded.Rules[0].FQDNs[0].Name != "casa.example.com" {
 		t.Errorf("persisted = %+v, unexpected", reloaded.Rules)
 	}
 }
 
 func TestConfigStoreAddCreatesRuleWhenAbsent(t *testing.T) {
 	s := loadStore(t, `{"interval_seconds":300,"rules":[]}`)
-	if err := s.AddFQDN("newrule", "a.example.com"); err != nil {
+	if err := s.AddFQDN("newrule", "a.example.com", ""); err != nil {
 		t.Fatalf("add: %v", err)
 	}
 	snap := s.Snapshot()
@@ -101,13 +101,13 @@ func TestConfigStoreAddCreatesRuleWhenAbsent(t *testing.T) {
 
 func TestConfigStoreAddRejectsDuplicateAndInvalid(t *testing.T) {
 	s := loadStore(t, `{"interval_seconds":300,"rules":[{"rule_id":"default","fqdns":["a.example.com"]}]}`)
-	if err := s.AddFQDN("default", "a.example.com"); err == nil {
+	if err := s.AddFQDN("default", "a.example.com", ""); err == nil {
 		t.Error("expected duplicate error")
 	}
-	if err := s.AddFQDN("default", "not a hostname"); err == nil {
+	if err := s.AddFQDN("default", "not a hostname", ""); err == nil {
 		t.Error("expected invalid-fqdn error")
 	}
-	if err := s.AddFQDN("default", ""); err == nil {
+	if err := s.AddFQDN("default", "", ""); err == nil {
 		t.Error("expected empty-fqdn error")
 	}
 }
@@ -142,10 +142,10 @@ func TestConfigStoreSetIntervalFloor(t *testing.T) {
 func TestConfigStoreSnapshotIsDeepCopy(t *testing.T) {
 	s := loadStore(t, `{"interval_seconds":300,"rules":[{"rule_id":"default","fqdns":["a.example.com"]}]}`)
 	snap := s.Snapshot()
-	snap.Rules[0].FQDNs[0] = "mutated"
+	snap.Rules[0].FQDNs[0].Name = "mutated"
 	snap.Rules[0].RuleID = "mutated"
 	again := s.Snapshot()
-	if again.Rules[0].FQDNs[0] != "a.example.com" || again.Rules[0].RuleID != "default" {
+	if again.Rules[0].FQDNs[0].Name != "a.example.com" || again.Rules[0].RuleID != "default" {
 		t.Errorf("store was mutated through snapshot: %+v", again.Rules)
 	}
 }
@@ -705,15 +705,15 @@ func TestCloneConfigCopiesEveryField(t *testing.T) {
 		ProviderIntervalSeconds: 7200,
 		UnroutableCIDRs:         []string{"192.0.2.0/24"},
 		Templates: []TemplateConfig{
-			{ID: "t_aaaaaaaaaa", Name: "Lavoro", Templates: []string{"t_bbbbbbbbbb"}, FQDNs: []string{"ufficio.example.net"},
+			{ID: "t_aaaaaaaaaa", Name: "Lavoro", Templates: []string{"t_bbbbbbbbbb"}, FQDNs: []FQDNEntry{{Name: "ufficio.example.net", Note: "ufficio"}},
 				Providers: []string{"cloudflare"}, Static: []StaticEntry{{CIDR: "10.20.0.7/32", Note: "linea backup"}}},
-			{ID: "t_bbbbbbbbbb", Name: "Lavoro Amm", Templates: []string{"t_cccccccccc"}, FQDNs: []string{"amm.example.net"},
+			{ID: "t_bbbbbbbbbb", Name: "Lavoro Amm", Templates: []string{"t_cccccccccc"}, FQDNs: []FQDNEntry{{Name: "amm.example.net", Note: "amm"}},
 				Providers: []string{"cloudflare"}, Static: []StaticEntry{{CIDR: "10.21.0.0/24", Note: "amm"}}},
 		},
 		Rules: []RuleConfig{
-			{RuleID: "default", Templates: []string{"t_aaaaaaaaaa"}, FQDNs: []string{"a.example.com"}, Providers: []string{"cloudflare"},
+			{RuleID: "default", Templates: []string{"t_aaaaaaaaaa"}, FQDNs: []FQDNEntry{{Name: "a.example.com", Note: "a"}}, Providers: []string{"cloudflare"},
 				Static: []StaticEntry{{CIDR: "10.0.0.0/24", Note: "lan"}}, Incomplete: true},
-			{RuleID: "admin", Templates: []string{"t_aaaaaaaaaa", "t_bbbbbbbbbb"}, FQDNs: []string{"b.example.com", "c.example.com"}, Providers: []string{"cloudflare"},
+			{RuleID: "admin", Templates: []string{"t_aaaaaaaaaa", "t_bbbbbbbbbb"}, FQDNs: []FQDNEntry{{Name: "b.example.com", Note: "b"}, {Name: "c.example.com", Note: "c"}}, Providers: []string{"cloudflare"},
 				Static: []StaticEntry{{CIDR: "10.1.0.7/32", Note: "backup"}, {CIDR: "2001:db8::/48", Note: "v6"}}, Incomplete: true},
 		},
 	}
@@ -786,7 +786,7 @@ func TestTooNewConfigRefusesEveryPanelWrite(t *testing.T) {
 		"SetInterval":         func() error { return s.SetInterval(120) },
 		"SetDNSServers":       func() error { return s.SetDNSServers([]string{"1.1.1.1"}) },
 		"SetGraceSeconds":     func() error { return s.SetGraceSeconds(60) },
-		"AddFQDN":             func() error { return s.AddFQDN("default", "b.example.com") },
+		"AddFQDN":             func() error { return s.AddFQDN("default", "b.example.com", "") },
 		"RemoveFQDN":          func() error { return s.RemoveFQDN("default", "a.example.com") },
 		"SetUnroutableCIDRs":  func() error { return s.SetUnroutableCIDRs([]string{"192.0.2.0/24"}) },
 		"SetProviderInterval": func() error { return s.SetProviderInterval(7200) },
