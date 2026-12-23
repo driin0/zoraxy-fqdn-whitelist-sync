@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 // moveCfg: rule R uses Office, which nests Nested; R also holds, as its own,
@@ -399,5 +401,34 @@ func TestSelfTargetAndCycleAreRefused(t *testing.T) {
 	op, _ := OpSourcesToTemplate(Target{Template: "t_4"}, SourceRefs{FQDNs: []string{"d.example.com"}}, "", "Five", true, &report)
 	if err := op(deep); err == nil || !strings.Contains(err.Error(), "nested deeper than") {
 		t.Errorf("err = %v, want a depth refusal", err)
+	}
+}
+
+// Selecting everything on a large rule was quadratic, under the store's lock.
+func TestBulkSelectionIsNotQuadratic(t *testing.T) {
+	const n = 10000
+	r := RuleConfig{RuleID: "r1", Templates: []string{"t_aaaaaaaaaa"}}
+	var refs SourceRefs
+	for i := range n {
+		cidr, name := fmt.Sprintf("10.%d.%d.%d/32", i>>16, i>>8&255, i&255), fmt.Sprintf("h%d.example.com", i)
+		r.Static, r.FQDNs = append(r.Static, StaticEntry{CIDR: cidr}), append(r.FQDNs, FQDNEntry{Name: name})
+		refs.Statics, refs.FQDNs = append(refs.Statics, cidr), append(refs.FQDNs, name)
+	}
+	cfg := &Config{Schema: CurrentSchema, Rules: []RuleConfig{r}, Templates: []TemplateConfig{{ID: "t_aaaaaaaaaa", Name: "Office"}}}
+	src, _ := ownSources(cfg, Target{Rule: "r1"})
+	start := time.Now()
+	if got, err := pickFrom(src, &SourcePick{FQDNs: refs.FQDNs, Statics: refs.Statics}, "x"); err != nil || len(got.FQDNs) != n || len(got.Static) != n {
+		t.Fatalf("picked %d and %d: %v", len(got.FQDNs), len(got.Static), err)
+	}
+	op, _ := OpSourcesToTemplate(Target{Rule: "r1"}, refs, "t_aaaaaaaaaa", "", true, &CopyReport{})
+	if err := op(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Rules[0].FQDNs)+len(cfg.Rules[0].Static) != 0 || len(cfg.Templates[0].FQDNs) != n || len(cfg.Templates[0].Static) != n {
+		t.Error("the move lost or left some source")
+	}
+	// Tens of milliseconds; the quadratic one took over ten seconds.
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("%d FQDNs and statics took %s", n, took)
 	}
 }

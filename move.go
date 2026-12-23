@@ -59,13 +59,19 @@ func pickOwn(cfg *Config, owner Target, refs SourceRefs) (SourceSet, error) {
 	notOwn := func(v string) error {
 		return fmt.Errorf("not a source of %s: %s", ownerLabel(cfg, owner), v)
 	}
+	// Looked up by key: a selection of thousands is scanned once, not once per
+	// source.
+	fqdnAt := indexBy(own.FQDNs, fqdnKey)
+	staticAt := indexBy(own.Static, func(e StaticEntry) string { return staticKey(e.CIDR) })
 	var out SourceSet
+	picked := map[string]bool{}
 	for _, f := range refs.FQDNs {
-		i := fqdnIndex(own.FQDNs, f)
-		if i < 0 {
+		i, ok := fqdnAt[f]
+		if !ok {
 			return SourceSet{}, notOwn(f)
 		}
-		if fqdnIndex(out.FQDNs, f) < 0 {
+		if !picked["fqdn:"+f] {
+			picked["fqdn:"+f] = true
 			out.FQDNs = append(out.FQDNs, own.FQDNs[i])
 		}
 	}
@@ -77,26 +83,31 @@ func pickOwn(cfg *Config, owner Target, refs SourceRefs) (SourceSet, error) {
 			out.Providers = append(out.Providers, p)
 		}
 	}
-	picked := map[string]bool{}
 	for _, c := range refs.Statics {
 		key := staticKey(c)
-		found := false
-		for _, e := range own.Static {
-			if staticKey(e.CIDR) != key {
-				continue
-			}
-			found = true
-			if !picked[key] {
-				picked[key] = true
-				out.Static = append(out.Static, e)
-			}
-			break
-		}
-		if !found {
+		i, ok := staticAt[key]
+		if !ok {
 			return SourceSet{}, notOwn(c)
+		}
+		if !picked["static:"+key] {
+			picked["static:"+key] = true
+			out.Static = append(out.Static, own.Static[i])
 		}
 	}
 	return out, nil
+}
+
+func fqdnKey(e FQDNEntry) string { return e.Name }
+
+// indexBy maps each entry's key to where list first holds it.
+func indexBy[T any](list []T, key func(T) string) map[string]int {
+	at := make(map[string]int, len(list))
+	for i, e := range list {
+		if k := key(e); !hasKey(at, k) {
+			at[k] = i
+		}
+	}
+	return at
 }
 
 // removeOwn drops set (picked by pickOwn) from the owner's own lists.
@@ -105,7 +116,8 @@ func removeOwn(next *Config, owner Target, set SourceSet) error {
 	if err != nil {
 		return err
 	}
-	*refs.FQDNs, _ = without(*refs.FQDNs, func(e FQDNEntry) bool { return fqdnIndex(set.FQDNs, e.Name) >= 0 })
+	fqdns := indexBy(set.FQDNs, fqdnKey)
+	*refs.FQDNs, _ = without(*refs.FQDNs, func(e FQDNEntry) bool { return hasKey(fqdns, e.Name) })
 	*refs.Providers, _ = without(*refs.Providers, func(v string) bool { return containsString(set.Providers, v) })
 	drop := map[string]bool{}
 	for _, e := range set.Static {
@@ -241,9 +253,10 @@ func Duplicates(cfg *Config, owner Target, id string) (same []SourceRef, noteDif
 	for _, e := range brought.Static {
 		statics[staticOriginKey(e.CIDR)] = e.Note
 	}
+	fqdnAt := indexBy(brought.FQDNs, fqdnKey)
 	for _, f := range own.FQDNs {
-		i := fqdnIndex(brought.FQDNs, f.Name)
-		if i < 0 {
+		i, ok := fqdnAt[f.Name]
+		if !ok {
 			continue
 		}
 		same = append(same, SourceRef{Kind: "fqdn", Value: f.Name})

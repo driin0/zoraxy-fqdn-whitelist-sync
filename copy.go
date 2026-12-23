@@ -566,14 +566,16 @@ func pickFrom(src SourceSet, pick *SourcePick, label string) (SourceSet, error) 
 		return SourceSet{}, errors.New("no source selected")
 	}
 	strs := func(have, asked []string) ([]string, error) {
+		self := func(v string) string { return v }
+		held, wanted := indexBy(have, self), indexBy(asked, self)
 		for _, v := range asked {
-			if !containsString(have, v) {
+			if !hasKey(held, v) {
 				return nil, notInSource(label, v)
 			}
 		}
 		var out []string
-		for _, v := range have {
-			if containsString(asked, v) && !containsString(out, v) {
+		for i, v := range have {
+			if hasKey(wanted, v) && held[v] == i {
 				out = append(out, v)
 			}
 		}
@@ -588,23 +590,18 @@ func pickFrom(src SourceSet, pick *SourcePick, label string) (SourceSet, error) 
 	if err != nil {
 		return SourceSet{}, err
 	}
+	fqdnAt := indexBy(src.FQDNs, fqdnKey)
 	for _, n := range names {
-		out.FQDNs = append(out.FQDNs, src.FQDNs[fqdnIndex(src.FQDNs, n)])
+		out.FQDNs = append(out.FQDNs, src.FQDNs[fqdnAt[n]])
 	}
 	if out.Providers, err = strs(src.Providers, pick.Providers); err != nil {
 		return SourceSet{}, err
 	}
+	staticAt := indexBy(src.Static, func(e StaticEntry) string { return staticKey(e.CIDR) })
 	asked := map[string]bool{}
 	for _, c := range pick.Statics {
 		key := staticKey(c)
-		found := false
-		for _, e := range src.Static {
-			if staticKey(e.CIDR) == key {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !hasKey(staticAt, key) {
 			return SourceSet{}, notInSource(label, c)
 		}
 		asked[key] = true
@@ -633,10 +630,11 @@ func pickManual(entries []WhitelistEntry, cidrs []string, label string) ([]White
 		return s
 	}
 	manual := func(e WhitelistEntry) bool { _, _, managed := parseMarker(e.Comment); return !managed }
-	stored := map[string]bool{}
+	stored, keys := map[string]bool{}, map[string]bool{}
 	for _, e := range entries {
 		if manual(e) {
 			stored[strings.TrimSpace(e.IP)] = true
+			keys[key(e.IP)] = true
 		}
 	}
 	byText, byKey := map[string]bool{}, map[string]bool{}
@@ -647,14 +645,7 @@ func pickManual(entries []WhitelistEntry, cidrs []string, label string) ([]White
 			continue
 		}
 		k := key(c)
-		found := false
-		for _, e := range entries {
-			if manual(e) && key(e.IP) == k {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !keys[k] {
 			return nil, notInSource(label, c)
 		}
 		byKey[k] = true

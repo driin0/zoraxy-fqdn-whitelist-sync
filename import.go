@@ -702,8 +702,9 @@ func OpImportRulePicked(file ExportFile, fromRule string, target Target, pick *S
 				kept.Templates = append(kept.Templates, id)
 			}
 		}
+		theirNames := indexBy(set.FQDNs, fqdnKey)
 		for _, f := range own.FQDNs {
-			if fqdnIndex(set.FQDNs, f.Name) < 0 {
+			if !hasKey(theirNames, f.Name) {
 				kept.FQDNs = append(kept.FQDNs, f)
 			}
 		}
