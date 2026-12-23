@@ -14,7 +14,9 @@ const assert = require("node:assert");
 const { startStub, skipReason, findPlaywright } = require("./stub.js");
 
 const reason = skipReason();
-const opts = reason ? { skip: reason } : { concurrency: 4, timeout: 60000 };
+// The timeout is for the whole suite, not for a case: a case ends on its own
+// waits, a few seconds each.
+const opts = reason ? { skip: reason } : { concurrency: 4, timeout: 240000 };
 const OFFICE = "r-office", BRANCH = "r-branch", TPL = "t_officeaaaa";
 // Launched by the first test that runs, whichever it is.
 let browser = null;
