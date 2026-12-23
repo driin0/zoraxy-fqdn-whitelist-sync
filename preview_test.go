@@ -342,6 +342,7 @@ func TestPreviewMatchesTheNextCycle(t *testing.T) {
 // count it predicted.
 func previewThenCycle(t *testing.T, s *ConfigStore, client *fakeClient, r *Reconciler, results []ReconcileResult, op Op, ruleID string) RuleDiff {
 	t.Helper()
+	s.now = r.now
 	p, err := s.Preview(op, results, client.ListWhitelistIP)
 	if err != nil {
 		t.Fatal(err)
@@ -349,6 +350,9 @@ func previewThenCycle(t *testing.T, s *ConfigStore, client *fakeClient, r *Recon
 	if err := s.Apply(op, p.Revision); err != nil {
 		t.Fatal(err)
 	}
+	// As the loop does before each cycle.
+	r.Unroutable, _ = NewUnroutableSet(s.Snapshot().UnroutableCIDRs)
+	r.Grace = time.Duration(s.Snapshot().GraceSeconds) * time.Second
 	var res ReconcileResult
 	for _, x := range r.All(s.Snapshot(), false) {
 		if x.RuleID == ruleID {
@@ -444,7 +448,7 @@ func nonNil(s []string) []string {
 // nothing kept means nothing desired, so lifting the freeze releases the
 // entry — the markers must not be consulted.
 func TestPreviewOfLiftingAFreezeOverAFailingFQDN(t *testing.T) {
-	s := loadStore(t, `{"unroutable_cidrs":[],
+	s := loadStore(t, `{"unroutable_cidrs":[],"dns_failure_grace_seconds":0,
 	 "rules":[{"rule_id":"r1","templates":["t_gone"],"fqdns":["x.example.com"]}]}`)
 	client := newFakeClient()
 	client.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "198.51.100.9/32", Comment: MarkerPrefix + "x.example.com"}}
@@ -604,5 +608,100 @@ func TestPreviewAdoptionNamesTheKeptSpellingAndTheDuplicates(t *testing.T) {
 		if d := ruleDiff(t, p, "r1"); !reflect.DeepEqual(d.Adoptable, want) {
 			t.Errorf("reversed %v: adoptable = %+v\nwant %+v", reversed, d.Adoptable, want)
 		}
+	}
+}
+
+// importSettings is an import that brings only global settings.
+func importSettings(set func(*ExportSettings)) Op {
+	return func(next *Config) error {
+		f := &ExportSettings{IntervalSeconds: 300, DNSServers: next.DNSServers, GraceSeconds: next.GraceSeconds,
+			UnroutableCIDRs: next.UnroutableCIDRs, ProviderIntervalSeconds: 43200}
+		set(f)
+		return OpImportSettings(f, &ImportReport{})(next)
+	}
+}
+
+// A device whose DDNS answers an address of the never-authorise list is
+// offline: a shorter list authorises that address on the next cycle, and the
+// preview says so.
+func TestPreviewOfAShorterNeverAuthoriseList(t *testing.T) {
+	s := loadStore(t, `{"unroutable_cidrs":["192.0.2.0/24","100.64.0.0/10"],"rules":[{"rule_id":"r1","fqdns":["nas.example.com","cam.example.com"]}]}`)
+	client := newFakeClient()
+	r := NewReconciler(client, &fakeResolver{m: map[string][]string{"nas.example.com": {"100.64.7.7", "198.18.0.1"}, "cam.example.com": {"192.0.2.1"}}}, 0)
+	r.Unroutable, _ = NewUnroutableSet(s.Snapshot().UnroutableCIDRs)
+	results := r.All(s.Snapshot(), false)
+	d := previewThenCycle(t, s, client, r, results, importSettings(func(f *ExportSettings) { f.UnroutableCIDRs = []string{"192.0.2.0/24"} }), "r1")
+	if !reflect.DeepEqual(d.Added, []string{"100.64.7.7/32"}) {
+		t.Errorf("added %v, want the address the list no longer covers", d.Added)
+	}
+	// Dropping a range nothing falls in changes nothing.
+	results = r.All(s.Snapshot(), false)
+	p, err := s.Preview(importSettings(func(f *ExportSettings) { f.UnroutableCIDRs = []string{"192.0.2.0/25"} }), results, client.ListWhitelistIP)
+	if err != nil || !p.NoWhitelistChange {
+		t.Errorf("no whitelist change = %v, %v", p.NoWhitelistChange, err)
+	}
+}
+
+// A shorter grace window, already over for a failing FQDN, revokes its
+// addresses on the next cycle; a longer one, or one not over, does not.
+func TestPreviewOfAnotherGraceWindow(t *testing.T) {
+	for _, tc := range []struct {
+		grace   int
+		removed []string
+	}{{3600, []string{"198.18.0.9/32"}}, {3 * 3600, []string{}}, {48 * 3600, []string{}}, {0, []string{"198.18.0.9/32"}}} {
+		s := loadStore(t, `{"unroutable_cidrs":[],"dns_failure_grace_seconds":86400,"rules":[{"rule_id":"r1","fqdns":["nas.example.com"]}]}`)
+		clock := time.Unix(1_700_000_000, 0)
+		client := newFakeClient()
+		resolver := &swappableResolver{inner: &fakeResolver{m: map[string][]string{"nas.example.com": {"198.18.0.9"}}}}
+		r := graceReconciler(client, resolver, 24*time.Hour, &clock)
+		r.All(s.Snapshot(), false)
+		resolver.inner = &failingResolver{err: networkErr()}
+		r.All(s.Snapshot(), false)
+		clock = clock.Add(2 * time.Hour)
+		results := r.All(s.Snapshot(), false)
+		d := previewThenCycle(t, s, client, r, results, importSettings(func(f *ExportSettings) { f.GraceSeconds = tc.grace }), "r1")
+		if !reflect.DeepEqual(d.Removed, tc.removed) {
+			t.Errorf("grace %d: removed %v, want %v", tc.grace, d.Removed, tc.removed)
+		}
+	}
+}
+
+// Other DNS servers may answer anything: the preview must not promise that
+// nothing changes, unless no rule has an FQDN.
+func TestPreviewOfOtherDNSServers(t *testing.T) {
+	for fqdns, want := range map[string]bool{`["a.example.com"]`: true, `[]`: false} {
+		s := loadStore(t, `{"unroutable_cidrs":[],"rules":[{"rule_id":"r1","fqdns":`+fqdns+`}]}`)
+		p, err := s.Preview(importSettings(func(f *ExportSettings) { f.DNSServers = []string{"198.18.0.53"} }), nil, newFakeClient().ListWhitelistIP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.ResolversChange != want || p.NoWhitelistChange == want {
+			t.Errorf("fqdns %s: resolvers change = %v, no whitelist change = %v", fqdns, p.ResolversChange, p.NoWhitelistChange)
+		}
+	}
+}
+
+// One prefix of a provider's list in the never-authorise list: the cycle
+// revokes that one and keeps the others, and brings them all back when the
+// range leaves the list.
+func TestPreviewOfAProviderWithABlockedPrefix(t *testing.T) {
+	s := loadStore(t, `{"unroutable_cidrs":["192.0.2.0/24"],"rules":[{"rule_id":"r1","fqdns":[],"providers":["cloudflare"]}]}`)
+	client := newFakeClient()
+	r := NewReconciler(client, &fakeResolver{}, 0)
+	r.Fetcher = &fakeFetcher{prefixes: []string{"104.16.0.0/13", "2400:cb00::/32"}}
+	r.Logf = nil
+	r.Unroutable, _ = NewUnroutableSet(s.Snapshot().UnroutableCIDRs)
+	results := r.All(s.Snapshot(), false)
+	list := func(cidrs ...string) Op {
+		return importSettings(func(f *ExportSettings) { f.UnroutableCIDRs = cidrs })
+	}
+	d := previewThenCycle(t, s, client, r, results, list("104.17.0.0/16"), "r1")
+	if !reflect.DeepEqual(d.Removed, []string{"104.16.0.0/13"}) {
+		t.Errorf("removed %v, want the blocked prefix alone", d.Removed)
+	}
+	results = r.All(s.Snapshot(), false)
+	d = previewThenCycle(t, s, client, r, results, list(), "r1")
+	if !reflect.DeepEqual(d.Added, []string{"104.16.0.0/13"}) {
+		t.Errorf("added %v, want the prefix back", d.Added)
 	}
 }

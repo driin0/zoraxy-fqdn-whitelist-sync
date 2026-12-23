@@ -186,6 +186,17 @@ func (a *APIServer) listRule(ruleID string) ([]WhitelistEntry, error) {
 	return entries, nil
 }
 
+// listForPreview is listRule for Store.Preview: a rule deleted in Zoraxy
+// answers errRuleGone, so it does not stop the previews of every template it
+// still uses in the plugin's config.
+func (a *APIServer) listForPreview(ruleID string) ([]WhitelistEntry, error) {
+	entries, err := a.listRule(ruleID)
+	if err != nil && a.Rules != nil && a.ruleGoneFromZoraxy(ruleID) == nil {
+		return nil, errRuleGone
+	}
+	return entries, err
+}
+
 // manual is a rule's manual entries as statics, read live, with what was
 // skipped or shortened and the fingerprint a confirmation is bound to. The
 // never-authorise list is the current config's, so a change to it changes
@@ -931,7 +942,7 @@ func (a *APIServer) handlePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, results := a.Status.Snapshot()
-	p, err := a.Store.Preview(c.Op, results, a.listRule)
+	p, err := a.Store.Preview(c.Op, results, a.listForPreview)
 	if err != nil {
 		// The Op may have filled part of the report before failing: none of
 		// it is returned.

@@ -8,6 +8,7 @@ import (
 	"html"
 	"sort"
 	"strings"
+	"time"
 )
 
 // ErrStaleRevision is what Apply returns when the config was saved since the
@@ -156,17 +157,26 @@ type RuleDiff struct {
 // the manual entries such a change was built from, which the confirmation
 // must send back.
 type Preview struct {
-	Revision          string        `json:"revision"`
-	Rules             []RuleDiff    `json:"rules"`
-	NoWhitelistChange bool          `json:"no_whitelist_change"`
-	Copy              *CopyReport   `json:"copy,omitempty"`
-	Entries           string        `json:"entries,omitempty"`
-	Manual            []ManualEntry `json:"manual,omitempty"`
-	Import            *ImportReport `json:"import,omitempty"`
-	FileHash          string        `json:"file_hash,omitempty"`
-	ParamsHash        string        `json:"params_hash,omitempty"`
-	Forget            *ForgetReport `json:"forget,omitempty"`
+	Revision          string     `json:"revision"`
+	Rules             []RuleDiff `json:"rules"`
+	NoWhitelistChange bool       `json:"no_whitelist_change"`
+	// ResolversChange says the change asks other DNS servers for the FQDNs in
+	// use: their answers are not known, so more may change than Rules lists.
+	ResolversChange bool `json:"resolvers_change,omitempty"`
+	// GoneRules are the rules the change reaches that Zoraxy no longer has:
+	// nothing changes there, and they are not in Rules.
+	GoneRules  []string      `json:"gone_rules,omitempty"`
+	Copy       *CopyReport   `json:"copy,omitempty"`
+	Entries    string        `json:"entries,omitempty"`
+	Manual     []ManualEntry `json:"manual,omitempty"`
+	Import     *ImportReport `json:"import,omitempty"`
+	FileHash   string        `json:"file_hash,omitempty"`
+	ParamsHash string        `json:"params_hash,omitempty"`
+	Forget     *ForgetReport `json:"forget,omitempty"`
 }
+
+// errRuleGone is what Preview's list answers for a rule Zoraxy no longer has.
+var errRuleGone = errors.New("the access rule is not in Zoraxy any more")
 
 // Preview applies op to a clone of the config and predicts, for every rule
 // whose effective sources change (through any depth of templates), what
@@ -175,9 +185,11 @@ type Preview struct {
 //
 // The prediction is what the reconciler would desire from the last results
 // (the rule's own first): an FQDN's last resolution, a provider's last
-// authorised prefixes, or failing those the entries whose marker names the
+// fetched prefixes, or failing those the entries whose marker names the
 // source; statics as configured minus those refused by the width floor or
-// unroutable_cidrs. Added is what the change newly desires that no entry
+// unroutable_cidrs. A change of unroutable_cidrs or of the grace window counts
+// too: an address set aside as offline comes in when its range leaves the
+// list, and one held by grace goes when the shorter window is already over. Added is what the change newly desires that no entry
 // Zoraxy can match holds yet; Removed is the owned entries the change makes
 // removable, including those a lifted freeze was holding.
 func (s *ConfigStore) Preview(op Op, results []ReconcileResult, list func(ruleID string) ([]WhitelistEntry, error)) (Preview, error) {
@@ -203,7 +215,9 @@ func (s *ConfigStore) Preview(op Op, results []ReconcileResult, list func(ruleID
 		return Preview{}, fmt.Errorf("unroutable_cidrs: %w", err)
 	}
 	unroutableChanged := strings.Join(before.UnroutableCIDRs, ",") != strings.Join(after.UnroutableCIDRs, ",")
-	last := lastSeenFrom(results)
+	last := lastSeenFrom(results, s.now())
+	graceChanged := before.GraceSeconds != after.GraceSeconds
+	resolversChanged := strings.Join(before.DNSServers, ",") != strings.Join(after.DNSServers, ",")
 
 	p := Preview{Revision: revision, Rules: []RuleDiff{}, NoWhitelistChange: true}
 	for _, id := range ruleIDsOf(after, before) {
@@ -211,10 +225,18 @@ func (s *ConfigStore) Preview(op Op, results []ReconcileResult, list func(ruleID
 		effAfter, _, problemsAfter := Flatten(after, ruleOf(after, id))
 		reasonBefore := incompleteReason(before, effBefore, problemsBefore)
 		reasonAfter := incompleteReason(after, effAfter, problemsAfter)
-		if !unroutableChanged && reasonBefore == reasonAfter && sameSources(effBefore, effAfter) {
+		if resolversChanged && len(effAfter.FQDNs) > 0 {
+			p.ResolversChange, p.NoWhitelistChange = true, false
+		}
+		if !unroutableChanged && !(graceChanged && last.holdsByGrace(id)) && reasonBefore == reasonAfter && sameSources(effBefore, effAfter) {
 			continue
 		}
 		entries, err := list(id)
+		if errors.Is(err, errRuleGone) {
+			// The cycle cannot list it either, so it writes nothing there.
+			p.GoneRules = append(p.GoneRules, id)
+			continue
+		}
 		if err != nil {
 			return Preview{}, fmt.Errorf("list %s: %w", id, err)
 		}
@@ -226,8 +248,8 @@ func (s *ConfigStore) Preview(op Op, results []ReconcileResult, list func(ruleID
 			covered[fqdn] = true
 		}
 		d := diffRule(id, z,
-			last.predict(effBefore, z, uBefore, reasonBefore != "", covered),
-			last.predict(effAfter, z, uAfter, reasonAfter != "", covered),
+			last.withGrace(before.GraceSeconds).predict(effBefore, z, uBefore, reasonBefore != "", covered),
+			last.withGrace(after.GraceSeconds).predict(effAfter, z, uAfter, reasonAfter != "", covered),
 			uBefore, uAfter)
 		if len(d.Added) > 0 || len(d.Removed) > 0 {
 			p.NoWhitelistChange = false
@@ -243,18 +265,52 @@ func (s *ConfigStore) Preview(op Op, results []ReconcileResult, list func(ruleID
 // can be narrower. Other rules' results serve a source the rule does not have
 // yet (an FQDN gained through a template), but only an answer that does not
 // depend on that rule's entries: an FQDN outside its grace window, a provider
-// with a successful fetch whose cache was not blocked. A per-rule fallback
+// with a successful fetch. A per-rule fallback
 // (grace over owned entries, a provider's owned prefixes) is rebuilt from the
 // new rule's own entries instead.
 type lastSeen struct {
 	own       map[string]*ReconcileResult // rule id -> its last result
-	resolved  map[string][]string         // fqdn -> addresses, from any rule, outside grace
+	resolved  map[string][]string         // fqdn -> addresses, offline ones included, from any rule, outside grace
 	providers map[string][]string         // provider id -> fetched prefixes, from any rule
 	failing   map[string]bool             // fqdns some rule holds only through grace
+	now       time.Time
+	grace     time.Duration // the window predict applies, see withGrace
 }
 
-func lastSeenFrom(results []ReconcileResult) lastSeen {
-	l := lastSeen{own: map[string]*ReconcileResult{}, resolved: map[string][]string{},
+func (l lastSeen) withGrace(seconds int) lastSeen {
+	l.grace = time.Duration(seconds) * time.Second
+	return l
+}
+
+func (l lastSeen) holdsByGrace(ruleID string) bool {
+	own := l.own[ruleID]
+	return own != nil && len(own.Grace) > 0
+}
+
+// graceOf says whether entry, which fqdn holds on ruleID, is there only by
+// grace, and whether the window is over for it. An FQDN can hold one address
+// family by grace and the other by an answer.
+func (l lastSeen) graceOf(ruleID, fqdn, entry string) (graced, over bool) {
+	own := l.own[ruleID]
+	if own == nil || len(own.graceSince) == 0 {
+		return true, false
+	}
+	family := familyIPv4
+	if len(entriesOfFamily([]string{entry}, familyIPv6)) > 0 {
+		family = familyIPv6
+	}
+	since, graced := own.graceSince[familyClock(fqdn, family)]
+	return graced, graced && l.now.Sub(since) >= l.grace
+}
+
+// answered is what fqdn last resolved to, its offline addresses included:
+// predict drops those the never-authorise list still covers.
+func answered(res *ReconcileResult, fqdn string) []string {
+	return append(append([]string(nil), res.Resolved[fqdn]...), res.Offline[fqdn]...)
+}
+
+func lastSeenFrom(results []ReconcileResult, now time.Time) lastSeen {
+	l := lastSeen{now: now, own: map[string]*ReconcileResult{}, resolved: map[string][]string{},
 		providers: map[string][]string{}, failing: map[string]bool{}}
 	for i := range results {
 		res := &results[i]
@@ -263,20 +319,22 @@ func lastSeenFrom(results []ReconcileResult) lastSeen {
 			continue
 		}
 		l.own[res.RuleID] = res
-		for fqdn, ips := range res.Resolved {
+		for fqdn := range res.Resolved {
 			if _, graced := res.Grace[fqdn]; graced {
 				l.failing[fqdn] = true
 				continue
 			}
 			if _, ok := l.resolved[fqdn]; !ok {
-				l.resolved[fqdn] = ips
+				l.resolved[fqdn] = answered(res, fqdn)
 			}
 		}
 		for _, ps := range res.Providers {
-			if ps.LastSuccess == "" || ps.Blocked {
+			if ps.LastSuccess == "" || len(l.providers[ps.ID]) > 0 {
 				continue
 			}
-			if len(ps.Prefixes) > 0 && len(l.providers[ps.ID]) == 0 {
+			if len(ps.fetched) > 0 {
+				l.providers[ps.ID] = ps.fetched
+			} else if len(ps.Prefixes) > 0 && !ps.Blocked {
 				l.providers[ps.ID] = ps.Prefixes
 			}
 		}
@@ -292,18 +350,22 @@ func lastSeenFrom(results []ReconcileResult) lastSeen {
 func (l lastSeen) resolution(ruleID, fqdn string, covered bool) (ips []string, ok, graced bool) {
 	if own := l.own[ruleID]; own != nil && covered {
 		_, graced = own.Grace[fqdn]
-		return own.Resolved[fqdn], true, graced
+		return answered(own, fqdn), true, graced
 	}
 	ips, ok = l.resolved[fqdn]
 	return ips, ok, false
 }
 
-// prefixes is a provider's authorised prefixes for ruleID: its own result's,
-// when that result reports the provider (even with none), else any rule's.
+// prefixes is a provider's fetched prefixes for ruleID: its own result's,
+// when that result reports the provider (what it authorised, when nothing has
+// been fetched), else any rule's.
 func (l lastSeen) prefixes(ruleID, id string) ([]string, bool) {
 	if own := l.own[ruleID]; own != nil {
 		for _, ps := range own.Providers {
 			if ps.ID == id {
+				if len(ps.fetched) > 0 {
+					return ps.fetched, true
+				}
 				return ps.Prefixes, true
 			}
 		}
@@ -385,8 +447,15 @@ func (l lastSeen) predict(eff RuleConfig, z listed, u *UnroutableSet, frozen boo
 			if ownedAddressIsUnroutable(u, entry) {
 				continue
 			}
-			p.desired[entry] = true
+			held, over := false, false
 			if graced {
+				held, over = l.graceOf(eff.RuleID, fqdn, entry)
+			}
+			if over {
+				continue
+			}
+			p.desired[entry] = true
+			if held {
 				p.graced[entry] = true
 			} else {
 				fromOthers[entry] = true
@@ -395,11 +464,12 @@ func (l lastSeen) predict(eff RuleConfig, z listed, u *UnroutableSet, frozen boo
 	}
 	for _, id := range eff.Providers {
 		prefixes, ok := l.prefixes(eff.RuleID, id)
-		if validateAgainstUnroutable(prefixes, u) != nil {
-			prefixes = nil
+		// As pass 2b: a list with a blocked prefix counts as none, and
+		// without a list what the provider already holds stays.
+		if len(prefixes) == 0 || validateAgainstUnroutable(prefixes, u) != nil {
+			prefixes = keepableOwned(u, z.ownedBy[id])
 		}
 		if !ok {
-			prefixes = keepableOwned(u, z.ownedBy[id])
 			p.unpredictable = append(p.unpredictable, "provider:"+id)
 		}
 		for _, prefix := range prefixes {

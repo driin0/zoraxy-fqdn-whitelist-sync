@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 )
 
@@ -520,10 +521,11 @@ type ConfigStore struct {
 	// is running: see beginJob.
 	jobWrites  uint64
 	jobRunning bool
+	now        func() time.Time // time.Now; a preview measures grace windows with it
 }
 
 func NewConfigStore(cfg *Config, path string) *ConfigStore {
-	return &ConfigStore{cfg: cfg, path: path}
+	return &ConfigStore{cfg: cfg, path: path, now: time.Now}
 }
 
 // Snapshot returns a deep copy safe to read without holding the lock.

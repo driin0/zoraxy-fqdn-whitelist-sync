@@ -83,6 +83,8 @@ function sameClause(p, o) {
         // The preview lists only the rules whose sources change: a change on
         // a rule (o.ownerRuleName) that lists none leaves that rule as it is.
         if (o.op === "absorb") return "The template still brings every source removed here, so nothing is added or removed.";
+        // Every rule it reaches is gone from Zoraxy: a note names them.
+        if (((p && p.gone_rules) || []).length > 0) return "No rule gains or loses an address.";
         if (o.ownerRuleName) {
             const r = escPrev(o.ownerRuleName);
             return removing
@@ -176,6 +178,10 @@ function outcomeTableHTML(rules, o) {
         '<th scope="col">Rule</th><th scope="col">Change</th><th scope="col">Entries</th></tr></thead><tbody>' + rows + "</tbody></table>";
 }
 
+// An import can change the DNS servers: what they answer is not known, so no
+// preview can promise that nothing changes.
+const RESOLVERS_CHANGE_TEXT = "The FQDNs will be looked up on the DNS servers of the file, whose answers are not known yet.";
+
 // The outcome: the box, and the addresses or the table under it. Several
 // rules are named in the table even when none changes.
 function previewOutcomeHTML(p, opts) {
@@ -183,11 +189,12 @@ function previewOutcomeHTML(p, opts) {
     const o = opts || {};
     const rules = p.rules || [];
     if (p.no_whitelist_change || !rules.some(ruleChanges)) {
-        const pending = !REMOVING_OPS.includes(o.op) &&
+        const servers = !!p.resolvers_change;
+        const pending = servers || !REMOVING_OPS.includes(o.op) &&
             rules.some(ruleUnknown);
         // Not a ✓: the addresses may arrive a few seconds after Confirm.
         return outcomeBox(pending ? "change" : "same", pending
-            ? "<b>The whitelist may change on the next cycle.</b> Some addresses are not known yet: see below."
+            ? "<b>The whitelist may change on the next cycle.</b> " + (servers ? RESOLVERS_CHANGE_TEXT : "Some addresses are not known yet: see below.")
             : "<b>The whitelist stays the same.</b> " + sameClause(p, o)) +
             // An import's settings reach every rule: with none changed, the
             // sentence has said it.
@@ -205,6 +212,12 @@ function previewNotesHTML(p, opts) {
     const rules = (p && p.rules) || [];
     const multi = rules.length > 1;
     let html = "";
+    if (p && p.resolvers_change && rules.some(ruleChanges)) {
+        html += '<div class="graceNote">More may change: ' + RESOLVERS_CHANGE_TEXT.charAt(0).toLowerCase() + RESOLVERS_CHANGE_TEXT.slice(1) + "</div>";
+    }
+    ((p && p.gone_rules) || []).forEach(id => {
+        html += '<div class="graceNote">' + escPrev(previewRuleName(id, o)) + " is no longer in Zoraxy: nothing changes there.</div>";
+    });
     rules.forEach(r => {
         const name = escPrev(previewRuleName(r.rule_id, o));
         const on = multi ? " on " + name : "";

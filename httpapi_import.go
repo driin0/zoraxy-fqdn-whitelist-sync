@@ -146,7 +146,7 @@ func (a *APIServer) handleImportPreview(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	_, results := a.Status.Snapshot()
-	p, err := a.Store.Preview(op, results, a.listRule)
+	p, err := a.Store.Preview(op, results, a.listForPreview)
 	if err != nil {
 		// The Op may have filled part of the report: none of it is returned.
 		writeChangeErr(w, err)

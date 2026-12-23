@@ -185,6 +185,9 @@ type ProviderStatus struct {
 	// the operator is checking whether their edit took effect. A bool, so the
 	// publish-by-reference contract on ReconcileResult is unaffected.
 	Blocked bool `json:"blocked"`
+	// fetched is the whole list last fetched, blocked prefixes included: what
+	// a preview of another never-authorise list is computed from.
+	fetched []string
 }
 
 // StaticStatus is how one static's outcome is reported to the UI. CIDR is the
@@ -703,6 +706,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			Prefixes: append([]string(nil), authorised...),
 			Error:    reported,
 			Blocked:  blocked,
+			fetched:  append([]string(nil), st.prefixes...),
 		}
 		if status.Name == "" {
 			status.Name = id

@@ -10217,3 +10217,30 @@ console.log("mixed " + R.renderSyncMessages([{text:"a note", fault:false}].conca
 		t.Errorf("a note took a fault's place: %s", mixed)
 	}
 }
+
+// Other DNS servers and rules gone from Zoraxy are said in the preview, and
+// neither lets it promise more than it knows.
+func TestPreviewSaysOtherServersAndGoneRules(t *testing.T) {
+	out := runPreviewScript(t, `const show = (l, p) => console.log(l + " " + P.renderPreview(p, {op: "import", ruleName: id => "<" + id + ">"}).replace(/\n/g, " "));
+const rule = {rule_id: "r", added: ["198.51.100.1/32"], removed: [], entries_after: 2};
+show("servers", {resolvers_change: true, no_whitelist_change: false, rules: [Object.assign({}, rule, {added: []})]});
+show("norules", {resolvers_change: true, no_whitelist_change: false, rules: []});
+show("more", {resolvers_change: true, no_whitelist_change: false, rules: [rule]});
+show("gone", {no_whitelist_change: true, rules: [], gone_rules: ["g"]});`)
+	lines := map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		k, v, _ := strings.Cut(l, " ")
+		lines[k] = v
+	}
+	for k, want := range map[string]string{
+		"servers": "The whitelist may change on the next cycle.", "norules": "The whitelist may change on the next cycle.",
+		"more": "More may change: the FQDNs will be looked up", "gone": "&lt;g&gt; is no longer in Zoraxy: nothing changes there.",
+	} {
+		if !strings.Contains(lines[k], want) {
+			t.Errorf("%s lacks %q:\n%s", k, want, lines[k])
+		}
+	}
+	if strings.Contains(lines["servers"]+lines["norules"], "stays the same") || !strings.Contains(lines["gone"], "No rule gains or loses an address.") {
+		t.Errorf("outcomes:\n%s", out)
+	}
+}

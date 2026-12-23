@@ -174,3 +174,39 @@ func TestForgetRuleDistrustsAListWithoutDefault(t *testing.T) {
 		}
 	}
 }
+
+// goneListing answers as Zoraxy does for a rule it no longer has.
+type goneListing struct{ gone string }
+
+func (g goneListing) ListWhitelistIP(id string) ([]WhitelistEntry, error) {
+	if id == g.gone {
+		return nil, errors.New("zoraxy api error: target access rule not exists")
+	}
+	return []WhitelistEntry{}, nil
+}
+func (g goneListing) ListWhitelistCountry(string) ([]WhitelistEntry, error) { return nil, nil }
+
+// A rule deleted in Zoraxy must not block the edits of the templates it still
+// names: it is reported apart. A listing that fails for a rule Zoraxy still
+// has, or cannot be asked about, stops the preview as before.
+func TestAGoneRuleDoesNotBlockTemplatePreviews(t *testing.T) {
+	form := url.Values{"op": {"source_add"}, "template_id": {"t_aaaaaaaaaa"}, "kind": {"static"}, "value": {"10.70.0.9"}}
+	api, _, l := forgetAPI(t, "r2")
+	api.Entries = goneListing{"gone"}
+	rec, _ := post(api.handlePreview, form)
+	var p Preview
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", rec.Code, rec.Body)
+	}
+	if !reflect.DeepEqual(p.GoneRules, []string{"gone"}) || len(p.Rules) != 1 || p.Rules[0].RuleID != "r2" || len(p.Rules[0].Added) != 1 {
+		t.Errorf("gone %v, rules %+v", p.GoneRules, p.Rules)
+	}
+	l.rules = append(l.rules, AccessRuleInfo{ID: "gone"})
+	if rec, _ = post(api.handlePreview, form); rec.Code != http.StatusBadGateway {
+		t.Errorf("listing failed for a rule Zoraxy has: %d %s", rec.Code, rec.Body)
+	}
+	l.rules, l.err = nil, errors.New("connection refused")
+	if rec, _ = post(api.handlePreview, form); rec.Code != http.StatusBadGateway {
+		t.Errorf("Zoraxy cannot be asked: %d %s", rec.Code, rec.Body)
+	}
+}
