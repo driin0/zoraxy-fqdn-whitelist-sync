@@ -117,15 +117,40 @@ function relabelNote(e) {
 // that source, and the owner's own (owner_via) when it is not but still wants
 // the address beside it (no relabel_to). Plain text.
 function viaText(e) {
-    if (!e || !e.managed || !e.wanted_by) return "";
+    const v = viaParts(e);
+    return v ? v.lead + v.paths.join(", ") : "";
+}
+
+// viaText's parts: the lead ("via " or "directly and via ") and the paths,
+// each "A → B" for a chain; null when there is nothing to say.
+function viaParts(e) {
+    if (!e || !e.managed || !e.wanted_by) return null;
     let via;
     if (e.owner === e.wanted_by) via = e.via || [];
     else if (!e.relabel_to) via = e.owner_via || [];
-    else return "";
+    else return null;
     const paths = via.filter(v => v !== "rule");
-    if (paths.length === 0) return "";
-    return (via.indexOf("rule") >= 0 ? "directly and via " : "via ") + paths.join(", ");
+    if (paths.length === 0) return null;
+    return { lead: via.indexOf("rule") >= 0 ? "directly and via " : "via ", paths: paths };
 }
+
+// viaText as HTML: each template on a path wears the template icon the
+// sidebar and the sources table use, the arrows kept. The icons are
+// aria-hidden and add no text, so the cell reads and copies as viaText.
+// Each icon is held to its name (srcStep, no wrap): a narrow column broke the
+// line between them, leaving the icon alone at a line's end.
+// The server joins a chain with " → " (entries.go), split here.
+const TEMPLATE_ICON = '<i class="violet clone outline icon" aria-hidden="true"></i>';
+function viaHTML(e) {
+    const v = viaParts(e);
+    if (!v) return "";
+    return escapeHTML(v.lead) + v.paths.map(p =>
+        String(p).split(" → ").map(step => '<span class="srcStep">' + TEMPLATE_ICON + escapeHTML(step) + "</span>").join(" → ")).join(", ");
+}
+
+// The icon of each kind of source, the sources table's (sources.js
+// SOURCE_ICON), aria-hidden.
+const OWNER_KIND_ICON = { fqdn: "globe", provider: "cloud", static: "map pin" };
 
 // The text a managed entry's comment adds to its marker ("fqdn-sync:<owner>
 // <note>"): the note, or "" when the comment is the bare marker. A comment
@@ -354,8 +379,9 @@ function renderEntriesFilter(counts, active) {
 
 // --- the table ------------------------------------------------------------------
 
-// Comes from: who the marker says owns the entry, with the template paths
-// beside it; a manual entry is tagged manual with its comment. Branch on
+// Comes from: who the marker says owns the entry, after its kind's icon, with
+// the template paths beside it, each template after its icon; a manual entry
+// is tagged manual with its comment. Branch on
 // managed, not on the owner string: a plugin-owned entry whose marker
 // carries no owner is still the plugin's, not a manual one.
 function comesFrom(e) {
@@ -364,10 +390,12 @@ function comesFrom(e) {
         return '<span class="ui basic mini label">manual</span>' +
             (c ? ' <span class="muted">“' + escapeHTML(c) + "”</span>" : "");
     }
-    let html = e.owner_kind === "static" ? "static address"
+    const who = e.owner_kind === "static" ? "static address"
         : e.owner ? escapeHTML(e.owner) : '<span class="muted">(no owner)</span>';
-    const via = viaText(e);
-    if (via) html += ' <span class="muted">' + escapeHTML(via) + "</span>";
+    let html = Object.prototype.hasOwnProperty.call(OWNER_KIND_ICON, e.owner_kind)
+        ? '<span class="srcStep"><i class="' + OWNER_KIND_ICON[e.owner_kind] + ' icon" aria-hidden="true"></i>' + who + "</span>" : who;
+    const via = viaHTML(e);
+    if (via) html += ' <span class="muted">' + via + "</span>";
     const note = commentNote(e);
     if (note) html += '<div class="graceNote">“' + escapeHTML(note) + "”</div>";
     return html + relabelNote(e);
@@ -379,6 +407,30 @@ function comesFrom(e) {
 // static says why (not_candidate) in place of the generic line. On a row to
 // review it is drawn in the row's own ink: the secondary grey measures 3.82:1
 // on the dark theme's amber tint, under 4.5.
+// The owner dot before an entry's address: filled for an entry the plugin
+// manages, a dashed ring for a manual entry that can be adopted (the row
+// offers Adopt: plain, its address already a static, or as a new static, the
+// rows the selection column can select), an empty spacer of
+// the same size for any other manual entry, so the addresses line up. The
+// dot is decorative; the hidden text says the same in words, and Comes from
+// names the owner. Literals only: nothing from the entry reaches it.
+function entryAdoptable(e) {
+    const a = entryActions(e);
+    return a.adopt || a.adoptNew;
+}
+
+function ownerDotHTML(e) {
+    if (e && e.managed) return '<span class="ownerDot ownerManaged" aria-hidden="true"></span>';
+    if (entryAdoptable(e)) return '<span class="ownerDot ownerAdoptable" aria-hidden="true"></span>';
+    return '<span class="ownerDot" aria-hidden="true"></span>';
+}
+
+function ownerDotText(e) {
+    if (e && e.managed) return '<span class="srOnly"> (managed by the plugin)</span>';
+    if (entryAdoptable(e)) return '<span class="srOnly"> (can be adopted)</span>';
+    return "";
+}
+
 function entryRow(e, view, picked, busy, row) {
     let findings = (e.findings || []).map(f => "<div>" + findingText(f, view) + "</div>").join("");
     if (!e.managed && e.not_candidate) {
@@ -390,8 +442,8 @@ function entryRow(e, view, picked, busy, row) {
     const notes = '<div class="entryNotes"><div>' + findings + "</div>" + entryActionButtons(e, busy) + "</div>";
     const r = row || { selectable: entryActions(e).adoptNew };
     const cell = entSelFn("selCellHTML")("entries", e.ip, r.selectable, picked.has(e.ip), e.ip, r.reason);
-    return "<tr" + (entryToReview(e) ? ' class="toReview"' : "") + ">" + cell + '<td class="mono">' + escapeHTML(e.ip) +
-        "</td><td>" + comesFrom(e) + "</td><td>" + notes + "</td></tr>";
+    return "<tr" + (entryToReview(e) ? ' class="toReview"' : "") + ">" + cell + '<td class="mono">' + ownerDotHTML(e) + escapeHTML(e.ip) +
+        ownerDotText(e) + "</td><td>" + comesFrom(e) + "</td><td>" + notes + "</td></tr>";
 }
 
 // The tab's content. opts.filter is the filter chosen (default all);
@@ -530,8 +582,8 @@ function renderEntriesError(message) {
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-        renderEntries, renderEntriesError, renderEntriesLoading, entryActions, adoptSelection, adoptDuplicateSpellings, adoptRemoveParam, plainAdoptParams, entriesSelRows, entriesSelNormalise, entriesSelKeys,
+        renderEntries, renderEntriesError, renderEntriesLoading, comesFrom, entryActions, adoptSelection, adoptDuplicateSpellings, adoptRemoveParam, plainAdoptParams, entriesSelRows, entriesSelNormalise, entriesSelKeys,
         entryToReview, entriesToReviewCount, entriesFilterCounts, filterEntries, entriesRuleFor, entriesFetchOnRender, entriesAnswerApplies,
-        adoptStoredForms, adoptPreviewBusy, entriesKeepOnFailure, countryName,
+        adoptStoredForms, adoptPreviewBusy, entriesKeepOnFailure, countryName, ownerDotHTML,
     };
 }

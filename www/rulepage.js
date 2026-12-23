@@ -213,13 +213,13 @@ function renderRuleHeading(name, ruleId, summary, messages) {
 // once the entries view has said and only when there is something to review.
 function renderRuleTabs(ruleId, tab, sources, toReview) {
     const tabLink = (t, label, count, color) => {
-        const active = (tab || null) === t;
+        const active = (tab === "whitelist" ? "whitelist" : "sources") === t;
         return '<a class="item' + (active ? " active" : "") + '" role="tab" aria-selected="' + active + '" href="' +
-            rpEsc(rpHref({ kind: "rule", id: ruleId, tab: t })) + '" data-focus="tab:' + (t || "sources") + '">' + label +
+            rpEsc(rpHref({ kind: "rule", id: ruleId, tab: t })) + '" data-focus="tab:' + t + '">' + label +
             (count == null ? "" : ' <span class="ui mini ' + (color ? color + " " : "") + 'label">' + rpEsc(count) + "</span>") + "</a>";
     };
     return '<div class="ui secondary pointing menu ruleTabs" role="tablist">' +
-        tabLink(null, "Sources", sources, null) +
+        tabLink("sources", "Sources", sources, null) +
         tabLink("whitelist", "Effective whitelist", toReview > 0 ? toReview : null, "orange") +
         "</div>";
 }

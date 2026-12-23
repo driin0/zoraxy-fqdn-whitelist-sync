@@ -144,10 +144,13 @@ kept in the address, so a reload stays where it was.
 
 The dot is the state of the rule's sources and nothing else: green when they
 are all synced, amber while one is degraded (grace, stale, blocked, removals
-suspended), red when one failed, a hollow grey ring when the only thing wrong
-is a device its DDNS reports offline — an expected state, not a fault — and
-a filled grey dot, pending, until the rule's sources have been checked for the
-first time. Entries to tidy up (a manual duplicate, a removal pending) are not
+suspended), red when one failed, and a filled grey dot, pending, until the
+rule's sources have been checked for the first time. A device its DDNS reports
+offline is an expected state, not a fault: its own row keeps a hollow grey
+ring and the rule's header counts it, but the rule's dot stays green. The dot
+is a hollow grey ring only when every source of the rule, its own and its
+templates', is offline. A template's row in the sources table aggregates its
+sources the same way. Entries to tidy up (a manual duplicate, a removal pending) are not
 faults: they are counted on the rule's own page, never in the dot. Below 760 px of width the
 sidebar becomes a Rules / Templates / Settings switcher above the page.
 

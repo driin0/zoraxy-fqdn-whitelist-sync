@@ -177,12 +177,14 @@ function cpPlural(n, one, many) { return n + " " + (n === 1 ? one : many); }
 // The templates the dialog's picker offers ([{value, text}]). Add: every
 // template but the owner itself (selfId, a template owner's id). Move: only
 // those the owner reaches, at any depth, so its effective sources stay the
-// same. Both end with New template….
+// same. Both end with New template…, after a divider. The icons are the
+// sidebar's: the violet template icon, and the plus of its New template.
 function templatePickerChoices(mode, owner, selfId, templates) {
     const list = mode === "move"
         ? cpReachedBy(owner, templates, selfId)
         : (templates || []).filter(t => t.id !== selfId).map(t => ({ id: t.id, name: t.name }));
-    return list.map(t => ({ value: t.id, text: t.name })).concat([{ value: NEW_TEMPLATE_VALUE, text: "New template…" }]);
+    return list.map(t => ({ value: t.id, text: t.name, icon: "violet clone outline" }))
+        .concat([{ value: NEW_TEMPLATE_VALUE, text: "New template…", icon: "add", divider: true }]);
 }
 
 // The refs the routes take from the dialog's sources ([{kind, value}]).

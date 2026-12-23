@@ -33,8 +33,12 @@ const seEsc = s => (seNode ? require("./html.js").esc : esc)(s);
 // Room left between an open menu and the edge of the visible band.
 const SELECT_MENU_MARGIN = 8;
 
-// selectHTML({id, cls, focus, label, withLabel, options: [{value, text}],
-// value, placeholder, disabled}): the dropdown's HTML. The hidden input
+// selectHTML({id, cls, focus, label, withLabel, options: [{value, text, icon,
+// divider}], value, placeholder, disabled}): the dropdown's HTML. An option's
+// icon (Semantic icon classes, without "icon") is drawn aria-hidden before
+// its text, in the menu and in the closed box when it is the value; divider
+// draws a menu divider before it, outside the items, so the keyboard and the
+// item ids skip it. The hidden input
 // carries id and class, so a reader's $("#id").val() / $(".cls").val() keeps
 // working and its change event bubbles to delegated handlers. The focusable
 // box carries data-focus (drawKeepingFocus finds it again after a redraw).
@@ -60,11 +64,17 @@ function selectHTML(o) {
         '<input type="hidden" id="' + seEsc(id) + '" class="' + seEsc(o.cls) + '" value="' + seEsc(cur ? value : "") + '"' +
         (off ? " disabled" : "") + ">" +
         '<i class="dropdown icon"></i>' +
-        (cur ? '<div class="text">' + seEsc(cur.text) + "</div>"
+        (cur ? '<div class="text">' + selectOptionHTML(cur) + "</div>"
             : '<div class="default text">' + seEsc(o.placeholder || "") + "</div>") +
         '<div class="menu" role="listbox" id="' + seEsc(id + "Menu") + '">' + opts.map((x, i) =>
+            (x.divider ? '<div class="divider" aria-hidden="true"></div>' : "") +
             '<div class="item' + (x === cur ? " active selected" : "") + '" id="' + seEsc(id + "Opt" + i) + '"' +
-            ' data-value="' + seEsc(x.value) + '" role="option">' + seEsc(x.text) + "</div>").join("") + "</div></div>";
+            ' data-value="' + seEsc(x.value) + '" role="option">' + selectOptionHTML(x) + "</div>").join("") + "</div></div>";
+}
+
+// An option's content: its icon, if any, then its text, escaped.
+function selectOptionHTML(x) {
+    return (x.icon ? '<i class="' + seEsc(x.icon) + ' icon" aria-hidden="true"></i>' : "") + seEsc(x.text);
 }
 
 // The raw value of a pick. Semantic writes the input escaped (a " becomes

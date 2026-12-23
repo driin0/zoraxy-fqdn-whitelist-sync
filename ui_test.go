@@ -458,7 +458,7 @@ func runEntriesScript(t *testing.T, body string) string {
 		}
 		t.Skipf("node not installed: %v", err)
 	}
-	script := `const { renderEntries, renderEntriesError, renderEntriesLoading } = require("./www/entries.js");
+	script := `const { renderEntries, renderEntriesError, renderEntriesLoading, comesFrom } = require("./www/entries.js");
 ` + body
 	cmd := exec.Command("node", "-e", script)
 	var stderr bytes.Buffer
@@ -1079,7 +1079,9 @@ console.log(renderEntries({rule_id:"r", analysed:true, incomplete:false, countri
   entries:[{ip:"203.0.113.7/32", canonical:"203.0.113.7/32", comment:"", managed:true, owner:"static", owner_kind:"static",
             wanted_by:"static", via:["Lavoro → Lavoro Amm"], findings:[]}]}));`)
 	// The owner wants it, so the path sits beside it in Comes from.
-	if !strings.Contains(out, `static address <span class="muted">via Lavoro → Lavoro Amm</span>`) {
+	want := `<span class="srcStep"><i class="map pin icon" aria-hidden="true"></i>static address</span> <span class="muted">via ` +
+		`<span class="srcStep">` + templateStepIcon + `Lavoro</span> → <span class="srcStep">` + templateStepIcon + `Lavoro Amm</span></span>`
+	if !strings.Contains(out, want) {
 		t.Errorf("template path not shown:\n%s", out)
 	}
 	if strings.Contains(out, "wanted by") {
@@ -1388,10 +1390,186 @@ func funcBodyOfHandler(t *testing.T, src, sel string) string {
 
 // --- navigation sidebar and routing (www/nav.js) ----------------
 
+// The legend: a "?" beside the sidebar's Rules heading, in the full sidebar
+// and the compact switcher alike (both draw renderRuleItems), opens the
+// panel's dialog with what every dot means: the five rule states through
+// dotHTML, so they look exactly like the sidebar's, and the effective
+// whitelist's owner marks through entries.js ownerDotHTML. Only Close.
+func TestDotLegend(t *testing.T) {
+	out := runNavScript(t, `
+const E = require("./www/entries.js");
+const model = {rules:[{id:"r", name:"R", dot:"green", count:1}], idle:[], templates:[]};
+console.log("ITEMS " + N.renderRuleItems(model, {kind:"rule", id:"r"}, false));
+console.log("EMPTY " + N.renderRuleItems({rules:[], idle:[], templates:[]}, null, false));
+console.log("LEGEND " + N.renderDotLegend());
+console.log("DOTS " + ["green", "amber", "red", "offline", "pending"].map(N.dotHTML).join("|"));
+console.log("OWNER " + [E.ownerDotHTML({managed:true}), E.ownerDotHTML({managed:false, canonical:"192.0.2.1", static_candidate:true}), E.ownerDotHTML({managed:false})].join("|"));`)
+	line := func(tag string) string {
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, tag+" ") {
+				return strings.TrimPrefix(l, tag+" ")
+			}
+		}
+		t.Fatalf("no %s line:\n%s", tag, out)
+		return ""
+	}
+	btn := `<button type="button" class="ui basic icon button navLegendBtn" aria-label="What the dots mean" title="What the dots mean" data-focus="nav:legend"><i class="question circle outline icon"></i></button>`
+	for _, tag := range []string{"ITEMS", "EMPTY"} {
+		if !strings.Contains(line(tag), `<div class="header item navRulesHeader"><span class="navName">Rules</span>`+btn+"</div>") {
+			t.Errorf("%s: the Rules heading has no legend button:\n%s", tag, line(tag))
+		}
+	}
+	legend := line("LEGEND")
+	// The five rule states, in this order, each with the sidebar's own dot.
+	dots := strings.Split(line("DOTS"), "|")
+	words := []string{
+		"green — ok", "every source ok, or some only offline",
+		"amber — degraded, still authorised", "an FQDN in its DNS grace window, a provider on its previous ranges, a static or range on the never-authorise list, removals suspended",
+		"red — error", "the rule&#39;s whitelist could not be read, an FQDN failing outside its grace, a provider failed with no ranges to fall back on, a static that cannot be read",
+		"hollow grey — offline", "every source is offline (devices switched off; an expected state)",
+		"filled grey — pending", "no cycle has checked the rule&#39;s sources yet, or the rule has no sources",
+	}
+	at := 0
+	for i, d := range dots {
+		j := strings.Index(legend[at:], d)
+		if j < 0 {
+			t.Fatalf("the legend lacks dot %d (%s) in order:\n%s", i, d, legend)
+		}
+		at += j
+		for _, w := range words[2*i : 2*i+2] {
+			k := strings.Index(legend[at:], w)
+			if k < 0 {
+				t.Errorf("the legend lacks %q after its dot:\n%s", w, legend)
+				continue
+			}
+			at += k
+		}
+	}
+	for _, w := range []string{
+		"Rules", "The state of a rule&#39;s sources only", "manual entries and duplicates never colour it",
+		"the worst state wins: red, amber, green, pending; an offline device leaves it green, and only a rule whose every source is offline is grey", "Effective whitelist",
+	} {
+		if !strings.Contains(legend, w) {
+			t.Errorf("the legend lacks %q:\n%s", w, legend)
+		}
+	}
+	// The owner marks, drawn exactly as the entries draw them.
+	owner := strings.Split(line("OWNER"), "|")
+	for i, w := range []string{"managed by the plugin", "a manual entry that can be adopted", "a manual entry the plugin leaves alone"} {
+		j := strings.Index(legend, owner[i])
+		if j < 0 || !strings.Contains(legend[j:], w) {
+			t.Errorf("the legend lacks owner mark %s with %q:\n%s", owner[i], w, legend)
+		}
+	}
+	// Wiring: the button opens the dialog with the legend, Close only.
+	r, _ := content.ReadFile("www/router.js")
+	if !strings.Contains(string(r), `$("#navRules").on("click", ".navLegendBtn", function () {
+        openDialog("What the dots mean", renderDotLegend(), null, null);`) {
+		t.Error("router.js does not open the legend in the dialog from .navLegendBtn")
+	}
+	// A 32 x 32 px target, and the owner marks painted in the dialog too.
+	b, _ := content.ReadFile("www/index.html")
+	css := string(b)
+	for _, want := range []string{
+		".fqdnSidebar .ui.menu .header.item > .navLegendBtn.ui.button { min-width: 32px; height: 32px; ",
+		`html body .ui.segment.fqdnDialog[role="dialog"] .ownerDot.ownerManaged`,
+		`html body .ui.segment.fqdnDialog[role="dialog"] .ownerDot.ownerAdoptable`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("index.html CSS lacks %q", want)
+		}
+	}
+}
+
 func runNavScript(t *testing.T, body string) string {
 	t.Helper()
 	return runNodeScript(t, `const N = require("./www/nav.js");
 `+body)
+}
+
+// A rule opens on the tab last used for it, remembered in the browser
+// (localStorage "fqdnSync.ruleTab", rule id -> "sources" | "whitelist"). An
+// explicit tab in the route always wins and is remembered; a route without
+// one takes the remembered tab, Sources the first time. A storage that is
+// missing, throws or holds garbage falls back to Sources and never breaks
+// the page. Rules that no longer exist are pruned. Nothing here switches tab
+// on its own because of state.
+func TestRuleTabRemembered(t *testing.T) {
+	out := runNavScript(t, `
+const mem = () => { const d = {}; return { d, getItem: k => (k in d ? d[k] : null), setItem: (k, v) => { d[k] = String(v); } }; };
+const s = mem();
+const show = (tag, v) => console.log(tag + " " + JSON.stringify(v));
+show("first", N.ruleRouteWithTab({kind:"rule", id:"a", tab:null}, s));
+show("explicit-wl", N.ruleRouteWithTab({kind:"rule", id:"a", tab:"whitelist"}, s));
+show("stored", s.d["fqdnSync.ruleTab"]);
+show("implicit-after-wl", N.ruleRouteWithTab({kind:"rule", id:"a", tab:null}, s));
+show("other-rule", N.ruleRouteWithTab({kind:"rule", id:"b", tab:null}, s));
+show("explicit-src", N.ruleRouteWithTab({kind:"rule", id:"a", tab:"sources"}, s));
+show("implicit-after-src", N.ruleRouteWithTab({kind:"rule", id:"a", tab:null}, s));
+show("explicit-wins", N.ruleRouteWithTab({kind:"rule", id:"a", tab:"sources"}, s));
+show("tpl", N.ruleRouteWithTab({kind:"template", id:"t"}, s));
+show("empty", N.ruleRouteWithTab({kind:"rule", id:null, tab:null}, s));
+N.ruleRouteWithTab({kind:"rule", id:"__proto__", tab:"whitelist"}, s);
+show("proto", [N.ruleRouteWithTab({kind:"rule", id:"__proto__", tab:null}, s), N.rememberedRuleTab(s, "constructor")]);
+N.ruleRouteWithTab({kind:"rule", id:"gone", tab:"whitelist"}, s);
+N.ruleRouteWithTab({kind:"rule", id:"b", tab:"whitelist"}, s);
+N.pruneRuleTabs(s, ["a", "b"]);
+show("pruned", JSON.parse(s.d["fqdnSync.ruleTab"]));
+const thrower = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); } };
+show("throwing", N.ruleRouteWithTab({kind:"rule", id:"a", tab:"whitelist"}, thrower));
+show("throwing-implicit", N.ruleRouteWithTab({kind:"rule", id:"a", tab:null}, thrower));
+N.pruneRuleTabs(thrower, ["a"]);
+show("missing", [N.ruleRouteWithTab({kind:"rule", id:"a", tab:null}, null), N.ruleRouteWithTab({kind:"rule", id:"a", tab:null}, undefined)]);
+const junk = mem(); junk.d["fqdnSync.ruleTab"] = "{not json";
+show("junk", N.ruleRouteWithTab({kind:"rule", id:"a", tab:null}, junk));
+junk.d["fqdnSync.ruleTab"] = JSON.stringify({a:"evil"});
+show("junk-value", N.ruleRouteWithTab({kind:"rule", id:"a", tab:null}, junk));
+junk.d["fqdnSync.ruleTab"] = "[1,2]";
+show("junk-array", N.ruleRouteWithTab({kind:"rule", id:"a", tab:null}, junk));
+console.log("parse " + JSON.stringify(N.parseRoute("#rule/a/sources")) + " " + N.routeHref({kind:"rule", id:"a", tab:"sources"}));`)
+	for _, want := range []string{
+		`first {"kind":"rule","id":"a","tab":null}`,
+		`explicit-wl {"kind":"rule","id":"a","tab":"whitelist"}`,
+		`stored "{\"a\":\"whitelist\"}"`,
+		`implicit-after-wl {"kind":"rule","id":"a","tab":"whitelist"}`,
+		`other-rule {"kind":"rule","id":"b","tab":null}`,
+		`explicit-src {"kind":"rule","id":"a","tab":"sources"}`,
+		`implicit-after-src {"kind":"rule","id":"a","tab":null}`,
+		`explicit-wins {"kind":"rule","id":"a","tab":"sources"}`,
+		`tpl {"kind":"template","id":"t"}`,
+		`empty {"kind":"rule","id":null,"tab":null}`,
+		`proto [{"kind":"rule","id":"__proto__","tab":"whitelist"},"sources"]`,
+		`pruned {"a":"sources","b":"whitelist"}`,
+		`throwing {"kind":"rule","id":"a","tab":"whitelist"}`,
+		`throwing-implicit {"kind":"rule","id":"a","tab":null}`,
+		`missing [{"kind":"rule","id":"a","tab":null},{"kind":"rule","id":"a","tab":null}]`,
+		`junk {"kind":"rule","id":"a","tab":null}`,
+		`junk-value {"kind":"rule","id":"a","tab":null}`,
+		`junk-array {"kind":"rule","id":"a","tab":null}`,
+		`parse {"kind":"rule","id":"a","tab":"sources"} #rule/a/sources`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("remembered tab lacks %q:\n%s", want, out)
+		}
+	}
+	// Wiring: syncRoute applies the remembered tab (and rewrites the hash to
+	// match, without a history entry), the nav prunes once the rules are
+	// known, and the browser's storage is reached through a guard.
+	r, _ := content.ReadFile("www/router.js")
+	router := string(r)
+	sync := funcBody(t, router, "syncRoute")
+	if !strings.Contains(sync, "ruleRouteWithTab(route, panelStorage())") {
+		t.Errorf("syncRoute does not apply the remembered tab:\n%s", sync)
+	}
+	if strings.Index(sync, "ruleRouteWithTab(") > strings.Index(sync, "history.replaceState") {
+		t.Errorf("syncRoute rewrites the hash before the remembered tab is applied:\n%s", sync)
+	}
+	if !strings.Contains(funcBody(t, router, "renderNav"), "pruneRuleTabs(panelStorage(), ") {
+		t.Error("renderNav does not prune the remembered tabs of rules that are gone")
+	}
+	if !strings.Contains(funcBody(t, router, "panelStorage"), "try {") {
+		t.Error("panelStorage reaches localStorage without a guard")
+	}
 }
 
 // The route lives in location.hash so a reload stays in place. Ids are
@@ -1442,8 +1620,11 @@ console.log("fb-nothing " + r(null, {rules:[], idle:[], templates:[]}));`)
 }
 
 // The sidebar dot is the state of a rule's sources, worst first: red, amber,
-// grey hollow (offline — expected, not a fault), green, grey (no result yet).
-// One case per row, then precedence when several apply.
+// green, grey (no result yet). A device its DDNS reports offline is an
+// expected state, not a fault: it leaves the dot green beside any source
+// that is ok, and the dot is a hollow grey ring only when every source of
+// the rule, its own and its templates', is offline. One case per row, then
+// precedence when several apply.
 func TestNavRuleDotFromResult(t *testing.T) {
 	out := runNavScript(t, `
 const cfg = {rule_id:"r", fqdns:["a.example"]};
@@ -1467,19 +1648,31 @@ const cases = {
   "provider-failed-over-grace": [{RuleID:"r", Grace:{"a":"1m"}, Providers:[{id:"cf", error:"e"}]}, cfg],
   "amber-over-offline": [{RuleID:"r", IncompleteReason:"x", Offline:{"b":["192.0.2.1"]}}, cfg],
   "stale-over-offline": [{RuleID:"r", Offline:{"b":["192.0.2.1"]}, Providers:[{id:"cf", error:"e", prefixes:["1.0.0.0/24"]}]}, cfg],
+  "offline-beside-ok": [{RuleID:"r", Resolved:{"a.example":["1.2.3.4"], "b.example":[]}, Offline:{"b.example":["192.0.2.1"]}}, {rule_id:"r", fqdns:["a.example", "b.example"]}],
+  "all-fqdns-offline": [{RuleID:"r", Resolved:{"a.example":[], "b.example":[]}, Offline:{"a.example":["192.0.2.1"], "b.example":["0.0.0.0"]}}, {rule_id:"r", fqdns:["a.example", "b.example"]}],
+  "offline-and-error": [{RuleID:"r", Resolved:{"a.example":[]}, Offline:{"a.example":["192.0.2.1"]}, Errors:["boom"]}, cfg],
+  "offline-and-grace": [{RuleID:"r", Resolved:{"a.example":[], "g.example":["5.5.5.5"]}, Offline:{"a.example":["192.0.2.1"]}, Grace:{"g.example":"4m"}}, cfg],
+  "tpl-offline-beside-own-static": [{RuleID:"r", Resolved:{"t.example":[]}, Offline:{"t.example":["192.0.2.1"]}, Statics:[{cidr:"10.0.0.1/32"}]}, {rule_id:"r", templates:["t1"], static:[{cidr:"10.0.0.1/32"}]}],
+  "offline-beside-provider": [{RuleID:"r", Resolved:{"a.example":[]}, Offline:{"a.example":["192.0.2.1"]}, Providers:[{id:"cf", prefixes:["1.0.0.0/24"]}]}, cfg],
 };
 Object.keys(cases).forEach(k => console.log(k + "=" + N.ruleDotFromResult(cases[k][0], cases[k][1])));
 console.log("severity=" + JSON.stringify(N.SEVERITY));
 console.log("worst-words=" + N.worstState(["ok", "offline", "stale", "pending"]));
 console.log("worst-red=" + N.worstState(["grace", "failed", "ok"]));
 console.log("worst-dots=" + N.worstState(["green", "amber"]));
-console.log("worst-empty=" + N.worstState([]));`)
+console.log("worst-empty=" + N.worstState([]));
+[["ok", "offline"], ["offline", "offline"], ["offline", "stale"], ["offline", "failed"], ["offline", "pending"], ["green", "offline"], []]
+  .forEach(l => console.log("agg " + l.join("+") + "=" + N.aggregateState(l)));`)
 	for _, want := range []string{
 		"pending=pending", "no-sources=pending", "green=green",
 		"listfailed=red", "errors=red", "provider-failed=red",
 		"incomplete=amber", "grace=amber", "provider-stale=amber", "provider-blocked=amber", "static-blocked=amber",
 		"offline=offline", "empty-maps=green", "template-only=green",
 		"red-over-amber-offline=red", "provider-failed-over-grace=red", "amber-over-offline=amber", "stale-over-offline=amber",
+		"offline-beside-ok=green", "all-fqdns-offline=offline", "offline-and-error=red", "offline-and-grace=amber",
+		"tpl-offline-beside-own-static=green", "offline-beside-provider=green",
+		"agg ok+offline=ok", "agg offline+offline=offline", "agg offline+stale=stale", "agg offline+failed=failed",
+		"agg offline+pending=pending", "agg green+offline=green", "agg =null",
 		`severity=["red","amber","offline","green","pending"]`,
 		"worst-words=stale", "worst-red=failed", "worst-dots=amber", "worst-empty=null",
 	} {
@@ -1986,7 +2179,7 @@ console.log(R.renderPageHeading("Template", evil, ""));`)
 	if strings.Contains(out, "<img") {
 		t.Errorf("an unescaped name reached the header:\n%s", out)
 	}
-	for _, want := range []string{"&lt;img src=x onerror=alert(1)&gt;", `href="#rule/r%22%3C1%3E/whitelist"`, `href="#rule/r%22%3C1%3E"`} {
+	for _, want := range []string{"&lt;img src=x onerror=alert(1)&gt;", `href="#rule/r%22%3C1%3E/whitelist"`, `href="#rule/r%22%3C1%3E/sources"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("header lacks %q:\n%s", want, out)
 		}
@@ -1999,12 +2192,17 @@ console.log(R.renderPageHeading("Template", evil, ""));`)
 func TestRulePageTabsFollowTheRoute(t *testing.T) {
 	out := runRulePageScript(t, `
 console.log("src " + R.renderRuleTabs("r", null, 5, null));
-console.log("wl " + R.renderRuleTabs("r", "whitelist", 5, 2));`)
+console.log("wl " + R.renderRuleTabs("r", "whitelist", 5, 2));
+console.log("explicit " + R.renderRuleTabs("r", "sources", 5, null));`)
 	lines := strings.Split(out, "\n")
 	src, wl := lines[0], lines[1]
+	// An explicit Sources route draws what the implicit one draws.
+	if strings.TrimPrefix(lines[2], "explicit ") != strings.TrimPrefix(src, "src ") {
+		t.Errorf("#rule/r/sources draws differently from #rule/r:\n%s\n%s", lines[2], src)
+	}
 	for _, want := range []string{
 		`class="ui secondary pointing menu ruleTabs"`, `role="tablist"`,
-		`class="item active" role="tab" aria-selected="true" href="#rule/r" data-focus="tab:sources">Sources`,
+		`class="item active" role="tab" aria-selected="true" href="#rule/r/sources" data-focus="tab:sources">Sources`,
 		`class="item" role="tab" aria-selected="false" href="#rule/r/whitelist" data-focus="tab:whitelist">Effective whitelist`,
 		`>5<`,
 	} {
@@ -2016,7 +2214,7 @@ console.log("wl " + R.renderRuleTabs("r", "whitelist", 5, 2));`)
 		t.Errorf("the whitelist tab shows a count before it is known:\n%s", src)
 	}
 	for _, want := range []string{
-		`class="item" role="tab" aria-selected="false" href="#rule/r" data-focus="tab:sources">Sources`,
+		`class="item" role="tab" aria-selected="false" href="#rule/r/sources" data-focus="tab:sources">Sources`,
 		`class="item active" role="tab" aria-selected="true" href="#rule/r/whitelist" data-focus="tab:whitelist">Effective whitelist`,
 		`>2<`,
 	} {
@@ -2088,6 +2286,109 @@ func TestRulePageHasOneAddField(t *testing.T) {
 	// noteFieldAfterInput decides through noteEnabled (TestSourceNoteFieldFollowsTheInput).
 	if !strings.Contains(funcBodyOfHandler(t, appJS(t), `"#sourceInput"`), "noteFieldAfterInput(") {
 		t.Error("wiring: the note is not enabled through noteFieldAfterInput")
+	}
+}
+
+// The add row: the input, the note and Add are one joined group, so Add reads
+// as the field's own button; then a muted "or" and the attach picker, the
+// alternative. The ids, and so the handlers and focus, are unchanged.
+func TestAddRowGroupsTheFieldAndOffersThePickerAsAnAlternative(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatalf("reading embedded index.html: %v", err)
+	}
+	page := string(b)
+	// Markup order: the group wraps the three, then "or", then the picker.
+	start := strings.Index(page, `<div class="addLine">`)
+	if start < 0 {
+		t.Fatal("index.html has no .addLine")
+	}
+	line := page[start:]
+	line = line[:strings.Index(line, `<p class="muted addHint">`)]
+	re := regexp.MustCompile(`(?s)<div class="addGroup">\s*<input [^>]*id="sourceInput"[^>]*>\s*<input [^>]*id="sourceNoteInput"[^>]*>\s*<button [^>]*id="addSourceBtn"[^>]*>Add</button>\s*</div>\s*(?:<!--.*?-->\s*)*<div class="addOr muted">or</div>\s*(?:<!--.*?-->\s*)*<div [^>]*id="attachSelect"`)
+	if !re.MatchString(line) {
+		t.Errorf("the add row is not group(sourceInput, sourceNoteInput, addSourceBtn), or, attachSelect:\n%s", line)
+	}
+	css := page[:strings.Index(page, "</style>")]
+	for _, want := range []string{
+		// the borders meet: inner corners square, the middle field and the
+		// button pulled over the neighbour's border
+		"html body .ui.form .addGroup > #sourceInput { border-top-right-radius: 0; border-bottom-right-radius: 0; }",
+		"html body .ui.form .addGroup > #sourceNoteInput { border-radius: 0; margin-left: -1px; }",
+		"html body .ui.form .addGroup > #addSourceBtn { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; }",
+		".addLine > .addGroup { display: flex; gap: 0; ",
+		".addGroup > #sourceInput { flex: 3 1 14em; min-width: 0; }",
+		".addGroup > #sourceNoteInput { flex: 2 1 9em; min-width: 0; }",
+		// the gap before "or" is wider than the group's (none)
+		".addLine > .addOr { align-self: center; flex: 0 0 auto; margin: 0 0.5em; }",
+		// a narrow frame: the group takes the line, "or" and the picker wrap
+		"@media (max-width: 700px) { .addLine > .addGroup { flex-basis: 100%; } .addLine > .addOr { margin: 0 0.5em 0 0; } }",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("index.html CSS lacks %q", want)
+		}
+	}
+	// Ids, and so the handlers, unchanged.
+	app := appJS(t)
+	for _, h := range []string{`"#addSourceBtn"`, `"#sourceInput"`} {
+		if funcBodyOfHandler(t, app, h) == "" {
+			t.Errorf("no handler on %s", h)
+		}
+	}
+}
+
+// A button in a table row adds no height to a one-line row and sits on its
+// first text line. Measured on v3.3.5: Semantic's mini button drew 28.3 px
+// (30.3 dark) in a 20 px line, growing a one-line whitelist row from 41 to
+// 43.3 px (45.3 dark) with Adopt or Release, and the ⋯, held at 32 x 32 px
+// by negative margins, drew a box a line and a half tall. Now every mini
+// button in a table cell draws 22 px, border included, with -1 px margins:
+// a 20 px margin box, the line's. The target stays at least 32 x 32 px as an
+// ::after outside the flow (6 px over and under, 2 px either side of the
+// padding box: 34 light, 32 dark, where darktheme.css adds a border).
+func TestRowButtonsKeepRowsCompact(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatalf("reading embedded index.html: %v", err)
+	}
+	css := string(b)
+	css = css[:strings.Index(css, "</style>")]
+	const cell = "html body .ui.table > tbody > tr > td .ui.mini"
+	for _, want := range []string{
+		cell + ".button { display: inline-flex; align-items: center; justify-content: center; gap: 0.4em; box-sizing: border-box; " +
+			"height: 22px; min-height: 0; padding: 0 8px; margin-top: -1px; margin-bottom: -1px; line-height: 1; vertical-align: top; position: relative; }",
+		cell + ".icon.button { min-width: 30px; padding: 0 6px; }",
+		cell + ".button > .icon { margin: 0; height: auto; line-height: 1; }",
+		// The hit area: out of flow, so it moves nothing.
+		cell + `.button:not(.loading)::after { content: ""; position: absolute; top: -6px; right: -2px; bottom: -6px; left: -2px; }`,
+		// The rules that pinned a vertical margin or padding of their own
+		// leave it to the one above.
+		"body .ui.table .entryNotes > .entryActions > .ui.button { margin-left: 0; margin-right: 0; }",
+		"body .ui.table .tplToggle.ui.button { margin-left: 0; margin-right: 0.4em; box-shadow: none; }",
+		// The compact whitelist pads its cells 7 px: its box drops less.
+		".ui.compact.table .selHit { padding-top: 7.5px; }",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("index.html CSS lacks %q", want)
+		}
+	}
+	for _, gone := range []string{"height: 32px; padding: 0 0.6em; margin: -6px 0;", "box-shadow: none; padding: 0.3em;", "padding: 0.3em; box-shadow: none;"} {
+		if strings.Contains(css, gone) {
+			t.Errorf("index.html CSS still carries the old row-button sizing %q", gone)
+		}
+	}
+	// Every button the tables draw in a row is a mini one, the rule's scope:
+	// the ⋯, Adopt and Release, a note's Save and Cancel, the caret.
+	for file, marks := range map[string][]string{
+		"www/sources.js": {`"ui icon basic mini floating dropdown button rowMenu"`, `"ui mini basic button noteSave"`, `"ui mini basic button noteCancel"`, `"ui mini basic icon button tplToggle"`},
+		"www/entries.js": {`"ui basic mini button adoptBtn"`, `"ui basic mini button releaseBtn"`, `"ui basic mini button adoptNewBtn"`},
+	} {
+		src, _ := content.ReadFile(file)
+		for _, m := range marks {
+			if !strings.Contains(string(src), m) {
+				t.Errorf("%s no longer draws %s as a mini button", file, m)
+			}
+		}
 	}
 }
 
@@ -2177,6 +2478,7 @@ const templates = [
   {id:"ok", name:"Ok", fqdns:["ok.example"]},
   {id:"grace", name:"Grace", fqdns:["ok.example", "grace.example"]},
   {id:"off", name:"Off", fqdns:["ok.example", "off.example"]},
+  {id:"alloff", name:"All off", fqdns:["off.example"]},
   {id:"red", name:"Red", fqdns:["off.example", "grace.example"], providers:["p_failed"]},
   {id:"stale", name:"Stale", providers:["p_stale"], fqdns:["off.example"]},
   {id:"nested", name:"Nested", templates:["red"]},
@@ -2185,12 +2487,12 @@ const templates = [
 const res = {RuleID:"r", Resolved:{"ok.example":["1.1.1.1"], "grace.example":["5.5.5.5"]},
   Grace:{"grace.example":"4m"}, Offline:{"off.example":["192.0.2.1"]},
   Providers:[{id:"p_failed", error:"404"}, {id:"p_stale", error:"timeout", prefixes:["8.8.8.0/24"]}], Desired:{}};
-["ok", "grace", "off", "red", "stale", "nested", "empty", "gone"].forEach(id =>
+["ok", "grace", "off", "alloff", "red", "stale", "nested", "empty", "gone"].forEach(id =>
   console.log(id + "=" + S.templateRowModel(id, templates, res, [], 0).state));
 console.log("pending=" + S.templateRowModel("ok", templates, null, [], 0).state);
 console.log("html " + S.renderSourcesTable(S.sourcesTableModel({rule_id:"r", templates:["gone", "red"]}, res, templates, [], 0), {ruleId:"r"}));`)
 	for _, want := range []string{
-		"ok=ok", "grace=grace", "off=offline", "red=failed", "stale=stale", "nested=failed", "empty=null", "gone=error", "pending=pending",
+		"ok=ok", "grace=grace", "off=ok", "alloff=offline", "red=failed", "stale=stale", "nested=failed", "empty=null", "gone=error", "pending=pending",
 	} {
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("lacks %q:\n%s", want, out)
@@ -2631,9 +2933,9 @@ func TestEntriesKeepAdoptAndRelease(t *testing.T) {
 	out := runEntriesModule(t, `console.log(E.renderEntries(fixture));`)
 	for _, want := range []string{
 		"<th>Entry</th><th>Comes from</th><th>Notes</th>",
-		`<tr class="toReview"><td class="selCell"></td><td class="mono">198.51.100.1/32</td><td><span class="ui basic mini label">manual</span> <span class="muted">“LAN”</span></td>`,
+		`<tr class="toReview"><td class="selCell"></td><td class="mono"><span class="ownerDot ownerAdoptable" aria-hidden="true"></span>198.51.100.1/32<span class="srOnly"> (can be adopted)</span></td><td><span class="ui basic mini label">manual</span> <span class="muted">“LAN”</span></td>`,
 		`<div class="entryActions"><button class="ui basic mini button adoptBtn" data-cidr="198.51.100.1/32" data-ip="198.51.100.1/32" data-focus="adopt:198.51.100.1/32"`,
-		`<tr><td class="selCell"></td><td class="mono">203.0.113.0/24</td><td>static address <span class="muted">via Prova</span></td>`,
+		`<tr><td class="selCell"></td><td class="mono"><span class="ownerDot ownerManaged" aria-hidden="true"></span>203.0.113.0/24<span class="srOnly"> (managed by the plugin)</span></td><td><span class="srcStep"><i class="map pin icon" aria-hidden="true"></i>static address</span> <span class="muted">via <span class="srcStep">` + templateStepIcon + `Prova</span></span></td>`,
 		`<div class="entryActions"><button class="ui basic mini button releaseBtn" data-cidr="203.0.113.0/24" data-focus="release:203.0.113.0/24"`,
 		"Not managed by the plugin, left untouched.",
 	} {
@@ -2650,6 +2952,84 @@ func TestEntriesKeepAdoptAndRelease(t *testing.T) {
 	finding, adopt := strings.Index(row, "also added by hand"), strings.Index(row, "adoptBtn")
 	if finding < 0 || adopt < 0 || finding > adopt {
 		t.Errorf("Adopt is not at the end of the notes (finding at %d, Adopt at %d):\n%s", finding, adopt, row)
+	}
+}
+
+// The owner dot before each address: filled for an entry the plugin manages,
+// a dashed ring for a manual entry that can be adopted as a static (the rows
+// the selection column can select) or by plain Adopt (a manual entry whose
+// address is already a static), an empty 9 px spacer for every other
+// manual entry, so the addresses line up. The dot is decorative; visually
+// hidden text says the same, and Comes from already names the owner in words.
+// A row to review keeps its amber ground and shows its dot.
+func TestEntriesDrawTheOwnerDot(t *testing.T) {
+	out := runEntriesModule(t, `
+fixture.entries.push(mk("192.0.2.7", {static_candidate:true, comment:"NAS"}), mk("192.0.2.8<b>", {static_candidate:true, ...fnd("not_analysed")}));
+console.log(E.renderEntries(fixture));`)
+	cell := func(ip string) string {
+		i := strings.Index(out, `<td class="mono">`+"<span class=\"ownerDot")
+		for i >= 0 {
+			end := strings.Index(out[i:], "</td>")
+			c := out[i : i+end]
+			if strings.Contains(c, ip) {
+				return c
+			}
+			next := strings.Index(out[i+1:], `<td class="mono">`)
+			if next < 0 {
+				break
+			}
+			i = i + 1 + next
+		}
+		t.Fatalf("no entry cell with an owner dot for %s:\n%s", ip, out)
+		return ""
+	}
+	managed := `<td class="mono"><span class="ownerDot ownerManaged" aria-hidden="true"></span>`
+	ring := `<td class="mono"><span class="ownerDot ownerAdoptable" aria-hidden="true"></span>`
+	spacer := `<td class="mono"><span class="ownerDot" aria-hidden="true"></span>`
+	for _, c := range []struct{ ip, prefix, sr string }{
+		{"198.51.100.2/32", managed, "managed by the plugin"},
+		{"2001:db8::1", managed, "managed by the plugin"},
+		{"203.0.113.0/24", managed, "managed by the plugin"},
+		{"192.0.2.7", ring, "can be adopted"},
+		{"192.0.2.8&lt;b&gt;", ring, "can be adopted"},
+		// plain Adopt: a manual entry whose address is already a static
+		{"198.51.100.1/32", ring, "can be adopted"},
+		{"203.0.113.*", spacer, ""},
+		{"192.0.2.5/32", spacer, ""},
+	} {
+		got := cell(c.ip)
+		if !strings.HasPrefix(got, c.prefix) {
+			t.Errorf("%s: cell is %q, want it to start %q", c.ip, got, c.prefix)
+		}
+		if c.sr != "" && !strings.Contains(got, `<span class="srOnly"> (`+c.sr+`)</span>`) {
+			t.Errorf("%s: no visually hidden %q in %q", c.ip, c.sr, got)
+		}
+		if c.sr == "" && strings.Contains(got, "srOnly") {
+			t.Errorf("%s: a plain manual entry says more than its spacer: %q", c.ip, got)
+		}
+	}
+	// Escaping unchanged: the stored entry is drawn escaped after the dot.
+	if strings.Contains(out, "192.0.2.8<b>") {
+		t.Errorf("unescaped entry:\n%s", out)
+	}
+	// A row to review keeps its amber ground and shows its dot.
+	if !strings.Contains(out, `<tr class="toReview"><td class="selCell">`) || !strings.Contains(out, `<tr class="toReview"><td class="selCell"></td>`+managed+"198.51.100.2/32") {
+		t.Errorf("a managed row to review lost its ground or its dot:\n%s", out)
+	}
+	// The dot's CSS: 9 px, filled in --fqdn-owner, a 1.5 px dashed ring in
+	// --fqdn-owner-ring, and the empty spacer the same size.
+	b, _ := content.ReadFile("www/index.html")
+	css := string(b)
+	for _, want := range []string{
+		"body .ui.table td .ownerDot { display: inline-block; width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; margin-right: 0.5em; vertical-align: 0.05em; }",
+		"body .ui.table td .ownerDot.ownerManaged { background-color: var(--fqdn-owner, #0f7b8a); }",
+		// the dot never wraps away from its address in a narrow column
+		"body .ui.table.entriesTable td.mono { white-space: nowrap; }",
+		"body .ui.table td .ownerDot.ownerAdoptable { border: 1.5px dashed var(--fqdn-owner-ring, ",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("index.html CSS lacks %q", want)
+		}
 	}
 }
 
@@ -3819,6 +4199,12 @@ const dim = css.match(/\.fqdnDialogDimmer\s*\{[^}]*background-color:\s*rgba\(0,\
 // the theme's own ink (Semantic's rgba(0,0,0,.87) light, darktheme.css's
 // forced #fff dark).
 const tint = css.match(/body \.ui\.table tbody tr\.toReview > td \{[^}]*background-color:\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)/);
+// The ground of a row to review, as a palette ground: the tint over the
+// theme's cell, rounded to a colour.
+if (tint) for (const name of ["light", "dark"]) {
+  const row = over([+tint[1], +tint[2], +tint[3]], parseFloat(tint[4]), hex(GROUND[name].cell));
+  GROUND[name].review = "#" + row.map(v => Math.round(v).toString(16).padStart(2, "0")).join("");
+}
 
 const TEXT = 4.5, SHAPE = 3;
 // Every colour the panel declares. fg/bg are palette names or literals; a
@@ -3844,6 +4230,12 @@ const PAIRS = [
   // the entries filter: the pressed button is a fill under white
   ["filter pressed, label", TEXT, "--fqdn-on-fill", [P => P["--fqdn-press"]]],
   ["filter pressed, fill vs ground", SHAPE, "--fqdn-press", ["panel"]],
+  // the entries filter is a segmented control: its frame on the panel, and
+  // the keyboard's ring inside a plain segment (the panel's ground) and
+  // inside the pressed one (on the press fill)
+  ["segmented control frame", SHAPE, "--fqdn-edge", ["panel"]],
+  ["segment focus ring", SHAPE, "--fqdn-press", ["panel"]],
+  ["pressed segment focus ring", SHAPE, "--fqdn-on-fill", [P => P["--fqdn-press"]]],
   // the tab badges: to review is an amber fill, the count a neutral one
   ["to-review badge, text", TEXT, "--fqdn-on-fill", [P => P["--fqdn-attn"]]],
   ["to-review badge, fill vs ground", SHAPE, "--fqdn-attn", ["panel"]],
@@ -3863,6 +4255,10 @@ const PAIRS = [
   // a country's comment on its own line: Zoraxy's secondary
   // ink, on the panel, and on a cell as the darkest ground it could sit on
   ["country comment, Zoraxy's secondary text", TEXT, "secondary", ["panel", "cell"]],
+  // the owner dot before an entry: filled for the plugin's, a dashed ring for
+  // an adoptable manual entry, on a table cell, plain or to review (amber)
+  ["owner dot, managed", SHAPE, "--fqdn-owner", ["panel", "cell", "review"]],
+  ["owner ring, adoptable", SHAPE, "--fqdn-owner-ring", ["panel", "cell", "review"]],
 ];
 
 function measure(name, P) {
@@ -3964,6 +4360,11 @@ for (const cls of [".fqdnSelect", ".fqdnPicker"]) {
   if (!pickerRule(cls, /border[^;]*var\(\s*--fqdn-edge/)) console.log("FAIL no rule draws the border of " + cls + " with --fqdn-edge on both themes");
   if (!pickerRule(cls + "[tabindex]:focus", /box-shadow[^;]*var\(\s*--fqdn-press/)) console.log("FAIL no focus ring on " + cls + " in --fqdn-press");
 }
+// The segmented control's frame is the measured edge on both themes, and
+// its focus rings the measured pairs above.
+if (!pickerRule(".entriesFilter", /^\s*border:[^;]*var\(\s*--fqdn-edge/)) console.log("FAIL no rule frames .entriesFilter with --fqdn-edge on both themes");
+if (!pickerRule(".entriesFilter > .ui.button:focus-visible", /inset 0 0 0 2px var\(\s*--fqdn-press/)) console.log("FAIL no focus ring on a plain segment in --fqdn-press");
+if (!pickerRule(".entriesFilter > .ui.blue.button:focus-visible", /inset 0 0 0 2px var\(\s*--fqdn-on-fill/)) console.log("FAIL no focus ring on the pressed segment in --fqdn-on-fill");
 for (const m of ruleList) {
   if (/attachSelect|fqdnPicker|fqdnSelect/.test(m[1]) && /--button_border_color/.test(m[2])) console.log("FAIL " + m[1].replace(/\s+/g, " ").trim() + " paints a picker with --button_border_color (2.51 dark, 1.35 light)");
 }
@@ -3987,6 +4388,21 @@ func TestPanelColoursPassContrast(t *testing.T) {
 	for _, l := range strings.Split(out, "\n") {
 		if strings.HasPrefix(l, "FAIL ") {
 			t.Error(strings.TrimPrefix(l, "FAIL "))
+		}
+	}
+	// The owner dot's two colours, on both themes, on the page and on the
+	// amber of a row to review.
+	for _, want := range []string{
+		"SEEN light owner dot, managed #0f7b8a on #ffffff ", "SEEN light owner dot, managed #0f7b8a on #fde8db ",
+		"SEEN dark owner dot, managed #4fb3c0 on #121214 ", "SEEN dark owner dot, managed #4fb3c0 on #4a352a ",
+		"SEEN light owner ring, adoptable ", "SEEN dark owner ring, adoptable #8b8b92 on #121214 ",
+		// the segmented control's frame and focus rings
+		"SEEN light segmented control frame #8a8a8a on #ffffff ", "SEEN dark segmented control frame #76767c on #121214 ",
+		"SEEN light segment focus ring ", "SEEN dark segment focus ring ",
+		"SEEN light pressed segment focus ring ", "SEEN dark pressed segment focus ring ",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the guard does not measure %q:\n%s", want, out)
 		}
 	}
 	if testing.Verbose() {
@@ -5600,6 +6016,8 @@ const base = {rule_id:"r", analysed:true, incomplete:false, countries:[]};
 console.log("A:" + renderEntries({...base, entries:[mk({owner:"tpl.example.com", wanted_by:"home.example.com", via:["rule"], owner_via:["Lavoro → <b>Amm</b>"]})]}));
 console.log("B:" + renderEntries({...base, entries:[mk({owner:"tpl.example.com", wanted_by:"home.example.com", via:["Other"], owner_via:["rule", "Lavoro"]})]}));
 console.log("C:" + renderEntries({...base, entries:[mk({owner:"gone.example.com", wanted_by:"home.example.com", relabel_to:"home.example.com", via:["rule"], owner_via:["Lavoro"]})]}));`)
+	// The template icons before each step add no text: compare without them.
+	out = regexp.MustCompile(`<span class="srcStep">|</span>|`+regexp.QuoteMeta(templateStepIcon)).ReplaceAllString(out, "")
 	parts := strings.Split(out, "A:")[1]
 	a, rest, _ := strings.Cut(parts, "B:")
 	b, c, _ := strings.Cut(rest, "C:")
@@ -6470,7 +6888,9 @@ console.log("remove " + JSON.stringify(S.rowDialog("remove", "a&b.example.net"))
 
 // The picker of Add offers every template but the owner itself; Move only the
 // templates the owner reaches, at any depth, skipping a reference that no
-// longer exists. Both end with New template….
+// longer exists. Both end with New template…, set apart by a divider. Each
+// template wears the template icon the sidebar uses, New template… the
+// sidebar's plus.
 func TestTemplatePickerChoices(t *testing.T) {
 	out := runCopyScript(t, `
 const T = require("./www/templates.js");
@@ -6483,13 +6903,13 @@ console.log("move " + JSON.stringify(C.templatePickerChoices("move", rule, null,
 console.log("tadd " + JSON.stringify(C.templatePickerChoices("add", templates[0], "A", templates)));
 console.log("tmove " + JSON.stringify(C.templatePickerChoices("move", templates[0], "A", templates)));
 console.log("none " + JSON.stringify(C.templatePickerChoices("move", {rule_id: "q"}, null, templates)));`)
-	nw := `{"value":"+new","text":"New template…"}`
+	nw := `{"value":"+new","text":"New template…","icon":"add","divider":true}`
 	for _, want := range []string{
 		`reached [{"id":"A","name":"Office <1>"},{"id":"N","name":"Nested"}]`,
-		`add [{"value":"A","text":"Office <1>"},{"value":"N","text":"Nested"},{"value":"E","text":"Elsewhere"},` + nw + `]`,
-		`move [{"value":"A","text":"Office <1>"},{"value":"N","text":"Nested"},` + nw + `]`,
-		`tadd [{"value":"N","text":"Nested"},{"value":"E","text":"Elsewhere"},` + nw + `]`,
-		`tmove [{"value":"N","text":"Nested"},` + nw + `]`,
+		`add [{"value":"A","text":"Office <1>","icon":"violet clone outline"},{"value":"N","text":"Nested","icon":"violet clone outline"},{"value":"E","text":"Elsewhere","icon":"violet clone outline"},` + nw + `]`,
+		`move [{"value":"A","text":"Office <1>","icon":"violet clone outline"},{"value":"N","text":"Nested","icon":"violet clone outline"},` + nw + `]`,
+		`tadd [{"value":"N","text":"Nested","icon":"violet clone outline"},{"value":"E","text":"Elsewhere","icon":"violet clone outline"},` + nw + `]`,
+		`tmove [{"value":"N","text":"Nested","icon":"violet clone outline"},` + nw + `]`,
 		`none [` + nw + `]`,
 	} {
 		if !strings.Contains(out, want+"\n") {
@@ -8223,5 +8643,106 @@ console.log("other " + P.renderPreview(p, {ruleName, op:"source_add"}));`)
 	}
 	if o := lineWith(out, "other "); !strings.Contains(o, "This reaches no rule yet") {
 		t.Errorf("an unattached change lost its wording:\n%s", o)
+	}
+}
+
+// An option may carry an icon (aria-hidden, before its text, in the menu and
+// in the closed box when it is the value) and a divider drawn before it,
+// outside the items, so the keyboard and the item ids skip it. The text is
+// escaped as before, and the raw value still comes back through
+// selectRawValue.
+func TestSelectHTMLDrawsOptionIconsAndDividers(t *testing.T) {
+	out := runSelectsScript(t, `
+const x = "<img src=x onerror=y>";
+const opts = [{value: "t_a", text: "Office " + x, icon: "violet clone outline"}, {value: "+new", text: "New template…", icon: "add", divider: true}];
+console.log("picked " + SE.selectHTML({id: "pickT", cls: "pickT", focus: "t:t", label: "Template", options: opts, value: "t_a", placeholder: "Choose a template…"}));
+console.log("new " + SE.selectHTML({id: "pickN", cls: "pickN", focus: "t:n", label: "Template", options: opts, value: "+new"}));
+console.log("raw " + SE.selectRawValue("+new", ["t_a", "+new"]) + " " + SE.selectRawValue("t_a", ["t_a", "+new"]));`)
+	for _, want := range []string{
+		`<div class="text"><i class="violet clone outline icon" aria-hidden="true"></i>Office &lt;img src=x onerror=y&gt;</div>`,
+		`<div class="item active selected" id="pickTOpt0" data-value="t_a" role="option"><i class="violet clone outline icon" aria-hidden="true"></i>Office &lt;img src=x onerror=y&gt;</div>`,
+		`<div class="divider" aria-hidden="true"></div><div class="item" id="pickTOpt1" data-value="+new" role="option"><i class="add icon" aria-hidden="true"></i>New template…</div>`,
+		`<div class="text"><i class="add icon" aria-hidden="true"></i>New template…</div>`,
+		"raw +new t_a",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "<img") {
+		t.Errorf("an unescaped name:\n%s", out)
+	}
+}
+
+// The attach picker's template items wear the same icon as the sidebar's
+// and the template picker's, aria-hidden.
+func TestAttachMenuTemplateIcon(t *testing.T) {
+	src, _ := content.ReadFile("www/templates.js")
+	if !strings.Contains(string(src), `(c.kind === "template" ? "violet clone outline" : "cloud") + ' icon" aria-hidden="true"></i>'`) {
+		t.Errorf("templates.js renderAttachMenu does not draw the violet template icon, aria-hidden")
+	}
+}
+
+const templateStepIcon = `<i class="violet clone outline icon" aria-hidden="true"></i>`
+
+// "Comes from" puts the source's kind icon before a managed entry's owner,
+// the one the sources table uses for that kind, and the template icon before
+// each step of a template path, the arrows kept. The icons are aria-hidden
+// and add no text: with them taken out the cell reads as before, escaped. A
+// manual entry keeps its tag and has no kind icon; an owner of no known kind
+// has none either.
+func TestEntriesComesFromIcons(t *testing.T) {
+	out := runEntriesScript(t, `
+const mk = o => ({ip:"203.0.113.7/32", canonical:"203.0.113.7/32", comment:"", managed:true, findings:[], ...o});
+[["fqdn", mk({owner_kind:"fqdn", owner:"host.<b>x</b>", wanted_by:"host.<b>x</b>", via:["rule", "Office", "Branch → Off<i>ice</i>"]})],
+ ["provider", mk({owner_kind:"provider", owner:"cloudflare", wanted_by:"cloudflare", via:["rule"]})],
+ ["static", mk({owner_kind:"static", owner:"static", wanted_by:"static", via:["Office"]})],
+ ["unknown", mk({owner_kind:"unknown", owner:"who", wanted_by:"who", via:["rule"]})],
+ ["manual", mk({managed:false, comment:"desk"})],
+].forEach(([k, e]) => console.log(k + " " + comesFrom(e)));`)
+	line := func(k string) string {
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, k+" ") {
+				return strings.TrimPrefix(l, k+" ")
+			}
+		}
+		t.Fatalf("no %q line:\n%s", k, out)
+		return ""
+	}
+	kind := func(icon string) string { return `<i class="` + icon + ` icon" aria-hidden="true"></i>` }
+	fqdn := line("fqdn")
+	for _, want := range []string{
+		`<span class="srcStep">` + kind("globe") + "host.&lt;b&gt;x&lt;/b&gt;</span>",
+		`directly and via <span class="srcStep">` + templateStepIcon + `Office</span>, <span class="srcStep">` + templateStepIcon +
+			`Branch</span> → <span class="srcStep">` + templateStepIcon + "Off&lt;i&gt;ice&lt;/i&gt;</span>",
+	} {
+		if !strings.Contains(fqdn, want) {
+			t.Errorf("fqdn lacks %q:\n%s", want, fqdn)
+		}
+	}
+	if strings.Count(fqdn, templateStepIcon) != 3 {
+		t.Errorf("want one template icon per step (3):\n%s", fqdn)
+	}
+	plain := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(fqdn, "")
+	if !strings.Contains(plain, "host.&lt;b&gt;x&lt;/b&gt; directly and via Office, Branch → Off&lt;i&gt;ice&lt;/i&gt;") {
+		t.Errorf("the text changed under the icons:\n%s", plain)
+	}
+	if p := line("provider"); !strings.HasPrefix(p, `<span class="srcStep">`+kind("cloud")+"cloudflare</span>") {
+		t.Errorf("provider: %s", p)
+	}
+	if st := line("static"); !strings.HasPrefix(st, `<span class="srcStep">`+kind("map pin")+"static address</span>") || !strings.Contains(st, `via <span class="srcStep">`+templateStepIcon+"Office</span>") {
+		t.Errorf("static: %s", st)
+	}
+	if u := line("unknown"); strings.Contains(u, "<i ") {
+		t.Errorf("an owner of no known kind has an icon: %s", u)
+	}
+	if m := line("manual"); strings.Contains(m, "<i ") || !strings.Contains(m, ">manual</span>") {
+		t.Errorf("a manual entry: %s", m)
+	}
+	// An icon never ends a line alone: at 600 px the template icon wrapped
+	// apart from "Office" on Zoraxy v3.3.5.
+	b, _ := content.ReadFile("www/index.html")
+	if !strings.Contains(string(b), ".entriesTable .srcStep { white-space: nowrap; }") {
+		t.Errorf("index.html lacks the no-wrap rule that keeps an icon on its name's line")
 	}
 }

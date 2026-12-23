@@ -26,8 +26,11 @@ const escNav = (typeof module !== "undefined" && module.exports)
 // The one place the order is written. Worst first: red (something failed),
 // amber (degraded but holding), grey hollow (offline: the DDNS reports the
 // device switched off, an expected state), green (ok), grey (no result yet).
-// The rule page's aggregate status and the template page's chips rank by this
-// same list instead of restating it.
+// This ranks rows: the rule page's summary sorts by it, and an offline row
+// keeps its hollow dot. An aggregate does not take offline as worse than
+// green (aggregateState, ruleDotFromResult): a phone switched off is the
+// usual state of a rule, so one offline device leaves the aggregate green,
+// and only a set whose every member is offline reads offline.
 const SEVERITY = ["red", "amber", "offline", "green", "pending"];
 
 // The fixed status vocabulary, mapped onto SEVERITY.
@@ -57,6 +60,16 @@ function worstState(states) {
         if (worst === null || severityRank(s) < severityRank(worst)) worst = s;
     });
     return worst;
+}
+
+// The state of a set of states, as one aggregate shows it (a template row
+// in a sources table): the worst of them, except that offline counts only
+// when every state is offline. Red, amber and pending still win as in
+// worstState. Returned as given; null for none.
+function aggregateState(states) {
+    const list = states || [];
+    const others = list.filter(s => stateLevel(s) !== "offline");
+    return worstState(others.length > 0 ? others : list);
 }
 
 function hasSources(cfg) {
@@ -125,7 +138,17 @@ function fqdnHeld(fqdn, result) {
 // (unownedErrors: the depth note is not): the lookup error of an
 // FQDN in grace or offline is that FQDN's amber or hollow dot, and a
 // provider's or a static's error is its own state, counted below — so the dot,
-// the rule header and the table rows read the same.
+// the rule header and the table rows read the same. An offline FQDN is no
+// fault: it leaves the dot green, and the dot is offline only when every
+// source of the rule, its own and its templates' (the result carries the
+// flattened rule), is offline: no provider, no static, and no FQDN that
+// resolved to an address it can authorise.
+function everySourceOffline(result) {
+    if (!anyNonEmpty(result.Offline)) return false;
+    if ((result.Providers || []).length > 0 || (result.Statics || []).length > 0) return false;
+    return !anyNonEmpty(result.Resolved);
+}
+
 function ruleDotFromResult(result, cfgRule) {
     if (!result || !hasSources(cfgRule)) return "pending";
     const levels = [];
@@ -145,7 +168,7 @@ function ruleDotFromResult(result, cfgRule) {
         if (s.blocked) levels.push("amber");
         else if (s.error) levels.push("red"); // cannot be read
     });
-    if (anyNonEmpty(result.Offline)) levels.push("offline");
+    if (levels.length === 0 && everySourceOffline(result)) return "offline";
     return worstState(levels) || "green";
 }
 
@@ -167,7 +190,7 @@ function parseRoute(hash) {
     if (h === "rule") return { kind: "rule", id: null, tab: null };
     if (h === "template") return { kind: "template", id: null };
     const parts = h.split("/");
-    if (parts[0] === "rule" && (parts.length === 2 || (parts.length === 3 && parts[2] === "whitelist")) && parts[1] !== "") {
+    if (parts[0] === "rule" && (parts.length === 2 || (parts.length === 3 && (parts[2] === "whitelist" || parts[2] === "sources"))) && parts[1] !== "") {
         const id = decodeId(parts[1]);
         return id === null ? null : { kind: "rule", id: id, tab: parts.length === 3 ? parts[2] : null };
     }
@@ -184,6 +207,70 @@ function routeHref(route) {
     if (route.kind === "template") return route.id === null ? "#template" : "#template/" + encodeURIComponent(route.id);
     if (route.id === null) return "#rule";
     return "#rule/" + encodeURIComponent(route.id) + (route.tab ? "/" + route.tab : "");
+}
+
+// --- the tab a rule opens on --------------------------------------------------
+//
+// Remembered per rule in the browser: one localStorage key holding a JSON
+// object, rule id -> "sources" | "whitelist". storage is window.localStorage
+// or anything with getItem/setItem; it may be missing or throw (a sandboxed
+// frame, a full quota), and then every rule opens on Sources. The tab only
+// ever follows the operator's choice: nothing here looks at the rule's state.
+const RULE_TAB_KEY = "fqdnSync.ruleTab";
+
+function readRuleTabs(storage) {
+    try {
+        const v = JSON.parse(storage.getItem(RULE_TAB_KEY) || "{}");
+        return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    } catch (e) {
+        return {};
+    }
+}
+
+function writeRuleTabs(storage, tabs) {
+    try {
+        storage.setItem(RULE_TAB_KEY, JSON.stringify(tabs));
+    } catch (e) {
+        // Not remembered; the page goes on.
+    }
+}
+
+// "whitelist" or "sources": what the rule opens on without a tab in the route.
+function rememberedRuleTab(storage, id) {
+    const tabs = readRuleTabs(storage);
+    return Object.prototype.hasOwnProperty.call(tabs, id) && tabs[id] === "whitelist" ? "whitelist" : "sources";
+}
+
+// The route to show: a rule route without a tab takes the remembered one
+// (Sources shows as tab null, so #rule/<id> keeps its meaning); an explicit
+// tab wins and is remembered. Any other route is returned as it is.
+function ruleRouteWithTab(route, storage) {
+    if (!route || route.kind !== "rule" || route.id === null) return route;
+    if (route.tab === null || route.tab === undefined) {
+        return rememberedRuleTab(storage, route.id) === "whitelist" ? Object.assign({}, route, { tab: "whitelist" }) : route;
+    }
+    const tab = route.tab === "whitelist" ? "whitelist" : "sources";
+    const tabs = readRuleTabs(storage);
+    if (!(Object.prototype.hasOwnProperty.call(tabs, route.id) && tabs[route.id] === tab)) {
+        // defineProperty: a rule named "__proto__" is a key like any other.
+        Object.defineProperty(tabs, route.id, { value: tab, enumerable: true, writable: true, configurable: true });
+        writeRuleTabs(storage, tabs);
+    }
+    return route;
+}
+
+// Drops the remembered tab of every rule not in ids (the rules that exist),
+// so the object stays small. Writes only when something went.
+function pruneRuleTabs(storage, ids) {
+    const keep = new Set(ids || []);
+    const tabs = readRuleTabs(storage);
+    const kept = {};
+    let dropped = false;
+    Object.keys(tabs).forEach(id => {
+        if (keep.has(id)) Object.defineProperty(kept, id, { value: tabs[id], enumerable: true, writable: true, configurable: true });
+        else dropped = true;
+    });
+    if (dropped) writeRuleTabs(storage, kept);
 }
 
 // route, when what it names exists in the model; otherwise the first rule
@@ -338,7 +425,7 @@ function renderRuleItems(model, route, idleOpen) {
     const idle = (model && model.idle) || [];
     const rule = r => navItem("navRule", routeHref({ kind: "rule", id: r.id }), r.id === active,
         dotHTML(r.dot), r.name, r.count);
-    let html = '<div class="header item">Rules</div>';
+    let html = '<div class="header item navRulesHeader"><span class="navName">Rules</span>' + LEGEND_BUTTON + "</div>";
     if (rules.length === 0) html += '<div class="item"><span class="muted">No rule has sources yet.</span></div>';
     html += rules.map(rule).join("");
     if (idle.length > 0) {
@@ -352,6 +439,45 @@ function renderRuleItems(model, route, idleOpen) {
         }
     }
     return html;
+}
+
+// --- the legend of the dots ---------------------------------------------------
+
+// The "?" beside the Rules heading: drawn by renderRuleItems, so the full
+// sidebar and the compact switcher both have it. router.js opens the legend.
+const LEGEND_BUTTON = '<button type="button" class="ui basic icon button navLegendBtn" aria-label="What the dots mean"' +
+    ' title="What the dots mean" data-focus="nav:legend"><i class="question circle outline icon"></i></button>';
+
+// entries.js draws the owner marks; in the browser it is loaded before this file.
+const navOwnerDot = (typeof module !== "undefined" && module.exports)
+    ? require("./entries.js").ownerDotHTML
+    : e => ownerDotHTML(e);
+
+// What every dot means: the five rule states through dotHTML, so each looks
+// exactly like the sidebar's, and the effective whitelist's owner marks as
+// entries.js draws them. Static text, escaped all the same.
+function renderDotLegend() {
+    const item = (mark, label, text) => '<li>' + mark + '<div><strong>' + escNav(label) + ":</strong> " + escNav(text) + "</div></li>";
+    return '<div class="dotLegend">' +
+        '<h4 class="ui header">Rules</h4>' +
+        "<div>" + escNav("The state of a rule's sources only: manual entries and duplicates never colour it; " +
+            "the worst state wins: red, amber, green, pending; an offline device leaves it green, and only a rule whose every source is offline is grey.") + "</div>" +
+        '<ul class="dotLegendList">' +
+        item(dotHTML("green"), "green — ok", "every source ok, or some only offline") +
+        item(dotHTML("amber"), "amber — degraded, still authorised",
+            "an FQDN in its DNS grace window, a provider on its previous ranges, a static or range on the never-authorise list, removals suspended") +
+        item(dotHTML("red"), "red — error",
+            "the rule's whitelist could not be read, an FQDN failing outside its grace, a provider failed with no ranges to fall back on, a static that cannot be read") +
+        item(dotHTML("offline"), "hollow grey — offline", "every source is offline (devices switched off; an expected state)") +
+        item(dotHTML("pending"), "filled grey — pending", "no cycle has checked the rule's sources yet, or the rule has no sources") +
+        "</ul>" +
+        '<h4 class="ui header">Effective whitelist</h4>' +
+        "<div>" + escNav("The dot before each entry's address.") + "</div>" +
+        '<ul class="dotLegendList">' +
+        item(navOwnerDot({ managed: true }), "filled accent dot", "managed by the plugin") +
+        item(navOwnerDot({ managed: false, canonical: "x", static_candidate: true }), "dashed ring", "a manual entry that can be adopted") +
+        item(navOwnerDot({ managed: false }), "no dot", "a manual entry the plugin leaves alone") +
+        "</ul></div>";
 }
 
 function renderTemplateItems(model, route) {
@@ -396,8 +522,9 @@ function renderNavCurrent(model, route) {
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-        SEVERITY, severityRank, stateLevel, worstState, errorOwner, unownedErrors, ruleDotFromResult, dotHTML,
+        SEVERITY, severityRank, stateLevel, worstState, aggregateState, errorOwner, unownedErrors, ruleDotFromResult, dotHTML,
         parseRoute, routeHref, resolveRoute, switcherTarget, emptyPageText,
-        sidebarModel, footerText, renderRuleItems, renderTemplateItems, renderNavCurrent,
+        sidebarModel, footerText, renderRuleItems, renderTemplateItems, renderNavCurrent, renderDotLegend,
+        ruleRouteWithTab, rememberedRuleTab, pruneRuleTabs,
     };
 }

@@ -23,7 +23,7 @@ const srcCanonical = c => (srcDeps ? srcDeps.canonicalStatic : canonicalStatic)(
 const srcReachable = (ids, t) => (srcDeps ? srcDeps.reachableSources : reachableSources)(ids, t);
 const srcTemplateById = (t, id) => (srcDeps ? srcDeps.templateById : templateById)(t, id);
 const srcProviderName = (id, a) => (srcDeps ? srcDeps.providerName : providerName)(id, a);
-const srcWorst = l => (srcDeps ? srcDeps.worstState : worstState)(l);
+const srcWorst = l => (srcDeps ? srcDeps.aggregateState : aggregateState)(l);
 const srcHref = r => (srcDeps ? srcDeps.routeHref : routeHref)(r);
 const srcReachedBy = (o, t, self) => (srcDeps ? srcDeps.templatesReachedBy : templatesReachedBy)(o, t, self);
 
@@ -220,7 +220,8 @@ function effectiveSources(cfg, templates) {
 
 // A template row: the sources it reaches (nested ones included, each once),
 // each with the status this rule's result gives it; the number of distinct
-// addresses they hold; and the worst of their states (nav.js's order), null
+// addresses they hold; and their aggregate state (nav.js aggregateState: the
+// worst, an offline source counting only when all are offline), null
 // for a template with no sources. A reference to a template that no longer
 // exists is an error of its own: the row is how it is detached.
 function templateRowModel(id, templates, res, available) {

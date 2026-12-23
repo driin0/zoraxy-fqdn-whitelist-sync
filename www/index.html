@@ -31,11 +31,13 @@
             --fqdn-template: #6435c9; --fqdn-edge: #8a8a8a; --fqdn-link: #0b5cad;
             --fqdn-badge: #e8e8e8; --fqdn-badge-ink: #212121;
             --fqdn-on-fill: #ffffff; --fqdn-press: #1678c2; --fqdn-attn: #b45309; --fqdn-dirty: #e06c00;
+            --fqdn-owner: #0f7b8a; --fqdn-owner-ring: #858585;
         }
         body.darkTheme {
             --fqdn-ok: #21ba45; --fqdn-warn: #f2711c; --fqdn-bad: #f26d6d; --fqdn-idle: #94959c;
             --fqdn-template: #a291fb; --fqdn-edge: #76767c; --fqdn-link: #6fb3f2;
             --fqdn-badge: #3a3a3a; --fqdn-badge-ink: #fafafa;
+            --fqdn-owner: #4fb3c0; --fqdn-owner-ring: #8b8b92;
         }
         .fqdnSyncBanner {
             background: var(--theme_background, linear-gradient(60deg, #4b5563, #1f2937));
@@ -120,13 +122,29 @@
         html body .pageMessages.ui.list > .item { display: flex; align-items: baseline; gap: 0.4em; }
         html body .pageMessages.ui.list > .item > .navDot, html body .pageMessages.ui.list > .item > i.icon { display: inline-block; flex: none; margin: 0; }
 
-        /* The add box: input, note, Add and the attach button on one line,
-           wrapping when the panel is narrow rather than scrolling sideways. */
+        /* The add box: the input, the note and Add are one joined group, so
+           Add reads as the field's own button (borders meeting, outer
+           corners rounded, inner ones square); then a muted "or" and the
+           attach picker, the alternative, which acts on pick. The "or" is a
+           div, not a span: darktheme.css paints every span --text_color, and
+           its ink is .muted, Zoraxy's own --text_color_secondary, not
+           repainted (measured by TestPanelColoursPassContrast as the
+           secondary text on the panel: 8.72 light, 6.27 dark). A narrow
+           frame gives the group the whole line and wraps "or" and the
+           picker onto the next, "or" first. */
         .addBox { margin-bottom: 1.2em; }
         .addLine { display: flex; gap: 0.5em; align-items: stretch; flex-wrap: wrap; }
-        .addLine > #sourceInput { flex: 3 1 14em; min-width: 0; }
-        .addLine > #sourceNoteInput { flex: 2 1 9em; min-width: 0; }
-        .addLine > .ui.button { margin: 0; white-space: nowrap; flex: 0 0 auto; }
+        .addLine > .addGroup { display: flex; gap: 0; align-items: stretch; flex: 1 1 28em; min-width: 0; }
+        .addGroup > #sourceInput { flex: 3 1 14em; min-width: 0; }
+        .addGroup > #sourceNoteInput { flex: 2 1 9em; min-width: 0; }
+        .addGroup > .ui.button, .addLine > .ui.button { margin: 0; white-space: nowrap; flex: 0 0 auto; }
+        html body .ui.form .addGroup > #sourceInput { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+        html body .ui.form .addGroup > #sourceNoteInput { border-radius: 0; margin-left: -1px; }
+        html body .ui.form .addGroup > #addSourceBtn { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; }
+        /* The focused field's border is drawn over its neighbours'. */
+        .addGroup > :focus { position: relative; z-index: 1; }
+        .addLine > .addOr { align-self: center; flex: 0 0 auto; margin: 0 0.5em; }
+        @media (max-width: 700px) { .addLine > .addGroup { flex-basis: 100%; } .addLine > .addOr { margin: 0 0.5em 0 0; } }
         .addBox .addHint { margin-top: 0.4em; }
         .ruleTabs.ui.menu { margin-top: 0; }
 
@@ -155,6 +173,38 @@
            one line, Adopt and Release at the end of the notes cell. */
         .entriesBar { display: flex; justify-content: space-between; align-items: center; gap: 0.6em 1em; flex-wrap: wrap; margin-bottom: 0.8em; }
         .entriesBar .ui.buttons .button { margin: 0; }
+        /* The entries filter is a segmented control, framed: on v3.3.5 its
+           basic segments had no edge (a transparent shadow light, a #555
+           border per segment dark, 2.6 on the panel), so the pressed
+           segment's one rounded corner read as an orphan. The group wears
+           the measured edge, 3.45 on white and 4.15 on the dark panel
+           (TestPanelColoursPassContrast, "segmented control frame"), and
+           clips its segments to its own radius: the pressed fill is square
+           inside and rounded only on the group's outer corners. Each
+           segment draws the separator on its left and top as a shadow
+           outside itself, which the group clips at its edge: one rule for
+           one line and for the wrapped lines of a narrow frame. Zoraxy drew
+           no focus on a segment (shadow and fill unchanged on focus, both
+           themes): the keyboard's is a ring inside it, the measured press
+           colour on a plain segment and the white ink on the pressed one.
+           The selected colours are the ones already measured below. The
+           group at (0,4,2) by its role, like every palette rule over the
+           cells' (0,3,3); the segments at (0,5,2)
+           and (0,6,2) outrank darktheme.css's basic-button border (0,5,1),
+           its hover (0,6,1) and its focus (0,5,1), all !important. */
+        html body .ui.buttons.entriesFilter[role="group"] { border: 1px solid var(--fqdn-edge, #8a8a8a); border-radius: 0.28571429rem; overflow: hidden; }
+        html body .ui.buttons.entriesFilter > .ui.button,
+        html body .ui.buttons.entriesFilter > .ui.button:hover,
+        html body .ui.buttons.entriesFilter > .ui.button:focus {
+            border: 0 !important; border-radius: 0 !important;
+            box-shadow: -1px -1px 0 0 var(--fqdn-edge, #8a8a8a) !important;
+        }
+        html body .ui.buttons.entriesFilter > .ui.button:focus-visible {
+            box-shadow: -1px -1px 0 0 var(--fqdn-edge, #8a8a8a), inset 0 0 0 2px var(--fqdn-press, #1678c2) !important;
+        }
+        html body .ui.buttons.entriesFilter > .ui.blue.button:focus-visible {
+            box-shadow: -1px -1px 0 0 var(--fqdn-edge, #8a8a8a), inset 0 0 0 2px var(--fqdn-on-fill, #ffffff) !important;
+        }
         .countriesBlock { margin-bottom: 0.8em; }
         .countriesHead { font-weight: bold; margin-bottom: 0.3em; }
         .countriesRow { display: flex; flex-wrap: wrap; gap: 0.4em 1.4em; }
@@ -167,9 +217,11 @@
            the dark panel and cell. */
         .countriesRow .countryItem .countryComment { display: block; font-size: 0.9em; }
         .entriesBar .filterCount { opacity: 0.8; margin-left: 0.2em; }
+        /* An icon in "Comes from" stays on its name's line (entries.js). */
+        .entriesTable .srcStep { white-space: nowrap; }
         body .ui.table .entryNotes { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.8em; }
         body .ui.table .entryNotes > .entryActions { flex: 0 0 auto; }
-        body .ui.table .entryNotes > .entryActions > .ui.button { margin: 0; }
+        body .ui.table .entryNotes > .entryActions > .ui.button { margin-left: 0; margin-right: 0; }
         /* The selection (selection.js), the first column of the three
            selectable tables. The hit target is the label filling the cell,
            40 x 40 px at least; the box in it is Zoraxy's Fomantic fitted
@@ -189,6 +241,11 @@
             min-width: 40px; min-height: 40px; margin: 0; padding-top: 11px; box-sizing: border-box;
             cursor: pointer; -webkit-user-select: none; user-select: none;
         }
+        /* The compact table (the effective whitelist) pads its cells 7 px,
+           not 11: there the box drops by 4 px less to stay on the first
+           line, measured 3.5 px under it on v3.3.5 before. The label still
+           fills the 40 x 40 px cell. */
+        .ui.compact.table .selHit { padding-top: 7.5px; }
         .selHit .ui.fitted.checkbox .box { cursor: pointer; }
         /* The bar: above its table and outside the box that scrolls the table
            sideways, so a narrow frame scrolling the table keeps it in view
@@ -244,6 +301,37 @@
            the dark one; body .ui.table outranks darktheme.css (0,3,3).
            Measured on both themes by TestPanelColoursPassContrast. */
         body .ui.table tbody tr.toReview > td { background-color: rgba(242, 113, 28, 0.16); }
+        /* The owner dot before an entry (entries.js ownerDotHTML): filled in
+           --fqdn-owner for an entry the plugin manages, a dashed ring in
+           --fqdn-owner-ring for a manual entry that can be adopted (plain
+           Adopt or Adopt as a static), and the
+           same 9 px left empty for any other manual entry, so the addresses
+           line up. Decorative: hidden text and Comes from say it in words.
+           Measured by TestPanelColoursPassContrast on the panel, a cell and
+           a row to review, both themes: the dot 4.98 / 4.20 light and 7.61 /
+           5.82 / 4.66 dark, the ring 3.69 / 3.12 light and 5.53 / 4.23 / 3.38
+           dark. The light ring is #858585, not the #8a8a8a first chosen,
+           which measured 2.92 on the light row to review. body .ui.table td outranks
+           darktheme.css (0,3,3). */
+        body .ui.table td .ownerDot { display: inline-block; width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; margin-right: 0.5em; vertical-align: 0.05em; }
+        body .ui.table td .ownerDot.ownerManaged { background-color: var(--fqdn-owner, #0f7b8a); }
+        body .ui.table td .ownerDot.ownerAdoptable { border: 1.5px dashed var(--fqdn-owner-ring, #858585); }
+        /* An address has no break inside it, so a narrow column broke the line
+           between the dot and the address (measured on v3.3.5 at 1280 px:
+           10.40.0.17/32 and 10.60.0.10/32 under their dots). */
+        body .ui.table.entriesTable td.mono { white-space: nowrap; }
+        /* ... and in the legend (nav.js renderDotLegend), on the dialog,
+           whose fill is the panel's ground. */
+        html body .ui.segment.fqdnDialog[role="dialog"] .ownerDot { display: inline-block; width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; }
+        html body .ui.segment.fqdnDialog[role="dialog"] .ownerDot.ownerManaged { background-color: var(--fqdn-owner, #0f7b8a); }
+        html body .ui.segment.fqdnDialog[role="dialog"] .ownerDot.ownerAdoptable { border: 1.5px dashed var(--fqdn-owner-ring, #858585); }
+        /* The legend: one line per mark, the mark first in a column of its
+           own so the texts line up. */
+        .dotLegend .ui.header { margin: 0.8em 0 0.3em; }
+        .dotLegend .ui.header:first-child { margin-top: 0; }
+        .dotLegendList { list-style: none; padding: 0; margin: 0.4em 0 0.6em; }
+        .dotLegendList > li { display: grid; grid-template-columns: 1.2em minmax(0, 1fr); gap: 0.5em; align-items: baseline; margin: 0.35em 0; }
+        .dotLegendList > li > .navDot, .dotLegendList > li > .ownerDot { justify-self: center; margin: 0; }
 
         /* "offline" and "unresolved" are wider than the column the table gives
            them by default, so the icon ended up on one line and the word on the
@@ -394,8 +482,27 @@
            sources indented under it, the row menu in a narrow last column. */
         body .ui.table .mono { font-family: SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 0.92em; }
         body .ui.table th.rowActions, body .ui.table td.rowActions { width: 1%; white-space: nowrap; text-align: right; }
+        /* A button in a table row: the ⋯ row menus, Adopt and Release in the
+           effective whitelist, a note's Save and Cancel, a template's caret.
+           On v3.3.5 Semantic's mini button drew 28.3 px (30.3 px dark, with
+           darktheme.css's border) in a 20 px line: a one-line whitelist row
+           grew from 41 to 43.3 px (45.3 dark) and the label sat 5.2-6.2 px
+           under the text. The ⋯, held at 32 x 32 px by negative margins, did
+           not grow its row but still drew a box a line and a half tall. Here
+           the visible box is 22 px, border included: its -1 px margins leave
+           a 20 px margin box, the line's, and top-aligned its centre is the
+           first line's. The target is the ::after, out of flow, so it moves
+           nothing: 6 px over and under, into the cell's padding, and 2 px
+           either side, from the padding box. darktheme.css draws a 1 px
+           border the light theme draws as a shadow, so the target is 34 x 34
+           px light and 32 x 32 px dark; the ⋯ is 30 px wide for that. Layout only: the font, Semantic's mini 11 px, and
+           every colour are Zoraxy's, untouched. */
+        html body .ui.table > tbody > tr > td .ui.mini.button { display: inline-flex; align-items: center; justify-content: center; gap: 0.4em; box-sizing: border-box; height: 22px; min-height: 0; padding: 0 8px; margin-top: -1px; margin-bottom: -1px; line-height: 1; vertical-align: top; position: relative; }
+        html body .ui.table > tbody > tr > td .ui.mini.icon.button { min-width: 30px; padding: 0 6px; }
+        html body .ui.table > tbody > tr > td .ui.mini.button > .icon { margin: 0; height: auto; line-height: 1; }
+        html body .ui.table > tbody > tr > td .ui.mini.button:not(.loading)::after { content: ""; position: absolute; top: -6px; right: -2px; bottom: -6px; left: -2px; }
         body .ui.table tr.srcChild > td:nth-child(2) { padding-left: 3.2em; }
-        body .ui.table .tplToggle.ui.button { margin: 0 0.4em 0 0; padding: 0.3em; box-shadow: none; }
+        body .ui.table .tplToggle.ui.button { margin-left: 0; margin-right: 0.4em; box-shadow: none; }
         /* rem, not em: inside a mini button Semantic's .78em header came out
            at 8.6 px, the confirmation question unreadable beside its answers. */
         body .ui.table .rowMenu.ui.dropdown .menu > .header { text-transform: none; white-space: normal; max-width: 22em; font-size: 0.92857143rem; }
@@ -439,6 +546,11 @@
         .fqdnSidebar .ui.menu .item > i.icon { float: none; margin: 0; flex: 0 0 auto; }
         .fqdnSidebar .navName { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .fqdnSidebar .navMeta { flex: 0 0 auto; font-size: 0.85em; }
+        /* The Rules heading with the legend's "?" on the right: a 32 x 32 px
+           target whose negative margins keep the heading its own height. */
+        .fqdnSidebar .ui.menu .header.item.navRulesHeader { display: flex; align-items: center; justify-content: space-between; gap: 0.5em; }
+        .fqdnSidebar .ui.menu .header.item > .navLegendBtn.ui.button { min-width: 32px; height: 32px; padding: 0; margin: -8px 0; display: inline-flex; align-items: center; justify-content: center; box-shadow: none; }
+        .fqdnSidebar .ui.menu .header.item > .navLegendBtn.ui.button > i.icon { margin: 0; }
         /* Secondary text except on the highlight, where it would vanish. */
         .fqdnSidebar .ui.menu .active.item .navMeta { color: inherit; }
         .fqdnSidebar .ui.menu a.item.navIdle { padding-left: 2.2em; }
@@ -473,10 +585,13 @@
             box-shadow: inset 0 0 0 2px var(--fqdn-on-fill, #ffffff) !important;
         }
         body .fqdnSidebar .ui.menu a.item.active > i.violet.icon { color: inherit !important; }
-        /* Templates are violet (Semantic's #6435c9, 2.58 on the dark panel). */
+        /* Templates are violet (Semantic's #6435c9, 2.58 on the dark panel),
+           in the tables, the sidebar and the pickers' menus and boxes. */
         body .ui.table i.violet.clone.icon,
         body .fqdnSidebar .ui.menu .item:not(.active) > i.violet.clone.icon,
-        body .fqdnSidebar .navCurrent i.violet.clone.icon { color: var(--fqdn-template, #6435c9) !important; }
+        body .fqdnSidebar .navCurrent i.violet.clone.icon,
+        body .ui.dropdown .menu > .item > i.violet.clone.icon,
+        body .ui.dropdown > .text > i.violet.clone.icon { color: var(--fqdn-template, #6435c9) !important; }
         /* The entries filter: the pressed button is a darker blue than
            Semantic's (white on #2185d0 is 3.94), its count in the button's
            ink (darktheme.css paints every span #fafafa). */
@@ -542,6 +657,10 @@
         }
         /* Crisper dividers in dark (native plain .ui.divider falls back to a faint line) */
         body.darkTheme .ui.divider { border-top-color: var(--divider_color, #3e3e42) !important; }
+        /* The divider before a picker's New template…: Semantic's
+           rgba(34, 36, 38, 0.1) vanishes on the dark menu, whose items
+           Zoraxy separates with --divider_color; the divider takes it too. */
+        body .ui.dropdown.fqdnSelect .menu > .divider { border-top-color: var(--divider_color, rgba(34, 36, 38, 0.15)); }
     </style>
 </head>
 <body>
@@ -638,9 +757,12 @@
                         <div class="field">
                             <label for="sourceInput">Add a source</label>
                             <div class="addLine">
-                                <input type="text" id="sourceInput" autocomplete="off" placeholder="host.example.net  or  10.20.0.0/24">
-                                <input type="text" id="sourceNoteInput" placeholder="Note (optional)" aria-label="Note (optional)" disabled>
-                                <button class="ui green button" id="addSourceBtn">Add</button>
+                                <div class="addGroup">
+                                    <input type="text" id="sourceInput" autocomplete="off" placeholder="host.example.net  or  10.20.0.0/24">
+                                    <input type="text" id="sourceNoteInput" placeholder="Note (optional)" aria-label="Note (optional)" disabled>
+                                    <button class="ui green button" id="addSourceBtn">Add</button>
+                                </div>
+                                <div class="addOr muted">or</div>
                                 <!-- Semantic never initialises a control on its own: app.js does,
                                      with an action that attaches the item picked. -->
                                 <div class="ui basic floating dropdown button fqdnPicker" id="attachSelect" tabindex="0">

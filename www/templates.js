@@ -119,7 +119,7 @@ function attachChoices(refs, templates, available, selfId) {
 function renderAttachMenu(choices) {
     return (choices || []).map(c =>
         '<div class="item" data-value="' + escTpl(c.value) + '"><i class="' +
-        (c.kind === "template" ? "clone outline" : "cloud") + ' icon"></i>' + escTpl(c.name) + "</div>"
+        (c.kind === "template" ? "violet clone outline" : "cloud") + ' icon" aria-hidden="true"></i>' + escTpl(c.name) + "</div>"
     ).join("");
 }
 

@@ -41,8 +41,11 @@ function navModel() {
 function syncRoute() {
     let route = parseRoute(location.hash);
     if (leaveSettingsDecision(currentRoute, route, settingsDirtyCount(), settingsSaving) !== "go") return false;
+    if (stateCache) route = resolveRoute(route, navModel());
+    // A rule without a tab in the hash opens on the tab last used for it; an
+    // explicit tab is remembered (nav.js ruleRouteWithTab).
+    route = ruleRouteWithTab(route, panelStorage());
     if (stateCache) {
-        route = resolveRoute(route, navModel());
         const href = routeHref(route);
         if (href !== location.hash && window.history && history.replaceState) {
             history.replaceState(null, "", href);
@@ -82,6 +85,17 @@ function syncRoute() {
     return changed;
 }
 
+// The browser's storage, or null where reaching it throws (a sandboxed
+// frame without same-origin access): the remembered tabs then fall back to
+// Sources.
+function panelStorage() {
+    try {
+        return window.localStorage;
+    } catch (e) {
+        return null;
+    }
+}
+
 function navigateTo(route) {
     location.hash = routeHref(route);
 }
@@ -105,6 +119,8 @@ function applyNavOpen() {
 // the keyboard does not drop the focus.
 function renderNav() {
     const model = navModel();
+    // Once the rules are known, a rule that is gone forgets its tab.
+    if (stateCache) pruneRuleTabs(panelStorage(), model.rules.concat(model.idle).map(r => r.id));
     drawKeepingFocus($("#navRules"), renderRuleItems(model, currentRoute, navIdleOpen));
     drawKeepingFocus($("#navTemplates"), renderTemplateItems(model, currentRoute));
     drawKeepingFocus($("#navCurrent"), renderNavCurrent(model, currentRoute));
@@ -143,6 +159,9 @@ function startRouter() {
 
     // "#" would be a route change to nothing, which resolves to the fallback:
     // both toggles are links for the keyboard, not for navigation.
+    $("#navRules").on("click", ".navLegendBtn", function () {
+        openDialog("What the dots mean", renderDotLegend(), null, null);
+    });
     $("#navRules").on("click", ".navIdleToggle", function (ev) {
         ev.preventDefault();
         navIdleOpen = $(this).attr("aria-expanded") !== "true";
