@@ -1,3 +1,4 @@
 /zoraxy-fqdn-whitelist-sync
 config.json
 .DS_Store
+e2e/.bin/

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -30,6 +29,30 @@ type ReconcileResult struct {
 	// Providers holds one entry per provider configured on this rule, healthy
 	// or not. Built fresh each cycle — see the doc comment on ProviderStatus.
 	Providers []ProviderStatus
+	// Desired is the rule's desired set for this cycle, canonical form ->
+	// owner (an FQDN or a provider id): exactly the map step 3a iterates.
+	// Allocated per cycle and only read after 3a, so publishing it by
+	// reference is safe.
+	Desired map[string]string
+	// Restored is a copy of the rule's log of entries the plugin added back
+	// after they vanished outside it — see RestoredEvent. Copied fresh every
+	// cycle so a published result never shares a backing array with the log.
+	Restored []RestoredEvent
+	// ListFailed is set when the whitelist could not be read this cycle. Desired
+	// is then empty, which is not "this rule wants nothing": a consumer must
+	// not treat the result as an analysis of the rule.
+	ListFailed bool
+}
+
+// RestoredEvent records a managed entry that was present and owned at the end
+// of one cycle, gone at the start of the next with the plugin having removed
+// nothing, and added back by step 3a. Kept in memory for restoredRetention,
+// at most restoredCap per rule; not persisted, so a deletion made while the
+// plugin was down is restored unreported.
+type RestoredEvent struct {
+	CIDR  string `json:"cidr"`
+	Owner string `json:"owner"`
+	At    string `json:"at"` // RFC3339
 }
 
 // ProviderStatus is how one provider's outcome is reported to the UI. Like
@@ -62,27 +85,9 @@ type ProviderStatus struct {
 // four octets, so it can never match an IPv6 address, and the latter needs a
 // CIDR mask to parse at all. A bare IPv6 therefore matches nothing and, under
 // fail-closed, would deny access silently. Writing CIDR satisfies MatchIpCIDR
-// for both families.
+// for both families. Input that is not an address is returned as-is.
 func toCIDR(ip string) string {
-	parsed := net.ParseIP(ip)
-	if parsed == nil {
-		return ip // not an address we can classify; store as-is
-	}
-	if parsed.To4() != nil {
-		return ip + "/32"
-	}
-	return ip + "/128"
-}
-
-// canonicalEntry maps a stored whitelist entry to the form this plugin writes,
-// so a bare address and its /32 (or /128) are treated as one authorisation.
-// Anything that is not a plain address (a real subnet, a wildcard) is left
-// untouched — it is not something we own or would ever write.
-func canonicalEntry(entry string) string {
-	if net.ParseIP(entry) != nil {
-		return toCIDR(entry)
-	}
-	return entry
+	return canonicalEntry(ip)
 }
 
 // ownedAddressIsUnroutable reports whether a canonical entry from ownedBy —
@@ -156,7 +161,27 @@ type Reconciler struct {
 	providers      map[string]*providerState
 	lastForced     time.Time
 	forceThisCycle bool
+
+	// ownedAtEnd holds, per rule id, the canonical forms of the plugin-owned
+	// entries present on the whitelist when the rule's last cycle ended. A
+	// rule with no entry here has not run yet, so nothing can be a restore.
+	ownedAtEnd map[string]map[string]bool
+	// restored is the per-rule log behind ReconcileResult.Restored, oldest
+	// first.
+	restored map[string][]restoredRecord
 }
+
+// restoredRecord is a RestoredEvent with its time kept as a time.Time, so
+// expiry compares instants rather than strings.
+type restoredRecord struct {
+	cidr, owner string
+	at          time.Time
+}
+
+const (
+	restoredRetention = 24 * time.Hour
+	restoredCap       = 50
+)
 
 // providerState is the in-memory schedule and cache for one provider, keyed by
 // provider id and shared across rules. It is deliberately not persisted: on a
@@ -184,6 +209,8 @@ func NewReconciler(client ZoraxyClient, resolver Resolver, grace time.Duration) 
 		now:          time.Now,
 		failingSince: map[string]time.Time{},
 		providers:    map[string]*providerState{},
+		ownedAtEnd:   map[string]map[string]bool{},
+		restored:     map[string][]restoredRecord{},
 	}
 }
 
@@ -197,6 +224,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		Grace:     map[string]string{},
 		Offline:   map[string][]string{},
 		Providers: []ProviderStatus{},
+		Desired:   map[string]string{},
 	}
 
 	// 1. Read the current whitelist first: the grace path answers "what were
@@ -205,6 +233,10 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	entries, err := r.Client.ListWhitelistIP(rule.RuleID)
 	if err != nil {
 		result.Errors = append(result.Errors, fmt.Sprintf("list %s: %v", rule.RuleID, err))
+		result.ListFailed = true
+		// Nothing was seen, so the tracking of what was present is left as
+		// the last cycle that did see the whitelist ended it.
+		result.Restored = r.logRestored(rule.RuleID, nil)
 		return result
 	}
 	// Compare by canonical (CIDR) form so that a bare "1.2.3.4" and a
@@ -216,12 +248,17 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	ownedBy := map[string][]string{}  // fqdn -> canonical forms we hold for it
 	for _, e := range entries {
 		canonical := canonicalEntry(e.IP)
-		if !strings.HasPrefix(e.Comment, MarkerPrefix) {
-			adminPresent[canonical] = true
+		owner, _, marked := parseMarker(e.Comment)
+		if !marked {
+			// Only an entry Zoraxy can match authorises anything. A bare
+			// IPv6 address matches nothing, so it must not stop the plugin
+			// adding the /128 that does — as v1.2.1 did.
+			if zoraxyCanMatch(e.IP) {
+				adminPresent[canonical] = true
+			}
 			continue
 		}
 		managed[canonical] = e.IP
-		owner := strings.TrimPrefix(e.Comment, MarkerPrefix)
 		ownedBy[owner] = append(ownedBy[owner], canonical)
 	}
 
@@ -349,6 +386,11 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			if err == nil {
 				err = checkPrefixList(prefixes)
 			}
+			// From here on every prefix is in the one spelling `desired` and
+			// `managed` are keyed by — see canonicalPrefixList.
+			if err == nil {
+				prefixes, err = canonicalPrefixList(prefixes)
+			}
 			if err == nil {
 				err = validateAgainstUnroutable(prefixes, r.Unroutable)
 			}
@@ -440,18 +482,37 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// authorised records which canonical forms are actually in the whitelist
 	// once this step is done, so 3b can tell a completed replacement from a
 	// failed one.
+	//
+	// An add is a restore when the canonical form was present and owned at the
+	// end of this rule's previous cycle and is not on the whitelist in any form
+	// now: the plugin removed nothing in between, so it vanished outside it. A
+	// legacy entry being rewritten to CIDR is still listed, so it is not one.
 	authorised := map[string]bool{}
+	previous := r.ownedAtEnd[rule.RuleID] // nil before the rule's first cycle
+	present := map[string]bool{}          // owned canonical forms once 3a/3b are done
+	restoredNow := []restoredRecord{}
 	for ip, fqdn := range desired {
 		if adminPresent[ip] || managed[ip] == ip {
 			authorised[ip] = true
 			continue
 		}
+		_, listed := managed[ip]
 		if err := r.Client.AddWhitelistIP(rule.RuleID, ip, MarkerPrefix+fqdn); err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("add %s: %v", ip, err))
+			// A previously present entry whose re-add failed stays tracked as
+			// present, so the add that eventually lands is still reported as
+			// the restore it is. An address never present is not carried.
+			if previous[ip] && !listed {
+				present[ip] = true
+			}
 			continue
 		}
 		authorised[ip] = true
+		present[ip] = true
 		result.Added = append(result.Added, ip)
+		if previous[ip] && !listed {
+			restoredNow = append(restoredNow, restoredRecord{cidr: ip, owner: fqdn, at: r.now()})
+		}
 	}
 
 	// 3b. Remove owned entries no longer desired, plus those still stored in a
@@ -465,24 +526,74 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// plugin exists to avoid — so a replacement that did not land keeps the old
 	// entry, and the failed add is already reported as an error.
 	// TestALegacyEntryIsKeptWhenItsReplacementCannotBeAdded holds this shut.
+	//
+	// An incomplete rule removes nothing — this cycle cannot know everything
+	// the rule wants — except owned entries overlapping unroutable_cidrs: the
+	// never-authorise list keeps working during a freeze.
+	//
+	// Every owned entry that is not successfully removed here — kept as
+	// desired, kept by the freeze, or a removal that failed — is still present
+	// at the end of the cycle.
 	for canonical, stored := range managed {
 		_, want := desired[canonical]
 		if want && stored == canonical {
+			present[canonical] = true
 			continue
 		}
 		if want && !authorised[canonical] {
+			present[canonical] = true
+			continue
+		}
+		if rule.Incomplete && !ownedAddressIsUnroutable(r.Unroutable, canonical) {
+			present[canonical] = true
 			continue
 		}
 		if err := r.Client.RemoveWhitelistIP(rule.RuleID, stored); err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("remove %s: %v", stored, err))
+			present[canonical] = true
 			continue
 		}
+		// A legacy form removed after its CIDR replacement landed: the
+		// canonical form stays present through the add above, so present is
+		// not touched here.
 		result.Removed = append(result.Removed, stored)
 	}
+	r.ownedAtEnd[rule.RuleID] = present
 
 	sort.Strings(result.Added)
 	sort.Strings(result.Removed)
+	result.Desired = desired
+	result.Restored = r.logRestored(rule.RuleID, restoredNow)
 	return result
+}
+
+// logRestored appends this cycle's restores to the rule's log, drops events
+// older than restoredRetention and all but the newest restoredCap, and returns
+// a fresh copy for publication. Restores found in the same cycle share a time
+// and are ordered by address, so the log and the panel are stable.
+func (r *Reconciler) logRestored(ruleID string, fresh []restoredRecord) []RestoredEvent {
+	sort.Slice(fresh, func(i, j int) bool { return fresh[i].cidr < fresh[j].cidr })
+	now := r.now()
+	kept := []restoredRecord{}
+	for _, rec := range append(r.restored[ruleID], fresh...) {
+		if now.Sub(rec.at) > restoredRetention {
+			continue
+		}
+		kept = append(kept, rec)
+	}
+	if len(kept) > restoredCap {
+		kept = kept[len(kept)-restoredCap:]
+	}
+	if len(kept) == 0 {
+		delete(r.restored, ruleID)
+	} else {
+		r.restored[ruleID] = kept
+	}
+	out := make([]RestoredEvent, 0, len(kept))
+	for _, rec := range kept {
+		out = append(out, RestoredEvent{CIDR: rec.cidr, Owner: rec.owner, At: rec.at.Format(time.RFC3339)})
+	}
+	return out
 }
 
 // graceLeft reports how much of the grace window remains for a failing FQDN,
@@ -544,8 +655,16 @@ func (r *Reconciler) All(cfg *Config, force bool) []ReconcileResult {
 	results := []ReconcileResult{}
 	configured := map[string]bool{}
 	configuredProviders := map[string]bool{}
+	configuredRules := map[string]bool{}
+	// A config written by a newer version may want things this binary cannot
+	// see, so every rule is incomplete: additions go ahead, removals wait.
+	tooNew := cfg.TooNew()
 	for _, rule := range cfg.Rules {
+		if tooNew {
+			rule.Incomplete = true
+		}
 		results = append(results, r.Rule(rule))
+		configuredRules[rule.RuleID] = true
 		for _, fqdn := range rule.FQDNs {
 			configured[fqdn] = true
 		}
@@ -568,6 +687,18 @@ func (r *Reconciler) All(cfg *Config, force bool) []ReconcileResult {
 	for id := range r.providers {
 		if !configuredProviders[id] {
 			delete(r.providers, id)
+		}
+	}
+	// And for rules: a rule removed and re-added starts over, with nothing to
+	// compare against and no events left from its previous life.
+	for id := range r.ownedAtEnd {
+		if !configuredRules[id] {
+			delete(r.ownedAtEnd, id)
+		}
+	}
+	for id := range r.restored {
+		if !configuredRules[id] {
+			delete(r.restored, id)
 		}
 	}
 	return results

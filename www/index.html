@@ -371,9 +371,15 @@
                     <tbody id="fqdnTable"></tbody>
                 </table>
 
+                <details id="entriesView" class="howto">
+                    <summary><i class="list icon"></i>All entries on this rule<i class="chevron down icon"></i></summary>
+                    <div id="entriesBody"></div>
+                </details>
+
                 <!-- Read once, then never again — so it sits below the table and closed,
-                     rather than costing 250px of the first screen forever. -->
-                <details class="howto">
+                     rather than costing 250px of the first screen forever. The class is
+                     styling shared with #entriesView; app.js finds this one by its id. -->
+                <details id="howto" class="howto">
                     <summary><i class="info circle icon"></i>How the sync works<i class="chevron down icon"></i></summary>
                     <div class="ui message">
                     <div class="ui bulleted list">
@@ -391,6 +397,8 @@
     </div>
 
     <script src="./api.js"></script>
+    <script src="./html.js"></script>
+    <script src="./entries.js"></script>
     <script src="./app.js"></script>
 </body>
 </html>

@@ -75,7 +75,17 @@ func (c *HTTPZoraxyClient) do(req *http.Request) ([]byte, error) {
 }
 
 func (c *HTTPZoraxyClient) ListWhitelistIP(ruleID string) ([]WhitelistEntry, error) {
-	u := fmt.Sprintf("%s/plugin/api/whitelist/list?type=ip&id=%s", c.BaseURL, url.QueryEscape(ruleID))
+	return c.listWhitelist("ip", ruleID)
+}
+
+// ListWhitelistCountry reads the country entries of a rule. The reconciler
+// never touches them; the rule view shows them.
+func (c *HTTPZoraxyClient) ListWhitelistCountry(ruleID string) ([]WhitelistEntry, error) {
+	return c.listWhitelist("country", ruleID)
+}
+
+func (c *HTTPZoraxyClient) listWhitelist(kind, ruleID string) ([]WhitelistEntry, error) {
+	u := fmt.Sprintf("%s/plugin/api/whitelist/list?type=%s&id=%s", c.BaseURL, kind, url.QueryEscape(ruleID))
 	req, err := http.NewRequest(http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err

@@ -202,6 +202,33 @@ func checkPrefixList(prefixes []string) error {
 	return checkPrefixCount(prefixes)
 }
 
+// canonicalPrefixList rewrites a checked list into the form the reconciler
+// writes and compares, dropping duplicates. A provider may publish a valid
+// prefix in another spelling (upper case, uncompressed zeros, host bits set);
+// kept as published it is a desired key that never matches the canonical key
+// its own entry is read back under, so it is added one cycle and removed the
+// next. The floor is applied again to the canonical form, because the spelling
+// can hide the breadth: ::ffff:8.0.0.0/101 is 8.0.0.0/5.
+func canonicalPrefixList(prefixes []string) ([]string, error) {
+	out := make([]string, 0, len(prefixes))
+	seen := map[string]bool{}
+	for _, prefix := range prefixes {
+		p, ok := canonicalPrefix(prefix)
+		if !ok {
+			return nil, fmt.Errorf("not a usable CIDR: %q", prefix)
+		}
+		c := p.String()
+		if err := checkPrefix(c); err != nil {
+			return nil, fmt.Errorf("%v (published as %q)", err, prefix)
+		}
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
 func checkPrefixCount(prefixes []string) error {
 	if len(prefixes) > providerMaxPrefixes {
 		return fmt.Errorf("%d prefixes exceeds the ceiling of %d", len(prefixes), providerMaxPrefixes)

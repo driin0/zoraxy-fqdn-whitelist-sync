@@ -491,3 +491,146 @@ func TestStateExposesTheProviderRegistry(t *testing.T) {
 		t.Errorf("a registry entry came through incomplete: %+v", body.AvailableProviders[0])
 	}
 }
+
+func TestStateReportsSchemaTooNew(t *testing.T) {
+	for _, tc := range []struct {
+		cfg  string
+		want bool
+	}{
+		{`{"rules":[]}`, false},
+		{tooNewConfig, true},
+	} {
+		api, _ := newAPIServer(t, tc.cfg, &fakeLister{})
+		rec := httptest.NewRecorder()
+		api.handleState(rec, httptest.NewRequest(http.MethodGet, "/ui/api/state", nil))
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if body["schema_too_new"] != tc.want {
+			t.Errorf("schema_too_new = %v, want %v", body["schema_too_new"], tc.want)
+		}
+	}
+}
+
+type fakeEntries struct {
+	ips, countries []WhitelistEntry
+	ipErr, ccErr   error
+}
+
+func (f *fakeEntries) ListWhitelistIP(string) ([]WhitelistEntry, error) { return f.ips, f.ipErr }
+func (f *fakeEntries) ListWhitelistCountry(string) ([]WhitelistEntry, error) {
+	return f.countries, f.ccErr
+}
+
+func getEntries(api *APIServer, method, query string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	getOnly(api.handleEntries)(rec, httptest.NewRequest(method, "/ui/api/entries"+query, nil))
+	return rec
+}
+
+func TestEntriesServesTheRuleView(t *testing.T) {
+	api, _ := newAPIServer(t, `{"rules":[{"rule_id":"r1","fqdns":["a.example.com"]}]}`, &fakeLister{})
+	api.Entries = &fakeEntries{
+		ips:       []WhitelistEntry{{EntryType: 1, IP: "203.0.113.7", Comment: "fqdn-sync:a.example.com"}},
+		countries: []WhitelistEntry{{CC: "IT", Comment: "home"}},
+	}
+	api.Status.Set([]ReconcileResult{{RuleID: "r1", Desired: map[string]string{"203.0.113.7": "a.example.com"}}}, time.Unix(1700000000, 0))
+
+	rec := getEntries(api, http.MethodGet, "?rule_id=r1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	var v RuleView
+	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if v.RuleID != "r1" || !v.Analysed || len(v.Entries) != 1 || len(v.Countries) != 1 || v.Countries[0].CC != "IT" {
+		t.Errorf("view = %+v", v)
+	}
+}
+
+func TestEntriesRequiresARuleID(t *testing.T) {
+	api, _ := newAPIServer(t, `{"rules":[]}`, &fakeLister{})
+	api.Entries = &fakeEntries{}
+	rec := getEntries(api, http.MethodGet, "")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"error"`) {
+		t.Errorf("code = %d body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestEntriesReportsZoraxyFailureAsBadGateway(t *testing.T) {
+	for name, f := range map[string]*fakeEntries{
+		"ip":      {ipErr: fmt.Errorf("boom")},
+		"country": {ccErr: fmt.Errorf("boom")},
+	} {
+		api, _ := newAPIServer(t, `{"rules":[]}`, &fakeLister{})
+		api.Entries = f
+		rec := getEntries(api, http.MethodGet, "?rule_id=r1")
+		if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "boom") {
+			t.Errorf("%s: code = %d body = %s", name, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestEntriesIsGETOnly(t *testing.T) {
+	api, _ := newAPIServer(t, `{"rules":[]}`, &fakeLister{})
+	api.Entries = &fakeEntries{}
+	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		if rec := getEntries(api, m, "?rule_id=r1"); rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s: code = %d, want 405", m, rec.Code)
+		}
+	}
+}
+
+// Store.Snapshot never sets RuleConfig.Incomplete (only Reconciler.All does),
+// so the handler must derive it from the config, as the loop does.
+func TestEntriesMarksTheViewIncompleteWhenTheConfigIsTooNew(t *testing.T) {
+	for _, tc := range []struct {
+		cfg  string
+		want bool
+	}{
+		{`{"rules":[{"rule_id":"r1"}]}`, false},
+		{tooNewConfig, true},
+	} {
+		api, _ := newAPIServer(t, tc.cfg, &fakeLister{})
+		api.Entries = &fakeEntries{}
+		rec := getEntries(api, http.MethodGet, "?rule_id=r1")
+		var v RuleView
+		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if v.Incomplete != tc.want {
+			t.Errorf("incomplete = %v, want %v", v.Incomplete, tc.want)
+		}
+	}
+}
+
+// A rule with no source never gets a ReconcileResult, so before the state
+// existed its view said "waiting for the first cycle" forever. Before any
+// cycle has run, though, waiting is the truth for every rule.
+func TestEntriesSaysWhyARuleIsNotAnalysed(t *testing.T) {
+	for _, tc := range []struct {
+		name, cfg string
+		ran       bool
+		want      string
+	}{
+		{"no cycle yet, sources", `{"rules":[{"rule_id":"r1","fqdns":["a.example.com"]}]}`, false, StateBeforeFirstCycle},
+		{"no cycle yet, absent rule", `{"rules":[]}`, false, StateBeforeFirstCycle},
+		{"cycled, absent rule", `{"rules":[]}`, true, StateNoSources},
+		{"cycled, rule added since", `{"rules":[{"rule_id":"r1","fqdns":["a.example.com"]}]}`, true, StateBeforeFirstCycle},
+	} {
+		api, _ := newAPIServer(t, tc.cfg, &fakeLister{})
+		api.Entries = &fakeEntries{ips: []WhitelistEntry{{EntryType: 1, IP: "192.0.2.1", Comment: "manual"}}}
+		if tc.ran {
+			api.Status.Set([]ReconcileResult{{RuleID: "other", Desired: map[string]string{}}}, time.Unix(1700000000, 0))
+		}
+		var v RuleView
+		if err := json.Unmarshal(getEntries(api, http.MethodGet, "?rule_id=r1").Body.Bytes(), &v); err != nil {
+			t.Fatalf("%s: decode: %v", tc.name, err)
+		}
+		if v.State != tc.want || v.Analysed || len(v.Entries) != 1 {
+			t.Errorf("%s: state = %q analysed = %v entries = %d, want %q", tc.name, v.State, v.Analysed, len(v.Entries), tc.want)
+		}
+	}
+}

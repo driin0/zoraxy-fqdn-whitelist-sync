@@ -41,9 +41,31 @@ type RuleConfig struct {
 	// carry omitempty: an absent list and an empty one both mean "none", so
 	// nothing is lost by leaving the key out of a rule that has no providers.
 	Providers []string `json:"providers,omitempty"`
+	// Incomplete is never stored: All() sets it on the rule it is about to
+	// reconcile when it cannot know everything the rule wants (a config
+	// written by a newer version). It freezes removals in step 3b, except for
+	// owned entries that overlap unroutable_cidrs.
+	Incomplete bool `json:"-"`
 }
 
+// CurrentSchema is the config schema this binary reads and writes. Every
+// save writes it; a file without the key is a v1.2.1 config, schema 1.
+const CurrentSchema = 1
+
+// ReservedOwner is the marker owner that static entries will use. Neither an
+// FQDN nor a provider may carry it, or that source would claim every static
+// entry under its grace or fallback path.
+const ReservedOwner = "static"
+
+// ErrConfigTooNew is what every ConfigStore mutator returns when the stored
+// config was written by a newer version. This binary cannot tell what such a
+// config wants, and a save would drop whatever it does not understand.
+var ErrConfigTooNew = errors.New("the configuration was written by a newer version of this plugin: it is read-only here, and removals are suspended")
+
 type Config struct {
+	// Schema is absent (0) in configs written before it existed, which is
+	// treated as 1. See CurrentSchema and TooNew.
+	Schema          int `json:"schema"`
 	IntervalSeconds int `json:"interval_seconds"`
 	// DNSServers are queried in order; empty means the system resolver.
 	DNSServers []string `json:"dns_servers,omitempty"`
@@ -63,6 +85,10 @@ type Config struct {
 	Rules           []RuleConfig `json:"rules"`
 }
 
+// TooNew reports whether the config was written by a newer version. Such a
+// config is loaded read-only, and every rule is reconciled as incomplete.
+func (c *Config) TooNew() bool { return c.Schema > CurrentSchema }
+
 func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -74,6 +100,11 @@ func LoadConfig(path string) (*Config, error) {
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, err
+	}
+	// Normalised in memory only: LoadConfig never writes, so a config too new
+	// for this binary keeps its bytes until a newer one saves it.
+	if cfg.Schema <= 0 {
+		cfg.Schema = 1
 	}
 	if cfg.IntervalSeconds <= 0 {
 		cfg.IntervalSeconds = DefaultIntervalSeconds
@@ -109,7 +140,42 @@ func LoadConfig(path string) (*Config, error) {
 	if _, err := NewUnroutableSet(cfg.UnroutableCIDRs); err != nil {
 		return nil, fmt.Errorf("invalid unroutable_cidrs: %w", err)
 	}
+	if !cfg.TooNew() {
+		if err := validateSources(&cfg); err != nil {
+			return nil, err
+		}
+	}
 	return &cfg, nil
+}
+
+// validateSources refuses invalid FQDNs, and the reserved owner as an FQDN or
+// a provider id, for the same reason unroutable_cidrs is validated at load. An
+// unknown provider id is not an error: the reconciler reports it like a failed
+// fetch, so a config naming a provider a later version added still loads.
+// LoadConfig skips this for a config too new to read, which a later version
+// may have written with values this one rejects: that config loads read-only
+// and frozen instead. unroutable_cidrs is still validated for it, since the
+// frozen rules rely on that list to revoke.
+func validateSources(cfg *Config) error {
+	for _, rule := range cfg.Rules {
+		for _, fqdn := range rule.FQDNs {
+			if err := validateFQDN(fqdn); err != nil {
+				return fmt.Errorf("rule %q: %w", rule.RuleID, err)
+			}
+			if strings.EqualFold(strings.TrimSpace(fqdn), ReservedOwner) {
+				return fmt.Errorf("rule %q: %q is reserved and cannot be an fqdn", rule.RuleID, fqdn)
+			}
+		}
+		for _, id := range rule.Providers {
+			if strings.TrimSpace(id) == "" {
+				return fmt.Errorf("rule %q: provider id is empty", rule.RuleID)
+			}
+			if strings.EqualFold(strings.TrimSpace(id), ReservedOwner) {
+				return fmt.Errorf("rule %q: %q is reserved and cannot be a provider", rule.RuleID, id)
+			}
+		}
+	}
+	return nil
 }
 
 // createDefaultConfig writes a starting config so a plugin installed as a bare
@@ -118,6 +184,7 @@ func LoadConfig(path string) (*Config, error) {
 // than guessing at rules on someone's proxy.
 func createDefaultConfig(path string) (*Config, error) {
 	cfg := &Config{
+		Schema:                  CurrentSchema,
 		IntervalSeconds:         DefaultIntervalSeconds,
 		GraceSeconds:            DefaultGraceSeconds,
 		ProviderIntervalSeconds: DefaultProviderIntervalSeconds,
@@ -190,18 +257,25 @@ func ParseDNSServers(raw string) []string {
 	return out
 }
 
+// cloneConfig deep-copies c. It starts from a struct copy, so a scalar field
+// added later is carried without touching this function; a slice field still
+// needs its own line below. A field dropped here is dropped by the next
+// unrelated save and revoked on the next cycle, which is why
+// TestCloneConfigCopiesEveryField checks every field by reflection.
 func cloneConfig(c *Config) *Config {
-	out := &Config{IntervalSeconds: c.IntervalSeconds, GraceSeconds: c.GraceSeconds, ProviderIntervalSeconds: c.ProviderIntervalSeconds}
+	out := *c
 	out.DNSServers = append([]string(nil), c.DNSServers...)
 	out.UnroutableCIDRs = append([]string(nil), c.UnroutableCIDRs...)
+	out.Rules = nil
 	for _, r := range c.Rules {
-		fq := make([]string, len(r.FQDNs))
-		copy(fq, r.FQDNs)
-		pv := make([]string, len(r.Providers))
-		copy(pv, r.Providers)
-		out.Rules = append(out.Rules, RuleConfig{RuleID: r.RuleID, FQDNs: fq, Providers: pv})
+		nr := r
+		nr.FQDNs = make([]string, len(r.FQDNs))
+		copy(nr.FQDNs, r.FQDNs)
+		nr.Providers = make([]string, len(r.Providers))
+		copy(nr.Providers, r.Providers)
+		out.Rules = append(out.Rules, nr)
 	}
-	return out
+	return &out
 }
 
 // saveConfig writes the config atomically (temp file + rename) and durably
@@ -220,7 +294,9 @@ func cloneConfig(c *Config) *Config {
 // accumulates if a remove does fail, because tmp is a fixed name opened
 // O_TRUNC, so the next save overwrites whatever a failed one left behind.
 func saveConfig(c *Config, path string) error {
-	data, err := json.MarshalIndent(c, "", "  ")
+	stamped := *c
+	stamped.Schema = CurrentSchema
+	data, err := json.MarshalIndent(&stamped, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -288,6 +364,9 @@ func (s *ConfigStore) SetInterval(seconds int) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cfg.TooNew() {
+		return ErrConfigTooNew
+	}
 	next := cloneConfig(s.cfg)
 	next.IntervalSeconds = seconds
 	if err := saveConfig(next, s.path); err != nil {
@@ -313,6 +392,9 @@ func (s *ConfigStore) SetDNSServers(servers []string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cfg.TooNew() {
+		return ErrConfigTooNew
+	}
 	next := cloneConfig(s.cfg)
 	next.DNSServers = cleaned
 	if err := saveConfig(next, s.path); err != nil {
@@ -329,6 +411,9 @@ func (s *ConfigStore) SetGraceSeconds(seconds int) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cfg.TooNew() {
+		return ErrConfigTooNew
+	}
 	next := cloneConfig(s.cfg)
 	next.GraceSeconds = seconds
 	if err := saveConfig(next, s.path); err != nil {
@@ -348,6 +433,9 @@ func (s *ConfigStore) AddFQDN(ruleID, fqdn string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cfg.TooNew() {
+		return ErrConfigTooNew
+	}
 	next := cloneConfig(s.cfg)
 	idx := -1
 	for i := range next.Rules {
@@ -376,6 +464,9 @@ func (s *ConfigStore) AddFQDN(ruleID, fqdn string) error {
 func (s *ConfigStore) RemoveFQDN(ruleID, fqdn string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cfg.TooNew() {
+		return ErrConfigTooNew
+	}
 	next := cloneConfig(s.cfg)
 	for i := range next.Rules {
 		if next.Rules[i].RuleID != ruleID {
@@ -430,6 +521,9 @@ func (s *ConfigStore) SetUnroutableCIDRs(cidrs []string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cfg.TooNew() {
+		return ErrConfigTooNew
+	}
 	next := cloneConfig(s.cfg)
 	next.UnroutableCIDRs = cleaned
 	if err := saveConfig(next, s.path); err != nil {
@@ -445,6 +539,9 @@ func (s *ConfigStore) SetProviderInterval(seconds int) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cfg.TooNew() {
+		return ErrConfigTooNew
+	}
 	next := cloneConfig(s.cfg)
 	next.ProviderIntervalSeconds = seconds
 	if err := saveConfig(next, s.path); err != nil {
@@ -467,6 +564,9 @@ func (s *ConfigStore) AddProvider(ruleID, provider string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cfg.TooNew() {
+		return ErrConfigTooNew
+	}
 	next := cloneConfig(s.cfg)
 	idx := -1
 	for i := range next.Rules {
@@ -495,6 +595,9 @@ func (s *ConfigStore) AddProvider(ruleID, provider string) error {
 func (s *ConfigStore) RemoveProvider(ruleID, provider string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cfg.TooNew() {
+		return ErrConfigTooNew
+	}
 	next := cloneConfig(s.cfg)
 	for i := range next.Rules {
 		if next.Rules[i].RuleID != ruleID {

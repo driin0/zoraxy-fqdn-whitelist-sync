@@ -1477,3 +1477,430 @@ func TestARemovalUndoneUnderneathUsIsRepeatedNextCycle(t *testing.T) {
 		}
 	}
 }
+
+func TestTooNewConfigFreezesRemovals(t *testing.T) {
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{
+		{EntryType: 1, IP: "203.0.113.7/32", Comment: MarkerPrefix + "a.example.com"},
+		{EntryType: 1, IP: "203.0.113.8/32", Comment: MarkerPrefix + "gone.example.com"},
+	}
+	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"203.0.113.9"}}}
+	cfg := &Config{Schema: CurrentSchema + 1, Rules: []RuleConfig{{RuleID: "default", FQDNs: []string{"a.example.com"}}}}
+
+	res := NewReconciler(client, resolver, 0).All(cfg, false)
+
+	if len(res) != 1 {
+		t.Fatalf("results = %d, want 1", len(res))
+	}
+	if len(res[0].Removed) != 0 || len(client.removed) != 0 {
+		t.Errorf("removed = %v, want nothing while the config is too new", client.removed)
+	}
+	if !reflect.DeepEqual(res[0].Added, []string{"203.0.113.9/32"}) {
+		t.Errorf("added = %v, want [203.0.113.9/32] — additions still happen", res[0].Added)
+	}
+}
+
+// The freeze must not switch off the never-authorise list.
+func TestTooNewConfigStillRevokesUnroutable(t *testing.T) {
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{
+		{EntryType: 1, IP: "192.0.2.1/32", Comment: MarkerPrefix + "down.example.com"},
+		// Routable, so only the freeze keeps it (203.0.113.0/24 is blocked).
+		{EntryType: 1, IP: "1.2.3.4/32", Comment: MarkerPrefix + "gone.example.com"},
+	}
+	r := NewReconciler(client, &fakeResolver{m: map[string][]string{"down.example.com": {"192.0.2.1"}}}, 0)
+	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
+	cfg := &Config{Schema: CurrentSchema + 1, Rules: []RuleConfig{{RuleID: "default", FQDNs: []string{"down.example.com"}}}}
+
+	res := r.All(cfg, false)
+
+	if !reflect.DeepEqual(res[0].Removed, []string{"192.0.2.1/32"}) {
+		t.Errorf("removed = %v, want only the unroutable entry [192.0.2.1/32]", res[0].Removed)
+	}
+}
+
+func TestIncompleteRuleFreezesRemovalsInRule(t *testing.T) {
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{
+		{EntryType: 1, IP: "203.0.113.8/32", Comment: MarkerPrefix + "gone.example.com"},
+	}
+	res := NewReconciler(client, &fakeResolver{}, 0).Rule(RuleConfig{RuleID: "default", Incomplete: true})
+	if len(res.Removed) != 0 {
+		t.Errorf("removed = %v, want nothing on an incomplete rule", res.Removed)
+	}
+}
+
+// --- Desired and Restored -------------------------------------------------
+
+func TestResultPublishesDesiredWithOwners(t *testing.T) {
+	clock := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{
+		// Owned by an FQDN that now fails inside its grace window: kept.
+		{EntryType: 1, IP: "5.6.7.8/32", Comment: MarkerPrefix + "flaky.example.com"},
+	}
+	resolver := &mixedResolver{
+		m:    map[string][]string{"a.example.com": {"1.2.3.4", "192.0.2.1"}},
+		errs: map[string]error{"flaky.example.com": errors.New("timeout")},
+	}
+	r := newProviderReconciler(client, &fakeFetcher{prefixes: []string{"104.16.0.0/13"}})
+	r.Resolver = resolver
+	r.Grace = time.Hour
+	r.now = func() time.Time { return clock }
+
+	res := r.Rule(RuleConfig{
+		RuleID:    "default",
+		FQDNs:     []string{"a.example.com", "flaky.example.com"},
+		Providers: []string{"cloudflare"},
+	})
+
+	want := map[string]string{
+		"1.2.3.4/32":    "a.example.com",
+		"5.6.7.8/32":    "flaky.example.com",
+		"104.16.0.0/13": "cloudflare",
+	}
+	if !reflect.DeepEqual(res.Desired, want) {
+		t.Errorf("desired = %v, want %v (unroutable 192.0.2.1 excluded)", res.Desired, want)
+	}
+}
+
+// restoreRig is one FQDN resolving to one address on a rule, with a clock the
+// test moves.
+func restoreRig(clock *time.Time, ips ...string) (*fakeClient, *Reconciler, RuleConfig) {
+	client := newFakeClient()
+	r := graceReconciler(client, &fakeResolver{m: map[string][]string{"a.example.com": ips}}, 0, clock)
+	return client, r, RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+}
+
+func TestRestoredReportsAManagedEntryDeletedOutsideThePlugin(t *testing.T) {
+	clock := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	client, r, rule := restoreRig(&clock, "1.2.3.4")
+	r.Rule(rule)
+
+	client.entries["default"] = []WhitelistEntry{}
+	clock = clock.Add(30 * time.Second)
+	res := r.Rule(rule)
+
+	want := []RestoredEvent{{CIDR: "1.2.3.4/32", Owner: "a.example.com", At: clock.Format(time.RFC3339)}}
+	if !reflect.DeepEqual(res.Restored, want) {
+		t.Fatalf("restored = %+v, want %+v", res.Restored, want)
+	}
+
+	// The event outlives the cycle that saw it, and each result owns its copy.
+	clock = clock.Add(30 * time.Second)
+	next := r.Rule(rule)
+	if !reflect.DeepEqual(next.Restored, want) {
+		t.Errorf("restored on the following cycle = %+v, want %+v", next.Restored, want)
+	}
+	next.Restored[0].CIDR = "mutated"
+	if res.Restored[0].CIDR != "1.2.3.4/32" {
+		t.Errorf("published results share their Restored backing array")
+	}
+}
+
+func TestFirstCycleReportsNothingRestored(t *testing.T) {
+	clock := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	_, r, rule := restoreRig(&clock, "1.2.3.4")
+	res := r.Rule(rule)
+	if len(res.Restored) != 0 {
+		t.Errorf("restored = %+v on the first cycle, want nothing", res.Restored)
+	}
+	if res.Restored == nil {
+		t.Errorf("restored is nil, want an empty slice")
+	}
+}
+
+func TestNewlyDesiredAddressIsNotRestored(t *testing.T) {
+	clock := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	_, r, rule := restoreRig(&clock, "1.2.3.4")
+	r.Rule(rule)
+
+	r.Resolver = &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.4", "5.6.7.8"}}}
+	res := r.Rule(rule)
+	if !reflect.DeepEqual(res.Added, []string{"5.6.7.8/32"}) {
+		t.Fatalf("added = %v, want [5.6.7.8/32]", res.Added)
+	}
+	if len(res.Restored) != 0 {
+		t.Errorf("restored = %+v, want nothing for a newly desired address", res.Restored)
+	}
+}
+
+func TestFailedReAddIsNotReportedAsRestored(t *testing.T) {
+	clock := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	client, r, rule := restoreRig(&clock, "1.2.3.4")
+	r.Rule(rule)
+
+	client.entries["default"] = []WhitelistEntry{}
+	client.addErr = errors.New("zoraxy down")
+	res := r.Rule(rule)
+	if len(res.Restored) != 0 {
+		t.Fatalf("restored = %+v, want nothing while the re-add fails", res.Restored)
+	}
+
+	// Once the add lands, the deletion it repairs is still the outside one.
+	client.addErr = nil
+	clock = clock.Add(time.Minute)
+	res = r.Rule(rule)
+	if len(res.Restored) != 1 || res.Restored[0].At != clock.Format(time.RFC3339) {
+		t.Errorf("restored = %+v, want one event at the successful re-add", res.Restored)
+	}
+}
+
+func TestFailedAddOfANewAddressIsNotLaterReportedAsRestored(t *testing.T) {
+	clock := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	client, r, rule := restoreRig(&clock, "1.2.3.4")
+	client.addErr = errors.New("zoraxy down")
+	r.Rule(rule)
+	client.addErr = nil
+	res := r.Rule(rule)
+	if len(res.Added) != 1 || len(res.Restored) != 0 {
+		t.Errorf("added = %v restored = %+v, want one add and nothing restored", res.Added, res.Restored)
+	}
+}
+
+func TestAnEntryKeptByTheFreezeCountsAsPresent(t *testing.T) {
+	clock := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{
+		{EntryType: 1, IP: "1.2.3.4/32", Comment: MarkerPrefix + "a.example.com"},
+	}
+	resolver := &swappableResolver{inner: &fakeResolver{m: map[string][]string{}}}
+	r := graceReconciler(client, resolver, 0, &clock)
+	rule := RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}
+
+	// Not desired this cycle, but the freeze keeps it.
+	frozen := rule
+	frozen.Incomplete = true
+	r.Rule(frozen)
+	r.Rule(frozen) // second cycle: the entry was present at the end of the first
+	if len(client.entries["default"]) != 1 {
+		t.Fatalf("the freeze did not keep the entry: %+v", client.entries["default"])
+	}
+
+	client.entries["default"] = []WhitelistEntry{}
+	resolver.inner = &fakeResolver{m: map[string][]string{"a.example.com": {"1.2.3.4"}}}
+	res := r.Rule(rule)
+	if len(res.Restored) != 1 || res.Restored[0].CIDR != "1.2.3.4/32" {
+		t.Errorf("restored = %+v, want the entry the freeze had kept", res.Restored)
+	}
+}
+
+func TestRestoredEventsExpireAfter24Hours(t *testing.T) {
+	clock := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	client, r, rule := restoreRig(&clock, "1.2.3.4")
+	r.Rule(rule)
+	client.entries["default"] = []WhitelistEntry{}
+	r.Rule(rule)
+
+	clock = clock.Add(24*time.Hour - time.Minute)
+	if res := r.Rule(rule); len(res.Restored) != 1 {
+		t.Fatalf("restored = %+v before 24 h, want the event", res.Restored)
+	}
+	clock = clock.Add(2 * time.Minute)
+	if res := r.Rule(rule); len(res.Restored) != 0 {
+		t.Errorf("restored = %+v after 24 h, want nothing", res.Restored)
+	}
+}
+
+func TestRestoredLogIsCappedPerRule(t *testing.T) {
+	clock := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	client, r, rule := restoreRig(&clock, "1.2.3.4")
+	r.Rule(rule)
+	for i := 0; i < 60; i++ {
+		client.entries["default"] = []WhitelistEntry{}
+		clock = clock.Add(time.Minute)
+		r.Rule(rule)
+	}
+	res := r.Rule(rule)
+	if len(res.Restored) != 50 {
+		t.Fatalf("restored = %d events, want 50", len(res.Restored))
+	}
+	newest := clock.Format(time.RFC3339)
+	oldestKept := clock.Add(-49 * time.Minute).Format(time.RFC3339)
+	if res.Restored[49].At != newest || res.Restored[0].At != oldestKept {
+		t.Errorf("kept %s..%s, want %s..%s", res.Restored[0].At, res.Restored[49].At, oldestKept, newest)
+	}
+}
+
+func TestRestoredTrackingIsDroppedForRulesNoLongerConfigured(t *testing.T) {
+	clock := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	client, r, rule := restoreRig(&clock, "1.2.3.4")
+	cfg := &Config{Schema: CurrentSchema, Rules: []RuleConfig{rule}}
+	r.All(cfg, false)
+	client.entries["default"] = []WhitelistEntry{}
+	r.All(cfg, false)
+
+	r.All(&Config{Schema: CurrentSchema}, false)
+	if len(r.ownedAtEnd) != 0 || len(r.restored) != 0 {
+		t.Errorf("tracking kept for a removed rule: owned %v restored %v", r.ownedAtEnd, r.restored)
+	}
+	// Re-added: a fresh start, nothing to compare with.
+	client.entries["default"] = []WhitelistEntry{}
+	if res := r.All(cfg, false); len(res[0].Restored) != 0 {
+		t.Errorf("restored = %+v for a re-added rule, want nothing", res[0].Restored)
+	}
+}
+
+// A legacy bare entry rewritten to CIDR is still on the whitelist when its
+// replacement lands, so the add is a migration, not a restore — even when the
+// first attempt failed and the canonical form was carried as present.
+func TestALegacyRewriteIsNotReportedAsRestored(t *testing.T) {
+	clock := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	client, r, rule := restoreRig(&clock, "1.2.3.4")
+	client.entries["default"] = []WhitelistEntry{
+		{EntryType: 1, IP: "1.2.3.4", Comment: MarkerPrefix + "a.example.com"},
+	}
+	client.addErr = errors.New("zoraxy down")
+	r.Rule(rule)
+	client.addErr = nil
+	res := r.Rule(rule)
+	if !reflect.DeepEqual(res.Added, []string{"1.2.3.4/32"}) || len(res.Restored) != 0 {
+		t.Errorf("added = %v restored = %+v, want the rewrite and nothing restored", res.Added, res.Restored)
+	}
+}
+
+func TestListFailureIsFlaggedOnTheResult(t *testing.T) {
+	client := newFakeClient()
+	client.listErr = errors.New("boom")
+	res := NewReconciler(client, &fakeResolver{m: map[string][]string{}}, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+	if !res.ListFailed {
+		t.Fatal("ListFailed must be set when the whitelist could not be read")
+	}
+	if len(res.Desired) != 0 {
+		t.Fatalf("Desired = %v, want empty", res.Desired)
+	}
+	ok := NewReconciler(newFakeClient(), &fakeResolver{m: map[string][]string{}}, 0).Rule(RuleConfig{RuleID: "default"})
+	if ok.ListFailed {
+		t.Fatal("ListFailed must stay false when the listing worked")
+	}
+}
+
+// A provider may publish a valid prefix in a spelling the plugin does not
+// write: upper case, uncompressed zeros, host bits set. checkPrefix accepts all
+// three. Kept as published, the prefix went into desired under one key while
+// the entry it produced was read back under its canonical key, so every second
+// cycle added it and the next removed it — a provider range on the whitelist
+// one cycle and off it the next.
+func TestProviderNonCanonicalPrefixIsStableAcrossCycles(t *testing.T) {
+	for published, canonical := range map[string]string{
+		"2A06:98C0::/29":     "2a06:98c0::/29",
+		"2606:4700:0:0::/32": "2606:4700::/32",
+		"104.16.0.5/13":      "104.16.0.0/13",
+	} {
+		client := newFakeClient()
+		r := newProviderReconciler(client, &fakeFetcher{prefixes: []string{published, canonical}})
+		rule := RuleConfig{RuleID: "default", Providers: []string{"cloudflare"}}
+		for cycle := 0; cycle < 3; cycle++ {
+			r.now = func() time.Time { return time.Unix(1700000000, 0).Add(time.Duration(cycle) * 13 * time.Hour) }
+			res := r.Rule(rule)
+			wantAdded := []string(nil)
+			if cycle == 0 {
+				wantAdded = []string{canonical}
+			}
+			if !reflect.DeepEqual(res.Added, wantAdded) || len(res.Removed) != 0 || len(res.Errors) != 0 {
+				t.Fatalf("%s cycle %d: added=%v removed=%v errors=%v", published, cycle, res.Added, res.Removed, res.Errors)
+			}
+			if got := res.Providers[0].Prefixes; !reflect.DeepEqual(got, []string{canonical}) {
+				t.Fatalf("%s cycle %d: provider prefixes = %v, want deduplicated canonical", published, cycle, got)
+			}
+		}
+	}
+}
+
+// An entry a provider owns, stored in a non-canonical spelling (written by
+// hand, or by an older build), is rewritten like any legacy form: the canonical
+// entry is added first, the old one removed only once the add has landed.
+func TestProviderNonCanonicalStoredEntryIsMigratedAddBeforeRemove(t *testing.T) {
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{{EntryType: 1, IP: "2A06:98C0::/29", Comment: MarkerPrefix + "cloudflare"}}
+	r := newProviderReconciler(client, &fakeFetcher{prefixes: []string{"2a06:98c0::/29"}})
+	res := r.Rule(RuleConfig{RuleID: "default", Providers: []string{"cloudflare"}})
+	if !reflect.DeepEqual(res.Added, []string{"2a06:98c0::/29"}) || !reflect.DeepEqual(res.Removed, []string{"2A06:98C0::/29"}) {
+		t.Fatalf("added=%v removed=%v", res.Added, res.Removed)
+	}
+	if !reflect.DeepEqual(client.added, []string{"2a06:98c0::/29"}) || len(client.removed) != 1 {
+		t.Fatalf("calls: added=%v removed=%v", client.added, client.removed)
+	}
+
+	// The add fails: the old spelling must stay, or the range is authorised by
+	// neither form.
+	client = newFakeClient()
+	client.entries["default"] = []WhitelistEntry{{EntryType: 1, IP: "2A06:98C0::/29", Comment: MarkerPrefix + "cloudflare"}}
+	client.addErr = fmt.Errorf("boom")
+	r = newProviderReconciler(client, &fakeFetcher{prefixes: []string{"2a06:98c0::/29"}})
+	res = r.Rule(RuleConfig{RuleID: "default", Providers: []string{"cloudflare"}})
+	if len(res.Removed) != 0 || len(client.removed) != 0 {
+		t.Fatalf("legacy spelling removed although its replacement failed: %v", res.Removed)
+	}
+}
+
+// The breadth floor is judged on what the prefix means, not how it is spelt:
+// an IPv4-mapped /101 is an IPv4 /5.
+func TestProviderFloorAppliesToTheCanonicalForm(t *testing.T) {
+	client := newFakeClient()
+	r := newProviderReconciler(client, &fakeFetcher{prefixes: []string{"::ffff:8.0.0.0/101"}})
+	res := r.Rule(RuleConfig{RuleID: "default", Providers: []string{"cloudflare"}})
+	if len(res.Added) != 0 || res.Providers[0].Error == "" {
+		t.Fatalf("added=%v error=%q", res.Added, res.Providers[0].Error)
+	}
+}
+
+// Every key of Desired is in the form step 3a writes and 3b compares: a key in
+// any other spelling is added and removed in alternate cycles.
+func TestDesiredKeysAreCanonical(t *testing.T) {
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{
+		{EntryType: 1, IP: "2001:DB8::7", Comment: MarkerPrefix + "b.example.com"},
+		{EntryType: 1, IP: "2A06:98C0::/29", Comment: MarkerPrefix + "fastly"}, // unknown: kept from what it owns
+	}
+	resolver := &fakeResolver{
+		m:    map[string][]string{"a.example.com": {"2001:DB8::1", "::ffff:192.0.2.1", "198.51.100.7"}},
+		fail: map[string]bool{"b.example.com": true},
+	}
+	r := NewReconciler(client, resolver, time.Hour)
+	r.Fetcher = &fakeFetcher{prefixes: []string{"104.16.0.5/13", "2606:4700:0:0::/32"}}
+	r.ProviderPeriod = 12 * time.Hour
+	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
+	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com", "b.example.com"}, Providers: []string{"cloudflare", "fastly"}})
+	if len(res.Desired) == 0 {
+		t.Fatal("empty desired set")
+	}
+	for k := range res.Desired {
+		if canonicalEntry(k) != k {
+			t.Errorf("desired key %q is not canonical (%q)", k, canonicalEntry(k))
+		}
+	}
+}
+
+// A bare IPv6 address added by hand authorises nothing — Zoraxy has no
+// exact-match path and neither matcher accepts it — so it must not stop the
+// plugin adding the /128 that does. v1.2.1 behaved this way; counting the bare
+// entry as already authorised denied access while the panel said it was there.
+func TestReconcileAddsBesideABareIPv6AdminEntry(t *testing.T) {
+	for admin, answer := range map[string]string{
+		"2a01:e0a:1:2:3:4:5:6":                    "2a01:e0a:1:2:3:4:5:6",
+		"2A01:E0A:1:2:3:4:5:6":                    "2a01:e0a:1:2:3:4:5:6",
+		"2a01:0e0a:0001:0002:0003:0004:0005:0006": "2a01:e0a:1:2:3:4:5:6",
+		"::ffff:8.8.4.4":                          "8.8.4.4",
+	} {
+		client := newFakeClient()
+		client.entries["default"] = []WhitelistEntry{{EntryType: 1, IP: admin, Comment: "home"}}
+		resolver := &fakeResolver{m: map[string][]string{"a.example.com": {answer}}}
+		res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}})
+		want := canonicalEntry(answer)
+		if !reflect.DeepEqual(res.Added, []string{want}) {
+			t.Errorf("admin %q: added = %v, want [%s]", admin, res.Added, want)
+		}
+		if len(res.Removed) != 0 {
+			t.Errorf("admin %q: removed %v — a manual entry is never ours", admin, res.Removed)
+		}
+	}
+	// The control: a dotted-quad IPv4 is matched by MatchIpWildcard, so it does
+	// authorise, and the plugin leaves it alone.
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{{EntryType: 1, IP: "8.8.4.4", Comment: "home"}}
+	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"8.8.4.4"}}}
+	if res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}); len(res.Added) != 0 {
+		t.Errorf("added %v beside a bare IPv4 Zoraxy does match", res.Added)
+	}
+}

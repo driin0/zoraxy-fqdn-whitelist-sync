@@ -25,7 +25,7 @@
   {
    "method": "GET",
    "endpoint": "/plugin/api/whitelist/list",
-   "reason": "Read the current whitelist to reconcile, and to recover the last authorised addresses and ranges after a restart"
+   "reason": "Read the current whitelist to reconcile, to recover the last authorised addresses and ranges after a restart, and to show every entry of a rule, country entries included, in the rule view"
   },
   {
    "method": "POST",

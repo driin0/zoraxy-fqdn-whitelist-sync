@@ -1,10 +1,13 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -641,5 +644,192 @@ func TestCloneConfigCopiesProvidersIndependently(t *testing.T) {
 	clone.Rules[0].Providers[0] = "tampered"
 	if c.Rules[0].Providers[0] != "cloudflare" {
 		t.Error("cloneConfig shares the Providers slice with the original")
+	}
+}
+
+// requireNoZeroFields fails if any field of v (a struct), or of any element
+// of a slice of structs inside it, is the zero value. It is what
+// makes TestCloneConfigCopiesEveryField catch a field added later: the
+// fixture has to be extended, and then the clone has to carry it.
+func requireNoZeroFields(t *testing.T, path string, v reflect.Value) {
+	t.Helper()
+	for i := 0; i < v.NumField(); i++ {
+		f := v.Field(i)
+		name := path + "." + v.Type().Field(i).Name
+		if f.IsZero() {
+			t.Errorf("fixture leaves %s at its zero value: populate it", name)
+			continue
+		}
+		if f.Kind() == reflect.Slice && f.Type().Elem().Kind() == reflect.Struct {
+			for j := 0; j < f.Len(); j++ {
+				requireNoZeroFields(t, name+"[]", f.Index(j))
+			}
+		}
+	}
+}
+
+// requireNoSharedSlices fails if any non-empty slice in a and b (same type)
+// shares its backing array.
+func requireNoSharedSlices(t *testing.T, path string, a, b reflect.Value) {
+	t.Helper()
+	switch a.Kind() {
+	case reflect.Struct:
+		for i := 0; i < a.NumField(); i++ {
+			requireNoSharedSlices(t, path+"."+a.Type().Field(i).Name, a.Field(i), b.Field(i))
+		}
+	case reflect.Slice:
+		if a.Len() > 0 && b.Len() > 0 && a.Index(0).Addr().Pointer() == b.Index(0).Addr().Pointer() {
+			t.Errorf("%s shares its backing array with the original", path)
+		}
+		for j := 0; j < a.Len() && j < b.Len(); j++ {
+			requireNoSharedSlices(t, path+"[]", a.Index(j), b.Index(j))
+		}
+	}
+}
+
+func TestCloneConfigCopiesEveryField(t *testing.T) {
+	fixture := &Config{
+		Schema:                  CurrentSchema,
+		IntervalSeconds:         45,
+		DNSServers:              []string{"1.1.1.1", "9.9.9.9"},
+		DNSServer:               "8.8.8.8",
+		GraceSeconds:            600,
+		ProviderIntervalSeconds: 7200,
+		UnroutableCIDRs:         []string{"192.0.2.0/24"},
+		Rules: []RuleConfig{
+			{RuleID: "default", FQDNs: []string{"a.example.com"}, Providers: []string{"cloudflare"}, Incomplete: true},
+			{RuleID: "admin", FQDNs: []string{"b.example.com", "c.example.com"}, Providers: []string{"cloudflare"}, Incomplete: true},
+		},
+	}
+	requireNoZeroFields(t, "Config", reflect.ValueOf(*fixture))
+
+	clone := cloneConfig(fixture)
+	if !reflect.DeepEqual(clone, fixture) {
+		t.Fatalf("clone = %+v\nwant    %+v", clone, fixture)
+	}
+	requireNoSharedSlices(t, "Config", reflect.ValueOf(*fixture), reflect.ValueOf(*clone))
+}
+
+func TestSaveWritesCurrentSchema(t *testing.T) {
+	s := loadStore(t, `{"interval_seconds":60,"rules":[]}`)
+	if err := s.SetInterval(120); err != nil {
+		t.Fatalf("set interval: %v", err)
+	}
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw["schema"] != float64(CurrentSchema) {
+		t.Errorf("saved schema = %v, want %d", raw["schema"], CurrentSchema)
+	}
+}
+
+// A v1.2.1 config has no "schema" key at all.
+func TestLoadTreatsMissingSchemaAsOne(t *testing.T) {
+	p := writeTempConfig(t, `{"interval_seconds":60,"rules":[{"rule_id":"default","fqdns":["a.example.com"]}]}`)
+	cfg, err := LoadConfig(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Schema != 1 {
+		t.Errorf("schema = %d, want 1", cfg.Schema)
+	}
+	if cfg.TooNew() {
+		t.Error("TooNew() = true for a v1.2.1 config, want false")
+	}
+}
+
+const tooNewConfig = `{"schema":2,"interval_seconds":60,"rules":[{"rule_id":"default","fqdns":["a.example.com"],"providers":["cloudflare"]}]}`
+
+func TestTooNewConfigLoadsWithoutRewritingTheFile(t *testing.T) {
+	p := writeTempConfig(t, tooNewConfig)
+	cfg, err := LoadConfig(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !cfg.TooNew() {
+		t.Error("TooNew() = false for schema 2, want true")
+	}
+	after, _ := os.ReadFile(p)
+	if string(after) != tooNewConfig {
+		t.Errorf("file rewritten on load:\n%s", after)
+	}
+}
+
+func TestTooNewConfigRefusesEveryPanelWrite(t *testing.T) {
+	s := loadStore(t, tooNewConfig)
+	writes := map[string]func() error{
+		"SetInterval":         func() error { return s.SetInterval(120) },
+		"SetDNSServers":       func() error { return s.SetDNSServers([]string{"1.1.1.1"}) },
+		"SetGraceSeconds":     func() error { return s.SetGraceSeconds(60) },
+		"AddFQDN":             func() error { return s.AddFQDN("default", "b.example.com") },
+		"RemoveFQDN":          func() error { return s.RemoveFQDN("default", "a.example.com") },
+		"SetUnroutableCIDRs":  func() error { return s.SetUnroutableCIDRs([]string{"192.0.2.0/24"}) },
+		"SetProviderInterval": func() error { return s.SetProviderInterval(7200) },
+		"AddProvider":         func() error { return s.AddProvider("other", "cloudflare") },
+		"RemoveProvider":      func() error { return s.RemoveProvider("default", "cloudflare") },
+	}
+	for name, write := range writes {
+		if err := write(); !errors.Is(err, ErrConfigTooNew) {
+			t.Errorf("%s: err = %v, want ErrConfigTooNew", name, err)
+		}
+	}
+	after, _ := os.ReadFile(s.path)
+	if string(after) != tooNewConfig {
+		t.Errorf("file changed by a refused write:\n%s", after)
+	}
+	if snap := s.Snapshot(); snap.IntervalSeconds != 60 || len(snap.Rules[0].FQDNs) != 1 {
+		t.Errorf("in-memory config changed by a refused write: %+v", snap)
+	}
+}
+
+func TestLoadRefusesStaticAsFQDNOrProvider(t *testing.T) {
+	for _, p := range KnownProviders {
+		if strings.EqualFold(p.ID, "static") {
+			t.Fatalf("KnownProviders contains the reserved id %q", p.ID)
+		}
+	}
+	for name, content := range map[string]string{
+		"fqdn":           `{"rules":[{"rule_id":"default","fqdns":["static"]}]}`,
+		"provider":       `{"rules":[{"rule_id":"default","fqdns":[],"providers":["static"]}]}`,
+		"invalid fqdn":   `{"rules":[{"rule_id":"default","fqdns":["not a name"]}]}`,
+		"empty provider": `{"rules":[{"rule_id":"default","fqdns":[],"providers":[""]}]}`,
+	} {
+		if _, err := LoadConfig(writeTempConfig(t, content)); err == nil {
+			t.Errorf("%s: load succeeded, want an error", name)
+		}
+	}
+	// An unknown provider id stays tolerated: the reconciler reports it like a
+	// failed fetch.
+	if _, err := LoadConfig(writeTempConfig(t, `{"rules":[{"rule_id":"default","fqdns":[],"providers":["fastly"]}]}`)); err != nil {
+		t.Errorf("unknown provider: load error %v, want it tolerated", err)
+	}
+}
+
+// A newer version may write values this binary rejects; the config must still
+// load, read-only and frozen, rather than stop the plugin.
+func TestTooNewConfigSkipsSourceValidation(t *testing.T) {
+	content := `{"schema":2,"rules":[{"rule_id":"default","fqdns":["static","not a name"],"providers":["static",""]}]}`
+	p := writeTempConfig(t, content)
+	cfg, err := LoadConfig(p)
+	if err != nil {
+		t.Fatalf("load: %v, want a too-new config to load", err)
+	}
+	if !cfg.TooNew() {
+		t.Error("TooNew() = false, want true")
+	}
+	if after, _ := os.ReadFile(p); string(after) != content {
+		t.Errorf("file rewritten on load:\n%s", after)
+	}
+}
+
+// unroutable_cidrs stays validated: the frozen rules rely on it to revoke.
+func TestTooNewConfigStillValidatesUnroutable(t *testing.T) {
+	if _, err := LoadConfig(writeTempConfig(t, `{"schema":2,"unroutable_cidrs":["nonsense"],"rules":[]}`)); err == nil {
+		t.Error("load succeeded with invalid unroutable_cidrs, want an error")
 	}
 }

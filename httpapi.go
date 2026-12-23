@@ -13,10 +13,17 @@ type RuleLister interface {
 	ListAccessRules() ([]AccessRuleInfo, error)
 }
 
+// EntryLister is what the rule view reads from Zoraxy.
+type EntryLister interface {
+	ListWhitelistIP(ruleID string) ([]WhitelistEntry, error)
+	ListWhitelistCountry(ruleID string) ([]WhitelistEntry, error)
+}
+
 type APIServer struct {
 	Store   *ConfigStore
 	Status  *StatusStore
 	Rules   RuleLister
+	Entries EntryLister
 	Trigger chan struct{}
 	// ForceProviders is raised by the Refresh button and lowered by the
 	// reconcile loop, which is the only reader.
@@ -63,6 +70,9 @@ func (a *APIServer) handleState(w http.ResponseWriter, r *http.Request) {
 		"results":                   results,
 		"provider_interval_seconds": cfg.ProviderIntervalSeconds,
 		"available_providers":       availableProviders(),
+		// The panel is read-only and removals are suspended while this is
+		// true; every write answers ErrConfigTooNew.
+		"schema_too_new": cfg.TooNew(),
 	})
 }
 
@@ -81,6 +91,52 @@ func (a *APIServer) handleRules(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handleEntries serves the read-only view of one rule: Zoraxy's live listing
+// analysed against the reconciler's last result.
+func (a *APIServer) handleEntries(w http.ResponseWriter, r *http.Request) {
+	ruleID := r.URL.Query().Get("rule_id")
+	if ruleID == "" {
+		writeErr(w, http.StatusBadRequest, "rule_id is required")
+		return
+	}
+	ips, err := a.Entries.ListWhitelistIP(ruleID)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	countries, err := a.Entries.ListWhitelistCountry(ruleID)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	cfg := a.Store.Snapshot()
+	var rule RuleConfig // a rule absent from the config analyses as empty
+	for _, rc := range cfg.Rules {
+		if rc.RuleID == ruleID {
+			rule = rc
+			break
+		}
+	}
+	// Snapshot never sets Incomplete (only Reconciler.All does); derive it so
+	// the view agrees with what the loop does.
+	rule.Incomplete = cfg.TooNew()
+	var res *ReconcileResult
+	lastRun, results := a.Status.Snapshot()
+	for i := range results {
+		if results[i].RuleID == ruleID {
+			res = &results[i]
+			break
+		}
+	}
+	view := AnalyseRule(ruleID, ips, countries, res, rule)
+	// Before any cycle a rule without sources is not yet "never analysed": an
+	// empty rule in the config is reconciled like any other.
+	if lastRun.IsZero() && view.State == StateNoSources {
+		view.State = StateBeforeFirstCycle
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (a *APIServer) handleFQDNAdd(w http.ResponseWriter, r *http.Request) {
@@ -211,10 +267,23 @@ func postOnly(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// getOnly is postOnly's counterpart for read-only routes: any other method
+// answers 405, so a read route never has the shape of a write.
+func getOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		h(w, r)
+	}
+}
+
 // Register wires the API handlers under uiPath+"/api/..." on the default mux.
 func (a *APIServer) Register(uiPath string) {
 	http.HandleFunc(uiPath+"/api/state", a.handleState)
 	http.HandleFunc(uiPath+"/api/rules", a.handleRules)
+	http.HandleFunc(uiPath+"/api/entries", getOnly(a.handleEntries))
 	http.HandleFunc(uiPath+"/api/fqdn/add", postOnly(a.handleFQDNAdd))
 	http.HandleFunc(uiPath+"/api/fqdn/remove", postOnly(a.handleFQDNRemove))
 	http.HandleFunc(uiPath+"/api/interval", postOnly(a.handleInterval))

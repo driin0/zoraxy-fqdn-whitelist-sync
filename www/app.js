@@ -19,15 +19,6 @@ let currentRule = "default";
 let unreachable = null;      // /api/state did not answer: the plugin is gone
 let rulesUnavailable = null; // /api/rules did not answer: Zoraxy's rule API is
 
-function esc(s) {
-    return String(s == null ? "" : s)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
-}
-
 function notify(msg, ok) {
     if (window.parent && window.parent.msgbox) {
         window.parent.msgbox(msg, ok !== false);
@@ -128,9 +119,19 @@ function renderStatusMsg() {
                   '). These are the last values received — changes will not be saved.')).show();
         return;
     }
+    // Every write fails server side while the stored schema is newer than this
+    // build understands; say why once, instead of a generic error per edit.
+    // Above the access-rule warning: that one leaves syncing unaffected, this
+    // one is the plugin refusing every change.
+    if (stateCache && stateCache.schema_too_new) {
+        $m.attr("class", "ui negative message")
+            .html('<i class="exclamation triangle icon"></i> The configuration was written by a newer version of this plugin. ' +
+                'Nothing is revoked except addresses in the never-authorise list, and changes are refused until that version is reinstalled.').show();
+        return;
+    }
     // The plugin is fine here: it is Zoraxy's own access-rule API that did not
     // answer. Syncing continues and writes persist, so this must not say the
-    // things the message above says.
+    // things the unreachable message says.
     if (rulesUnavailable) {
         $m.attr("class", "ui warning message")
             .html('<i class="exclamation triangle icon"></i> Zoraxy did not return its access rules (' +
@@ -206,7 +207,8 @@ function applyHowtoDefault(ruleID, isEmpty) {
     if (!stateCache) return;
     if (howtoAppliedTo.get(ruleID) === isEmpty) return;
     howtoAppliedTo.set(ruleID, isEmpty);
-    const el = document.querySelector("details.howto");
+    // By id: the class is styling, shared with the entries view above it.
+    const el = document.getElementById("howto");
     if (el) el.open = isEmpty;
 }
 
@@ -365,6 +367,29 @@ function renderCurrent() {
     $("#ruleTitle").text(info ? info.name : currentRule);
     renderStatusMsg();
     renderTable();
+    loadEntries();
+}
+
+// "All entries on this rule" is fetched only while its <details> is open, so a
+// closed panel costs the plugin nothing. The height follows through the
+// existing syncFrameHeight observers; nothing here sizes the frame.
+// entriesShownFor is the rule #entriesBody was last drawn for: on a switch the
+// old table is replaced by a placeholder at once, never left under the new
+// rule's title until the fetch answers.
+let entriesShownFor = null;
+function loadEntries() {
+    if (!$("#entriesView").prop("open")) return;
+    const rule = currentRule;
+    if (entriesShownFor !== rule) {
+        entriesShownFor = rule;
+        $("#entriesBody").html(renderEntriesLoading());
+    }
+    apiGet("./api/entries?rule_id=" + encodeURIComponent(rule), function (view) {
+        if (rule !== currentRule) return;
+        $("#entriesBody").html(renderEntries(view));
+    }, function (err) {
+        if (err && rule === currentRule) $("#entriesBody").html(renderEntriesError(err));
+    });
 }
 
 function loadRules() {
@@ -395,6 +420,9 @@ function loadState() {
         }
         populateProviderDropdown(state.available_providers || []);
         $("#lastRun").text(state.last_run ? "Last sync: " + new Date(state.last_run).toLocaleString() : "No sync yet");
+        // The first paint (loadRules) precedes this answer, so a message that
+        // depends on the state — the schema-too-new banner — is drawn here.
+        renderStatusMsg();
         renderTable();
     }, setUnreachable);
 }
@@ -547,8 +575,11 @@ $(function () {
             () => { notify("Refresh triggered", true); loadRules(); setTimeout(loadState, 600); }, "Refresh failed");
     });
 
+    $("#entriesView").on("toggle", loadEntries);
+
     loadRules().always(loadState);
     setInterval(loadState, 5000);
+    setInterval(loadEntries, 5000);
     startFrameHeightSync();
 });
 

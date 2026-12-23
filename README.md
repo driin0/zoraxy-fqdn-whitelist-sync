@@ -115,6 +115,7 @@ The plugin writes `config.json` next to its binary on first start:
 
 | Key | Meaning | Default |
 |---|---|---|
+| `schema` | The configuration format, written by the plugin on every save. A file without it is schema 1. Leave it alone. | `1` |
 | `interval_seconds` | How often to re-resolve and reconcile. Minimum 15. | `30` |
 | `dns_servers` | Resolvers to query, in order. Empty means the system resolver. Used for FQDN lookups only — provider lists are always fetched through the system resolver. | system |
 | `dns_failure_grace_seconds` | How long to keep the last known IPs when a lookup fails ambiguously. `0` fails closed at once. | `3600` |
@@ -143,6 +144,70 @@ plugin and revokes its API key, but the whitelist entries stay in the access
 rule — its provider prefixes, twenty-two for Cloudflare today. Delete them from the
 Access Rules panel if you no longer want them.
 
+## The rule view
+
+Each rule in the panel has an **All entries on this rule** view: a read-only
+list of every IP entry on the Zoraxy access rule, the plugin's and the
+administrator's, with who owns each and what the plugin makes of it. Countries
+are listed underneath, upper case; the plugin does not manage them. The entries
+are always listed; the notes that compare them with what the plugin wants come
+from the last cycle, and when there is none to compare with a line above the
+table says why: no cycle has run yet since the plugin started, the plugin has
+no FQDN or provider on this rule, or the last cycle could not read the rule's
+whitelist. If the view itself cannot read the rule it says so rather than
+showing an empty list. An empty table would read as "nothing is whitelisted".
+
+The notes on an entry:
+
+| Note | Meaning | What to do |
+|---|---|---|
+| also added by hand (wanted by …) | An entry added by an administrator holds an address or range the plugin also wants (a "manual duplicate"). Usually it is the only entry for that address: the plugin does not add its own beside an entry that already authorises it. | Nothing needs fixing. Removing the name or provider from the plugin will not revoke the address, because the manual entry is what authorises it. Delete the manual one if that is not what you want; the plugin then adds its own on the next cycle. |
+| deleted outside the plugin and restored on … | A managed entry was removed in Zoraxy and the plugin put it back on the next cycle (shown for 24 hours, and not across a restart). | If you wanted it gone, remove the FQDN or provider from the plugin. |
+| already covered by | The entry lies inside a wider range that is also on the rule. | Informational. The narrower entry is redundant, not wrong. |
+| no longer wanted, being removed | The plugin owns the entry but no longer wants it (the name stopped resolving to it, the range was withdrawn or blocked). | Nothing; it goes on the cycle. |
+| not wanted by what this version can read, removal suspended | The same, on a configuration written by a newer version: removals are suspended (see below), so the entry stays. | Reinstall the newer version, or nothing. |
+| Zoraxy does not match a bare IPv6 address, it needs … | An entry added by hand holds an IPv6 address without a prefix length. Zoraxy matches an entry either as four dotted IPv4 octets or as a CIDR, so this one authorises nothing. If the plugin wants the address it adds its own CIDR beside it. | Replace it with the CIDR shown (the `/128` of the address), or delete it. |
+| not analysed | The entry is neither an address nor a CIDR, typically a Zoraxy wildcard such as `192.168.1.*`. It is listed but not compared with anything. | Nothing; waiting does not change it. |
+
+## Managed entries are edited in the plugin, not in Zoraxy
+
+Entries whose comment starts with `fqdn-sync:` belong to the plugin, and
+the plugin converges them to what is configured on every cycle. Changing one in
+Zoraxy's Access Rules panel is not an edit, it is a disagreement the plugin
+resolves, usually by undoing it. What happens today, with FQDN and provider
+entries (statics do not exist yet):
+
+| What you do in Zoraxy | What happens |
+|---|---|
+| Delete a managed entry | It is restored within one interval and the view notes "restored". |
+| Delete it and add a different IP | The old entry comes back and the new one is yours: both stay authorised. |
+| Add the same address again, written the same way, with another comment | Zoraxy keeps one entry per address string and overwrites its comment, so the managed entry itself becomes a manual one ("manual duplicate"). The address stays authorised, but the plugin no longer owns it: removing the FQDN or provider will not revoke it. |
+| Add the same address in another form (`1.2.3.4` beside `1.2.3.4/32`) | These are two different keys, so both stay, and yours is marked "manual duplicate". A bare IPv6 address is the exception: it authorises nothing, so it is marked as needing its `/128` instead. |
+| Add an entry whose comment starts with `fqdn-sync:` | The plugin treats it as its own and removes it on the next cycle if it does not want it. Never write that prefix by hand. |
+
+To change what is authorised, change the FQDNs or providers of the rule in the
+plugin's panel.
+
+## A configuration from a newer version
+
+`schema` says which format `config.json` is in. If you go back to this version
+after a newer one has saved the file (the schema number is higher than the one
+this binary knows), the plugin cannot tell what the file wants: it may hold
+sources this version does not understand. So it takes the safe side:
+
+- **Removals are suspended.** Nothing is revoked, because an entry it cannot
+  account for might be wanted by a source it cannot see. The one exception is
+  an owned entry inside `unroutable_cidrs`, which is never allowed.
+- **The panel is read-only.** It shows a red banner saying the configuration
+  was written by a newer version (nothing is revoked except addresses in the
+  never-authorise list), and every change is refused with an error, because
+  saving would drop whatever this version does not read.
+- What this version does understand is still synced, and the rule view still
+  works; it marks owned entries this version does not want as "removal
+  suspended".
+
+Upgrade the plugin again to leave this state.
+
 ## Build
 
 ```sh
@@ -150,6 +215,32 @@ go build .
 ```
 
 No external dependencies.
+
+## Test
+
+```sh
+go test ./...
+```
+
+The end-to-end suite starts a real Zoraxy with the freshly built plugin
+installed, so the plugin's writes travel Zoraxy's plugin API with the key
+Zoraxy issued it. It runs against Zoraxy v3.3.5 and v3.3.6-rc1, one binary per
+run. It needs Node 20+ and a Zoraxy built from a release tag. Build each in a
+detached worktree at the tag: a working checkout of Zoraxy is not the tagged
+release, and a suite run against it measures the wrong tree.
+
+```sh
+git -C <zoraxy checkout> worktree add --detach <dir>/zoraxy-v3.3.5 v3.3.5
+(cd <dir>/zoraxy-v3.3.5/src && go build -o zoraxy .)
+ZORAXY_BIN=<dir>/zoraxy-v3.3.5/src/zoraxy node --test e2e/*.test.js
+```
+
+Repeat with `v3.3.6-rc1` for the second. Remove a worktree with
+`git -C <zoraxy checkout> worktree remove <dir>/zoraxy-v3.3.5` when you are done.
+
+Without `ZORAXY_BIN` every test is skipped and the run exits 0. Each run leaves
+its Zoraxy directory, logs included, under `$TMPDIR/fqdn-sync-e2e/`; runs older
+than a day are swept.
 
 ## Licence
 

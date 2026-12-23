@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"regexp"
@@ -170,6 +171,20 @@ func TestPanelScriptsAreEmbedded(t *testing.T) {
 		if _, err := content.ReadFile("www/" + s[1]); err != nil {
 			t.Errorf("index.html loads ./%s, which is not in the embedded www/: %v", s[1], err)
 		}
+	}
+
+	// entries.js and app.js use esc from html.js at load time, so order matters.
+	html := string(b)
+	pos := func(name string) int { return strings.Index(html, `src="./`+name+`"`) }
+	for _, name := range []string{"html.js", "entries.js"} {
+		if pos(name) < 0 {
+			t.Errorf("index.html does not load ./%s", name)
+		} else if pos(name) > pos("app.js") {
+			t.Errorf("./%s must load before ./app.js", name)
+		}
+	}
+	if pos("html.js") > pos("entries.js") {
+		t.Error("./html.js must load before ./entries.js")
 	}
 }
 
@@ -397,5 +412,279 @@ func TestPanelReleasesTheSharedFrameWhenItGoesAway(t *testing.T) {
 		if !regexp.MustCompile(required.pattern).MatchString(src) {
 			t.Error(required.missing)
 		}
+	}
+}
+
+// renderEntries and renderEntriesError build HTML strings from data that
+// ultimately came from Zoraxy comments and rule owners, so they are pure
+// functions in their own file and tested through node, like apiError.
+func runEntriesScript(t *testing.T, body string) string {
+	t.Helper()
+	if _, err := exec.LookPath("node"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("node not found in CI: %v", err)
+		}
+		t.Skipf("node not installed: %v", err)
+	}
+	script := `const { renderEntries, renderEntriesError, renderEntriesLoading } = require("./www/entries.js");
+` + body
+	cmd := exec.Command("node", "-e", script)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("running node: %v\n%s", err, stderr.String())
+	}
+	return string(out)
+}
+
+func TestEntriesViewEscapesEverythingItDraws(t *testing.T) {
+	out := runEntriesScript(t, `
+const view = {rule_id:"r", analysed:true, incomplete:false,
+  entries:[{ip:"1.2.3.4", canonical:"1.2.3.4", comment:"<img src=x onerror=1>", managed:true,
+            owner:'a"b\'<c>', owner_kind:"fqdn", findings:[{code:"<b>x</b>", detail:""}]}],
+  countries:[{cc:"IT", comment:"<script>alert(1)</script>"}]};
+console.log(renderEntries(view));`)
+	for _, bad := range []string{"<img", "<script", "<b>x", `a"b`, "<c>"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("output contains unescaped %q:\n%s", bad, out)
+		}
+	}
+	for _, good := range []string{"&lt;img src=x onerror=1&gt;", "a&quot;b&#39;&lt;c&gt;", "&lt;b&gt;x&lt;/b&gt;"} {
+		if !strings.Contains(out, good) {
+			t.Errorf("output lacks escaped %q:\n%s", good, out)
+		}
+	}
+}
+
+func TestEntriesViewLabelsEveryFindingCode(t *testing.T) {
+	out := runEntriesScript(t, `
+const codes = ["manual_duplicate","restored","contained","pending_removal","not_analysed","bare_ipv6"];
+const view = {rule_id:"r", analysed:true, incomplete:false, countries:[],
+  entries: codes.map(c => ({ip:"1.1.1.1", canonical:"1.1.1.1", comment:"", managed:true, owner:"o", owner_kind:"fqdn", findings:[{code:c, detail:""}]}))};
+console.log(renderEntries(view));`)
+	for _, want := range []string{
+		"also added by hand — removing it from the plugin will not revoke it",
+		"deleted outside the plugin and restored",
+		"already covered by",
+		"no longer wanted — being removed",
+		"not analysed",
+		"Zoraxy does not match a bare IPv6 address — it needs /128",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing label %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestEntriesViewRendersUnknownFindingCodeEscaped(t *testing.T) {
+	out := runEntriesScript(t, `
+const view = {rule_id:"r", analysed:true, incomplete:false, countries:[],
+  entries:[{ip:"1.1.1.1", canonical:"1.1.1.1", comment:"", managed:false, owner:"", owner_kind:"", findings:[{code:"future<code>", detail:""}]}]};
+console.log(renderEntries(view));`)
+	if !strings.Contains(out, "future&lt;code&gt;") || strings.Contains(out, "future<code>") {
+		t.Errorf("unknown code not rendered escaped:\n%s", out)
+	}
+}
+
+// Every state draws the table: owners, comments and the findings that need no
+// cycle are true either way. Before the state existed a rule with no source
+// said "waiting for the first cycle" forever and showed nothing.
+func TestEntriesViewRendersEveryStateWithTheTable(t *testing.T) {
+	for state, note := range map[string]string{
+		"before_first_cycle": "No sync cycle has run yet",
+		"no_sources":         "The plugin has no source on this rule",
+		"list_failed":        "could not read this rule&#39;s whitelist",
+		"analysed":           "",
+	} {
+		out := runEntriesScript(t, `
+console.log(renderEntries({rule_id:"r", state:"`+state+`", analysed:`+fmt.Sprint(state == "analysed")+`, incomplete:false, countries:[],
+  entries:[{ip:"10.0.0.5/32", canonical:"10.0.0.5/32", comment:"", managed:false, owner:"", owner_kind:"", findings:[{code:"contained", detail:"10.0.0.0/24"}]}]}));`)
+		if !strings.Contains(out, "<table") || !strings.Contains(out, "already covered by 10.0.0.0/24") {
+			t.Errorf("%s: no table:\n%s", state, out)
+		}
+		if note != "" && !strings.Contains(out, note) {
+			t.Errorf("%s: note %q missing:\n%s", state, note, out)
+		}
+		if state == "analysed" && strings.Contains(out, "muted\">No sync") {
+			t.Errorf("analysed view carries a state note:\n%s", out)
+		}
+	}
+	// A server from before "state": analysed:false reads as before the first cycle.
+	out := runEntriesScript(t, `console.log(renderEntries({rule_id:"r", analysed:false, incomplete:false, entries:[], countries:[]}));`)
+	if !strings.Contains(out, "No sync cycle has run yet") {
+		t.Errorf("stateless not-analysed view:\n%s", out)
+	}
+}
+
+// On a frozen rule removals are suspended (but for the never-authorise list),
+// so "being removed" and "could not be read" were both false.
+func TestEntriesViewOnAFrozenRuleSaysRemovalIsSuspended(t *testing.T) {
+	render := func(incomplete bool) string {
+		return runEntriesScript(t, `
+console.log(renderEntries({rule_id:"r", state:"analysed", analysed:true, incomplete:`+fmt.Sprint(incomplete)+`, countries:[],
+  entries:[{ip:"203.0.113.7/32", canonical:"203.0.113.7/32", comment:"", managed:true, owner:"x.example.com", owner_kind:"fqdn", findings:[{code:"pending_removal", detail:""}]}]}));`)
+	}
+	out := render(true)
+	for _, want := range []string{"not wanted by what this version can read — removal suspended", "written by a newer version", "removals are suspended"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("frozen view lacks %q:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"being removed", "could not be read"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("frozen view says %q:\n%s", bad, out)
+		}
+	}
+	if out := render(false); !strings.Contains(out, "no longer wanted — being removed") || strings.Contains(out, "suspended") {
+		t.Errorf("readable view:\n%s", out)
+	}
+}
+
+// Each finding's detail is worked into its sentence, not appended to the label:
+// "…will not revoke it home.example.com" and a raw RFC3339 stamp read as noise.
+func TestEntriesViewFormatsFindingDetails(t *testing.T) {
+	out := runEntriesScript(t, `
+const at = "2026-12-19T10:00:00Z";
+const f = (code, detail) => ({ip:"1.1.1.1", canonical:"1.1.1.1", comment:"", managed:false, owner:"", owner_kind:"", findings:[{code, detail}]});
+console.log(renderEntries({rule_id:"r", state:"analysed", analysed:true, incomplete:false, countries:[], entries:[
+  f("manual_duplicate", "home.example.com"), f("restored", at), f("contained", "10.0.0.0/24"),
+  f("bare_ipv6", "2001:db8::1/128"), f("manual_duplicate", "<b>")]}));
+console.log("LOCAL=" + new Date(at).toLocaleString());`)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	local := strings.TrimPrefix(lines[len(lines)-1], "LOCAL=")
+	for _, want := range []string{
+		"will not revoke it (wanted by home.example.com)",
+		"deleted outside the plugin and restored on " + html.EscapeString(local),
+		"already covered by 10.0.0.0/24",
+		"Zoraxy does not match a bare IPv6 address — it needs 2001:db8::1/128",
+		"(wanted by &lt;b&gt;)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(lines[0], "2026-12-19T10:00:00Z") {
+		t.Errorf("restored shows the raw stamp:\n%s", out)
+	}
+}
+
+// Switching rule must not leave the previous rule's entries under the new
+// rule's title while the fetch is in flight.
+func TestPanelClearsTheEntriesOnARuleSwitch(t *testing.T) {
+	if out := runEntriesScript(t, `console.log(renderEntriesLoading());`); !strings.Contains(out, "Loading") {
+		t.Errorf("placeholder = %s", out)
+	}
+	b, err := content.ReadFile("www/app.js")
+	if err != nil {
+		t.Fatalf("reading embedded app.js: %v", err)
+	}
+	body := funcBody(t, string(b), "loadEntries")
+	clear := strings.Index(body, "renderEntriesLoading()")
+	fetch := strings.Index(body, "apiGet(")
+	if clear < 0 || fetch < 0 || clear > fetch {
+		t.Errorf("loadEntries does not replace the old rule's entries before fetching the new one's:\n%s", body)
+	}
+}
+
+func TestEntriesViewRendersFailureAsUnknownNotEmpty(t *testing.T) {
+	out := runEntriesScript(t, `console.log(renderEntriesError("boom <x>"));`)
+	if !strings.Contains(out, "boom &lt;x&gt;") || strings.Contains(out, "<x>") {
+		t.Errorf("failure message missing or unescaped:\n%s", out)
+	}
+	if strings.Contains(strings.ToLower(out), "no entries") {
+		t.Errorf("a failure must not read as an empty list:\n%s", out)
+	}
+}
+
+func TestEntriesViewOnlyUnmanagedIsAddedByHand(t *testing.T) {
+	render := func(managed string) string {
+		return runEntriesScript(t, `
+console.log(renderEntries({rule_id:"r", analysed:true, incomplete:false, countries:[],
+  entries:[{ip:"1.1.1.1", canonical:"1.1.1.1", comment:"", managed:`+managed+`, owner:"", owner_kind:"", findings:[]}]}));`)
+	}
+	if out := render("true"); strings.Contains(out, "added by hand") || !strings.Contains(out, "(no owner)") {
+		t.Errorf("managed entry with empty owner must not read as manual:\n%s", out)
+	}
+	if out := render("false"); !strings.Contains(out, "added by hand") {
+		t.Errorf("unmanaged entry must read as added by hand:\n%s", out)
+	}
+}
+
+func TestEntriesViewShowsCountryCodesUpperCase(t *testing.T) {
+	out := runEntriesScript(t, `
+console.log(renderEntries({rule_id:"r", analysed:true, incomplete:false, entries:[],
+  countries:[{cc:"it", comment:"<b>"}]}));`)
+	if !strings.Contains(out, "IT (&lt;b&gt;)") || strings.Contains(out, ">it") || strings.Contains(out, " it ") {
+		t.Errorf("country code not shown upper case and escaped:\n%s", out)
+	}
+}
+
+// funcBody returns the source of a top-level `function name(` in app.js, up to
+// the next top-level function. Source-level because app.js needs jQuery and a
+// DOM, which node does not have.
+func funcBody(t *testing.T, src, name string) string {
+	t.Helper()
+	start := strings.Index(src, "\nfunction "+name+"(")
+	if start < 0 {
+		t.Fatalf("app.js has no function %s", name)
+	}
+	end := strings.Index(src[start+1:], "\nfunction ")
+	if end < 0 {
+		return src[start:]
+	}
+	return src[start : start+1+end]
+}
+
+// The panel's first paint comes from loadRules, before /api/state has
+// answered, and renderStatusMsg was only reached through renderCurrent. So the
+// banner that depends on the state — the configuration is newer than this
+// build, every change is refused — was never drawn when the panel opened.
+// And while it holds, it outranks Zoraxy's access-rule warning, which leaves
+// syncing unaffected.
+func TestPanelDrawsTheSchemaBannerFromTheState(t *testing.T) {
+	b, err := content.ReadFile("www/app.js")
+	if err != nil {
+		t.Fatalf("reading embedded app.js: %v", err)
+	}
+	src := string(b)
+	if !regexp.MustCompile(`renderStatusMsg\(\)`).MatchString(funcBody(t, src, "loadState")) {
+		t.Error("loadState no longer calls renderStatusMsg — the schema-too-new banner is not drawn when the panel opens")
+	}
+	msg := funcBody(t, src, "renderStatusMsg")
+	tooNew := strings.Index(msg, "if (stateCache && stateCache.schema_too_new)")
+	rules := strings.Index(msg, "if (rulesUnavailable)")
+	if tooNew < 0 || rules < 0 {
+		t.Fatal("renderStatusMsg's branches were renamed; this guard no longer guards anything")
+	}
+	if tooNew > rules {
+		t.Error("the access-rule warning outranks the schema-too-new banner")
+	}
+}
+
+// Two <details> share the howto class for their styling. Selecting the how-to
+// by that class picked the first one, the entries view, so the how-to's
+// auto-open opened the entries list instead.
+func TestPanelFindsTheHowtoByItsID(t *testing.T) {
+	app, err := content.ReadFile("www/app.js")
+	if err != nil {
+		t.Fatalf("reading embedded app.js: %v", err)
+	}
+	page, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatalf("reading embedded index.html: %v", err)
+	}
+	body := funcBody(t, string(app), "applyHowtoDefault")
+	if !strings.Contains(body, `getElementById("howto")`) {
+		t.Error("applyHowtoDefault does not find the how-to by its id")
+	}
+	if regexp.MustCompile(`querySelector(All)?\(\s*["'][^"']*\.howto`).MatchString(string(app)) {
+		t.Error("app.js selects by the howto class, which the entries view shares")
+	}
+	if n := strings.Count(string(page), `id="howto"`); n != 1 {
+		t.Errorf("index.html has %d elements with id=\"howto\", want 1", n)
+	}
+	if !regexp.MustCompile(`<details id="howto"[^>]*>\s*<summary><i class="info circle icon"></i>How the sync works`).MatchString(string(page)) {
+		t.Error(`id="howto" is not on the "How the sync works" <details>`)
 	}
 }

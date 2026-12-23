@@ -122,3 +122,25 @@ func TestListAccessRulesParsesAndSendsAuth(t *testing.T) {
 		t.Errorf("rules = %+v, unexpected", rules)
 	}
 }
+
+func TestListWhitelistCountryCallsTheCountryListing(t *testing.T) {
+	var gotAuth, gotType, gotID string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotType = r.URL.Query().Get("type")
+		gotID = r.URL.Query().Get("id")
+		w.Write([]byte(`[{"EntryType":0,"CC":"IT","IP":"","Comment":"home"}]`))
+	}))
+	defer srv.Close()
+
+	entries, err := newTestClient(srv).ListWhitelistCountry("r1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if gotAuth != "Bearer test-key" || gotType != "country" || gotID != "r1" {
+		t.Errorf("auth=%q type=%q id=%q", gotAuth, gotType, gotID)
+	}
+	if len(entries) != 1 || entries[0].CC != "IT" {
+		t.Errorf("entries = %+v", entries)
+	}
+}
