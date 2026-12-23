@@ -14,7 +14,7 @@ type EntryView struct {
 	Comment   string    `json:"comment"`   // decoded with html.UnescapeString
 	Managed   bool      `json:"managed"`
 	Owner     string    `json:"owner"`      // marker owner token, "" if manual
-	OwnerKind string    `json:"owner_kind"` // "fqdn" | "provider" | "unknown" | ""
+	OwnerKind string    `json:"owner_kind"` // "fqdn" | "provider" | "static" | "unknown" | ""
 	Findings  []Finding `json:"findings"`
 }
 
@@ -39,7 +39,7 @@ type CountryView struct {
 const (
 	StateAnalysed         = "analysed"
 	StateBeforeFirstCycle = "before_first_cycle" // no cycle has run since the plugin started
-	StateNoSources        = "no_sources"         // no FQDN or provider on this rule: no cycle will analyse it
+	StateNoSources        = "no_sources"         // no FQDN, provider or static on this rule: no cycle will analyse it
 	StateListFailed       = "list_failed"        // the last cycle could not read the whitelist
 )
 
@@ -48,11 +48,14 @@ type RuleView struct {
 	RuleID string `json:"rule_id"`
 	// State says why a rule is or is not analysed; Analysed is kept for
 	// compatibility and is State == StateAnalysed.
-	State      string        `json:"state"`
-	Analysed   bool          `json:"analysed"`
-	Incomplete bool          `json:"incomplete"`
-	Entries    []EntryView   `json:"entries"`
-	Countries  []CountryView `json:"countries"`
+	State      string `json:"state"`
+	Analysed   bool   `json:"analysed"`
+	Incomplete bool   `json:"incomplete"`
+	// IncompleteReason is one of the Incomplete* constants while Incomplete
+	// is set, "" otherwise. The handler sets it; AnalyseRule does not know it.
+	IncompleteReason string        `json:"incomplete_reason"`
+	Entries          []EntryView   `json:"entries"`
+	Countries        []CountryView `json:"countries"`
 }
 
 // AnalyseRule combines Zoraxy's live listing of a rule with the reconciler's
@@ -70,7 +73,7 @@ func AnalyseRule(ruleID string, ips, countries []WhitelistEntry, res *ReconcileR
 	case res != nil && res.ListFailed:
 		state, res = StateListFailed, nil
 	case res != nil:
-	case len(rule.FQDNs) == 0 && len(rule.Providers) == 0:
+	case len(rule.FQDNs) == 0 && len(rule.Providers) == 0 && len(rule.Static) == 0:
 		state = StateNoSources
 	default:
 		state = StateBeforeFirstCycle
@@ -104,7 +107,9 @@ func AnalyseRule(ruleID string, ips, countries []WhitelistEntry, res *ReconcileR
 		}
 		if owner, _, ok := parseMarker(pv.view.Comment); ok {
 			pv.view.Managed, pv.view.Owner = true, owner
-			if _, isProv := LookupProvider(owner); isProv {
+			if owner == ReservedOwner {
+				pv.view.OwnerKind = "static"
+			} else if _, isProv := LookupProvider(owner); isProv {
 				pv.view.OwnerKind = "provider"
 			} else if validateFQDN(owner) == nil {
 				pv.view.OwnerKind = "fqdn"

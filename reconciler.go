@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -29,8 +30,11 @@ type ReconcileResult struct {
 	// Providers holds one entry per provider configured on this rule, healthy
 	// or not. Built fresh each cycle — see the doc comment on ProviderStatus.
 	Providers []ProviderStatus
+	// Statics holds one entry per static configured on this rule, in config
+	// order. Built fresh each cycle, like Providers.
+	Statics []StaticStatus
 	// Desired is the rule's desired set for this cycle, canonical form ->
-	// owner (an FQDN or a provider id): exactly the map step 3a iterates.
+	// owner (an FQDN, a provider id or ReservedOwner): exactly the map step 3a iterates.
 	// Allocated per cycle and only read after 3a, so publishing it by
 	// reference is safe.
 	Desired map[string]string
@@ -77,6 +81,18 @@ type ProviderStatus struct {
 	// the operator is checking whether their edit took effect. A bool, so the
 	// publish-by-reference contract on ReconcileResult is unaffected.
 	Blocked bool `json:"blocked"`
+}
+
+// StaticStatus is how one static's outcome is reported to the UI. CIDR is the
+// canonical form, or the value as written when it does not canonicalise.
+// Blocked says the static was refused this cycle (below the width floor or
+// overlapping unroutable_cidrs); Error explains either that or why the value
+// could not be read.
+type StaticStatus struct {
+	CIDR    string `json:"cidr"`
+	Note    string `json:"note"`
+	Blocked bool   `json:"blocked"`
+	Error   string `json:"error"`
 }
 
 // toCIDR turns a single address into its single-host CIDR form (/32 for IPv4,
@@ -224,8 +240,12 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		Grace:     map[string]string{},
 		Offline:   map[string][]string{},
 		Providers: []ProviderStatus{},
+		Statics:   []StaticStatus{},
 		Desired:   map[string]string{},
 	}
+	// incomplete gates removals in 3b. All() sets it from the config; the
+	// static pass can also raise it for this cycle.
+	incomplete := rule.Incomplete
 
 	// 1. Read the current whitelist first: the grace path answers "what were
 	// this FQDN's last known IPs?" from the entries we already own, which is
@@ -474,6 +494,43 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		result.Providers = append(result.Providers, status)
 	}
 
+	// 2c. Static pass. A third explicit pass for the reason given at 2b: a
+	// constant has no outcomes to classify and no failure policy, only the
+	// checks below, re-run every cycle because unroutable_cidrs can change at
+	// any moment and a hand-edited config skips the API's checks.
+	//   - does not canonicalise: reported, and the rule is incomplete for this
+	//     cycle (All() has normally said so already) — not added, nothing
+	//     else removed but the unroutable;
+	//   - below the width floor, or overlapping unroutable_cidrs: blocked, not
+	//     desired, so an owned entry for it is revoked in 3b;
+	//   - otherwise desired under ReservedOwner, unless an earlier pass already
+	//     claimed it (first provenance wins).
+	// No grace, no cache, no fallback: the value is in the config.
+	for _, e := range rule.Static {
+		status := StaticStatus{CIDR: e.CIDR, Note: e.Note}
+		p, ok := canonicalPrefix(strings.TrimSpace(e.CIDR))
+		switch {
+		case !ok:
+			incomplete = true
+			status.Error = fmt.Sprintf("static %q is not an IP address or a CIDR: not authorised, removals suspended on this rule until it is fixed or removed", e.CIDR)
+		default:
+			status.CIDR = p.String()
+			if _, err := normaliseStatic(status.CIDR); err != nil {
+				status.Blocked = true
+				status.Error = err.Error()
+			} else if r.Unroutable.Overlaps(status.CIDR) {
+				status.Blocked = true
+				status.Error = fmt.Sprintf("static %s overlaps unroutable_cidrs: not authorised", status.CIDR)
+			} else if _, exists := desired[status.CIDR]; !exists {
+				desired[status.CIDR] = ReservedOwner
+			}
+		}
+		if status.Error != "" {
+			result.Errors = append(result.Errors, status.Error)
+		}
+		result.Statics = append(result.Statics, status)
+	}
+
 	// 3a. Add desired IPs not already authorised. An address whose exact
 	// canonical form is already an admin entry is left alone — admin entries
 	// must never be converted into plugin-owned ones by a collision. Note the
@@ -544,7 +601,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			present[canonical] = true
 			continue
 		}
-		if rule.Incomplete && !ownedAddressIsUnroutable(r.Unroutable, canonical) {
+		if incomplete && !ownedAddressIsUnroutable(r.Unroutable, canonical) {
 			present[canonical] = true
 			continue
 		}
@@ -657,10 +714,11 @@ func (r *Reconciler) All(cfg *Config, force bool) []ReconcileResult {
 	configuredProviders := map[string]bool{}
 	configuredRules := map[string]bool{}
 	// A config written by a newer version may want things this binary cannot
-	// see, so every rule is incomplete: additions go ahead, removals wait.
-	tooNew := cfg.TooNew()
+	// see, and so may a static that does not canonicalise: such a rule is
+	// incomplete — additions go ahead, removals wait. Set here, before Rule
+	// runs, so the freeze gates this very cycle.
 	for _, rule := range cfg.Rules {
-		if tooNew {
+		if IncompleteReason(cfg, rule) != "" {
 			rule.Incomplete = true
 		}
 		results = append(results, r.Rule(rule))

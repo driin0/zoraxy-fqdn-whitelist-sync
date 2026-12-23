@@ -176,7 +176,7 @@ func TestPanelScriptsAreEmbedded(t *testing.T) {
 	// entries.js and app.js use esc from html.js at load time, so order matters.
 	html := string(b)
 	pos := func(name string) int { return strings.Index(html, `src="./`+name+`"`) }
-	for _, name := range []string{"html.js", "entries.js"} {
+	for _, name := range []string{"html.js", "entries.js", "statics.js"} {
 		if pos(name) < 0 {
 			t.Errorf("index.html does not load ./%s", name)
 		} else if pos(name) > pos("app.js") {
@@ -185,6 +185,9 @@ func TestPanelScriptsAreEmbedded(t *testing.T) {
 	}
 	if pos("html.js") > pos("entries.js") {
 		t.Error("./html.js must load before ./entries.js")
+	}
+	if pos("html.js") > pos("statics.js") {
+		t.Error("./html.js must load before ./statics.js")
 	}
 }
 
@@ -518,25 +521,48 @@ console.log(renderEntries({rule_id:"r", state:"`+state+`", analysed:`+fmt.Sprint
 }
 
 // On a frozen rule removals are suspended (but for the never-authorise list),
-// so "being removed" and "could not be read" were both false.
+// so "being removed" and "could not be read" were both false. Why it is frozen
+// decides what the operator must do: a rule frozen by an unreadable static
+// must not send them to reinstall a newer version.
 func TestEntriesViewOnAFrozenRuleSaysRemovalIsSuspended(t *testing.T) {
-	render := func(incomplete bool) string {
+	render := func(incomplete bool, reason string) string {
 		return runEntriesScript(t, `
-console.log(renderEntries({rule_id:"r", state:"analysed", analysed:true, incomplete:`+fmt.Sprint(incomplete)+`, countries:[],
+console.log(renderEntries({rule_id:"r", state:"analysed", analysed:true, incomplete:`+fmt.Sprint(incomplete)+`, incomplete_reason:"`+reason+`", countries:[],
   entries:[{ip:"203.0.113.7/32", canonical:"203.0.113.7/32", comment:"", managed:true, owner:"x.example.com", owner_kind:"fqdn", findings:[{code:"pending_removal", detail:""}]}]}));`)
 	}
-	out := render(true)
-	for _, want := range []string{"not wanted by what this version can read — removal suspended", "written by a newer version", "removals are suspended"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("frozen view lacks %q:\n%s", want, out)
+	for _, tc := range []struct {
+		reason    string
+		want, bad []string
+	}{
+		{"schema_too_new",
+			[]string{"not wanted by what this version can read — removal suspended", "written by a newer version", "removals are suspended"},
+			[]string{"static address cannot be read", "unreadable static"}},
+		// A server without incomplete_reason predates it: too-new was the only reason.
+		{"",
+			[]string{"not wanted by what this version can read — removal suspended", "written by a newer version"},
+			[]string{"unreadable static"}},
+		{"unparseable_static",
+			[]string{"Removals are suspended on this rule because a static address cannot be read: remove or fix it.",
+				"not wanted — removal suspended until the unreadable static is fixed"},
+			[]string{"newer version", "what this version can read"}},
+		// An unknown reason (a newer server) claims no cause it cannot know.
+		{"something_else",
+			[]string{"Removals are suspended on this rule", "not wanted — removal suspended"},
+			[]string{"newer version", "unreadable static"}},
+	} {
+		out := render(true, tc.reason)
+		for _, want := range tc.want {
+			if !strings.Contains(out, want) {
+				t.Errorf("%q: frozen view lacks %q:\n%s", tc.reason, want, out)
+			}
+		}
+		for _, bad := range append(tc.bad, "being removed", "could not be read") {
+			if strings.Contains(out, bad) {
+				t.Errorf("%q: frozen view says %q:\n%s", tc.reason, bad, out)
+			}
 		}
 	}
-	for _, bad := range []string{"being removed", "could not be read"} {
-		if strings.Contains(out, bad) {
-			t.Errorf("frozen view says %q:\n%s", bad, out)
-		}
-	}
-	if out := render(false); !strings.Contains(out, "no longer wanted — being removed") || strings.Contains(out, "suspended") {
+	if out := render(false, ""); !strings.Contains(out, "no longer wanted — being removed") || strings.Contains(out, "suspended") {
 		t.Errorf("readable view:\n%s", out)
 	}
 }
@@ -686,5 +712,118 @@ func TestPanelFindsTheHowtoByItsID(t *testing.T) {
 	}
 	if !regexp.MustCompile(`<details id="howto"[^>]*>\s*<summary><i class="info circle icon"></i>How the sync works`).MatchString(string(page)) {
 		t.Error(`id="howto" is not on the "How the sync works" <details>`)
+	}
+}
+
+// The static rows are built by pure functions in statics.js, like the entries
+// view: the note is operator text and the error is server text, so both are
+// drawn through esc() and tested through node.
+func runStaticsScript(t *testing.T, body string) string {
+	t.Helper()
+	if _, err := exec.LookPath("node"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("node not found in CI: %v", err)
+		}
+		t.Skipf("node not installed: %v", err)
+	}
+	script := `const { staticStatus, renderStaticRow } = require("./www/statics.js");
+` + body
+	cmd := exec.Command("node", "-e", script)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("running node: %v\n%s", err, stderr.String())
+	}
+	return string(out)
+}
+
+func TestRendersAStaticRowEscaped(t *testing.T) {
+	out := runStaticsScript(t, `
+console.log(renderStaticRow({cidr:"203.0.113.0/24", note:"<b>x</b>"}, {Statics:[{cidr:"203.0.113.0/24", note:"<b>x</b>"}]}));`)
+	if strings.Contains(out, "<b>x") {
+		t.Errorf("note is not escaped:\n%s", out)
+	}
+	// The note sits on its own line under the address, not inline beside it.
+	for _, want := range []string{`203.0.113.0/24<div class="graceNote">&lt;b&gt;x&lt;/b&gt;</div>`, "map pin icon", "removeStaticBtn", `data-cidr="203.0.113.0/24"`, "status-ok"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("row lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestRendersEachStaticStatus(t *testing.T) {
+	cases := []struct{ name, res, cls, text string }{
+		{"ok", `{Statics:[{cidr:"10.0.0.1/32"}]}`, "status-ok", "ok"},
+		{"pending, no result", `undefined`, "status-pending", "pending"},
+		{"pending, not in result yet", `{Statics:[]}`, "status-pending", "pending"},
+		{"blocked", `{Statics:[{cidr:"10.0.0.1/32", blocked:true, error:"static 10.0.0.1/32 overlaps <unroutable>"}]}`, "status-blocked", "overlaps &lt;unroutable&gt;"},
+		{"blocked without text", `{Statics:[{cidr:"10.0.0.1/32", blocked:true}]}`, "status-blocked", "never-authorise list or is wider than the floor"},
+		{"error", `{Statics:[{cidr:"10.0.0.1/32", error:"bad <x>"}]}`, "status-error", "cannot be read"},
+	}
+	for _, c := range cases {
+		out := runStaticsScript(t, `console.log(renderStaticRow({cidr:"10.0.0.1/32", note:""}, `+c.res+`));`)
+		if !strings.Contains(out, c.cls) || !strings.Contains(out, c.text) {
+			t.Errorf("%s: want class %q and text %q:\n%s", c.name, c.cls, c.text, out)
+		}
+		if strings.Contains(out, "<unroutable>") || strings.Contains(out, "<x>") {
+			t.Errorf("%s: server text not escaped:\n%s", c.name, out)
+		}
+	}
+}
+
+// The server's message for an unreadable static already says the removals are
+// suspended; the row used to wrap it in the same words, so it said it twice.
+// The label says what the operator must know first, in the words of the rule
+// view: the address cannot be read.
+func TestAnUnreadableStaticSaysItOnce(t *testing.T) {
+	msg := `static \"10.0.0.x\" is not an IP address or a CIDR: not authorised, removals suspended on this rule until it is fixed or removed`
+	out := runStaticsScript(t, `console.log(renderStaticRow({cidr:"10.0.0.x", note:""}, {Statics:[{cidr:"10.0.0.x", error:"`+msg+`"}]}));`)
+	if n := strings.Count(out, "removals suspended"); n != 1 {
+		t.Errorf("\"removals suspended\" appears %d times, want 1:\n%s", n, out)
+	}
+	if !strings.Contains(out, "is not an IP address or a CIDR") || !strings.Contains(out, "cannot be read") {
+		t.Errorf("row lacks the server's text or the label:\n%s", out)
+	}
+	if strings.Contains(out, "failed") {
+		t.Errorf("row still says failed:\n%s", out)
+	}
+}
+
+// When the whitelist could not be listed the static pass never ran and
+// Statics is empty: that is "unknown", not "nothing wrong".
+func TestStaticsOfAFailedListingAreNotOk(t *testing.T) {
+	out := runStaticsScript(t, `
+console.log(JSON.stringify([
+  staticStatus("10.0.0.1/32", {ListFailed:true, Statics:[]}),
+  staticStatus("10.0.0.1/32", {ListFailed:true, Statics:[{cidr:"10.0.0.1/32"}]}),
+]));`)
+	if strings.Contains(out, `"ok"`) || strings.Count(out, "pending") != 2 {
+		t.Errorf("a failed listing must read as pending, got %s", out)
+	}
+}
+
+func TestEntriesViewNamesTheStaticOwner(t *testing.T) {
+	out := runEntriesScript(t, `
+const view = {rule_id:"r", analysed:true, incomplete:false,
+  entries:[{ip:"203.0.113.0/24", canonical:"203.0.113.0/24", comment:"fqdn-sync:static", managed:true,
+            owner:"static", owner_kind:"static", findings:[]}], countries:[]};
+console.log(renderEntries(view));`)
+	if !strings.Contains(out, "static address") {
+		t.Errorf("owner not labelled as a static address:\n%s", out)
+	}
+}
+
+// A hand-edited config can carry a CIDR that does not parse, and the row still
+// draws it: a quote in it must not close the remove button's data-cidr
+// attribute and smuggle markup into the button.
+func TestStaticRemoveButtonEscapesAQuoteInTheCIDR(t *testing.T) {
+	out := runStaticsScript(t, `
+console.log(renderStaticRow({cidr:'a"b onmouseover=x', note:""}, {Statics:[{cidr:'a"b onmouseover=x', error:"bad"}]}));`)
+	if !strings.Contains(out, `data-cidr="a&quot;b onmouseover=x"`) {
+		t.Errorf("data-cidr does not carry the escaped value:\n%s", out)
+	}
+	if strings.Contains(out, `a"b`) {
+		t.Errorf("the raw quote reached the markup:\n%s", out)
 	}
 }

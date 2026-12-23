@@ -19,10 +19,34 @@ const FINDING_LABELS = {
     bare_ipv6: "Zoraxy does not match a bare IPv6 address — it needs /128",
 };
 
-// On a frozen rule (a configuration written by a newer version) 3b removes
-// nothing it was not told to by the never-authorise list, so "being removed"
-// would be false.
-const PENDING_REMOVAL_FROZEN = "not wanted by what this version can read — removal suspended";
+// On a frozen rule 3b removes nothing it was not told to by the never-authorise
+// list, so "being removed" would be false. Why it is frozen decides what the
+// operator must do, so the header above the table and the pending_removal
+// text both come from the server's incomplete_reason: one entry per reason.
+const INCOMPLETE_REASONS = {
+    schema_too_new: {
+        header: "The configuration was written by a newer version of this plugin: " +
+            "removals are suspended, except for addresses in the never-authorise list.",
+        pending: "not wanted by what this version can read — removal suspended",
+    },
+    unparseable_static: {
+        header: "Removals are suspended on this rule because a static address cannot be read: " +
+            "remove or fix it. Addresses in the never-authorise list are still removed.",
+        pending: "not wanted — removal suspended until the unreadable static is fixed",
+    },
+};
+// A server without incomplete_reason predates it: a too-new config was then
+// the only reason. An unknown reason says no more than what is certain.
+const INCOMPLETE_UNKNOWN = {
+    header: "Removals are suspended on this rule, except for addresses in the never-authorise list.",
+    pending: "not wanted — removal suspended",
+};
+
+function incompleteText(view) {
+    const reason = view.incomplete_reason || "schema_too_new";
+    return Object.prototype.hasOwnProperty.call(INCOMPLETE_REASONS, reason)
+        ? INCOMPLETE_REASONS[reason] : INCOMPLETE_UNKNOWN;
+}
 
 // The server says why a rule is not analysed; each state gets one line above a
 // table that is drawn regardless, since the owners, the comments and the
@@ -45,7 +69,7 @@ function findingText(f, view) {
     const known = Object.prototype.hasOwnProperty.call(FINDING_LABELS, code);
     let text;
     if (code === "pending_removal" && view && view.incomplete) {
-        text = PENDING_REMOVAL_FROZEN;
+        text = incompleteText(view).pending;
     } else if (code === "bare_ipv6" && detail) {
         text = "Zoraxy does not match a bare IPv6 address — it needs " + detail;
     } else if (!known) {
@@ -67,6 +91,7 @@ function entryRow(e, view) {
     // Branch on managed, not on the owner string: a plugin-owned entry whose
     // marker carries no owner is still the plugin's, not a manual one.
     const owner = !e.managed ? '<span class="muted">added by hand</span>'
+        : e.owner_kind === "static" ? "static address"
         : e.owner ? escapeHTML(e.owner) : '<span class="muted">(no owner)</span>';
     return "<tr><td>" + escapeHTML(e.ip) + "</td><td>" + owner + "</td><td>" +
         escapeHTML(e.comment) + "</td><td>" + findings + "</td></tr>";
@@ -80,8 +105,7 @@ function renderEntries(view) {
     const state = view.state || (view.analysed ? "analysed" : "before_first_cycle");
     let html = "";
     if (view.incomplete) {
-        html += '<div class="muted">The configuration was written by a newer version of this plugin: ' +
-            "removals are suspended, except for addresses in the never-authorise list.</div>";
+        html += '<div class="muted">' + escapeHTML(incompleteText(view).header) + "</div>";
     }
     if (state !== "analysed") {
         const note = Object.prototype.hasOwnProperty.call(STATE_NOTES, state) ? STATE_NOTES[state] : "Not analysed (" + state + ").";

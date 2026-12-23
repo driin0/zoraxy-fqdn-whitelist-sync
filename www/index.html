@@ -208,14 +208,14 @@
     <div class="standardContainer">
         <div class="fqdnSyncBanner">
             <i class="sync alternate icon"></i> FQDN Whitelist Sync
-            <small id="bannerSub">&mdash; keeps a rule's whitelist in sync with resolved FQDN IPs and published CDN ranges</small>
+            <small id="bannerSub">&mdash; keeps a rule's whitelist in sync with resolved FQDN IPs, published CDN ranges and static addresses</small>
         </div>
 
         <div class="ui stackable grid">
             <!-- Left: rule selector + global controls -->
             <div class="five wide column">
                 <h4 class="ui header">Select a rule to configure</h4>
-                <p>Pick an access rule; its whitelist is kept in sync with the FQDNs and provider ranges you add here.</p>
+                <p>Pick an access rule; its whitelist is kept in sync with the FQDNs, provider ranges and static addresses you add here.</p>
 
                 <div class="ui selection fluid dropdown" id="ruleSelector">
                     <input type="hidden" name="rule">
@@ -279,7 +279,7 @@
                         <p class="muted" style="margin-top:0.4em;">
                             Comma-separated CIDRs; a bare address is taken as a single host. An FQDN resolving only into these is
                             shown as offline and its previous IP is revoked at once; a
-                            provider prefix overlapping them is refused and revoked the
+                            provider prefix or a static address overlapping them is refused and revoked the
                             same way. Empty = nothing is blocked here; provider lists are still refused if over-broad or too long.
                         </p>
                         <!-- Recovery path: once the stored list is empty the
@@ -321,7 +321,7 @@
                 <!-- "on their own timers", plural, because they genuinely differ — thirty
                      seconds for a name, twelve hours for a published range list — and this
                      is the one line where that can be said in passing rather than explained. -->
-                <p>FQDNs are re-resolved and provider ranges refetched on their own timers; both feed this rule's whitelist.</p>
+                <p>FQDNs are re-resolved and provider ranges refetched on their own timers, and static addresses checked every cycle; all three feed this rule's whitelist.</p>
                 <div class="ui divider"></div>
 
                 <!-- Both add-forms on one row, above the table. The table is what an
@@ -362,6 +362,16 @@
                             </button>
                         </div>
                     </div>
+                    <div class="field">
+                        <label>Add static address</label>
+                        <div class="addLine">
+                            <input type="text" id="staticCidrInput" placeholder="10.20.0.0/24">
+                            <input type="text" id="staticNoteInput" placeholder="note (optional)" style="flex: 1 1 auto; min-width: 0;">
+                            <button class="ui basic green button" id="addStaticBtn">
+                                <i class="green add icon"></i> Add address
+                            </button>
+                        </div>
+                    </div>
                 </div>
 
                 <table class="ui unstackable basic celled table fqdnTableWrap">
@@ -385,9 +395,10 @@
                     <div class="ui bulleted list">
                         <div class="item">Each FQDN's A/AAAA records are resolved every interval and added to the whitelist, tagged <code>fqdn-sync:&lt;fqdn&gt;</code>.</div>
                         <div class="item">Fail-closed for FQDNs: if a name stops resolving, its IPs are removed once the grace window expires.</div>
-                        <div class="item">An FQDN resolving into a never-authorise range (e.g. <code>192.0.2.1</code>) is treated as offline: nothing is whitelisted and its previous IP is removed at once. A provider prefix that overlaps one is refused and revoked, and the row is marked blocked.</div>
+                        <div class="item">An FQDN resolving into a never-authorise range (e.g. <code>192.0.2.1</code>) is treated as offline: nothing is whitelisted and its previous IP is removed at once. A provider prefix or a static address that overlaps one is refused and revoked, and the row is marked blocked.</div>
                         <div class="item">Manually-added whitelist entries are never touched.</div>
                         <div class="item">A provider's published ranges are refetched on their own slower timer and added the same way, tagged <code>fqdn-sync:&lt;provider&gt;</code>.</div>
+                        <div class="item">A static address is authorised directly, with no lookup behind it, tagged <code>fqdn-sync:static</code>, and checked against the never-authorise list every cycle, so a range added to that list later blocks and revokes it too.</div>
                         <div class="item">If a provider list cannot be fetched, the ranges it already holds stay authorised and the row is marked stale — a fetch failure never revokes access. If none are held yet, the row is marked failed and nothing is authorised for it.</div>
                     </div>
                     </div>
@@ -399,6 +410,7 @@
     <script src="./api.js"></script>
     <script src="./html.js"></script>
     <script src="./entries.js"></script>
+    <script src="./statics.js"></script>
     <script src="./app.js"></script>
 </body>
 </html>

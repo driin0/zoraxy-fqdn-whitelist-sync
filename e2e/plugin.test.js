@@ -13,7 +13,7 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert");
 const { execFileSync } = require("node:child_process");
-const { mkdirSync, writeFileSync } = require("node:fs");
+const { mkdirSync, readFileSync, writeFileSync } = require("node:fs");
 const { join, resolve } = require("node:path");
 const { start, skipOpts, sleep } = require("./harness.js");
 const { startFakeDNS } = require("./fakedns.js");
@@ -198,6 +198,107 @@ test("an entry deleted in Zoraxy is restored and reported", opts, async () => {
     assert.ok(!Number.isNaN(Date.parse(back.findings[0].detail)), "restored carries no time: " + back.findings[0].detail);
 });
 
+// ---- statics ------------------------------------------------------------------
+//
+// Added and removed through the panel's API, as the panel does; each test
+// leaves the rule without statics, so the schema tests below start from the
+// whitelist the FQDN tests left.
+
+const STATIC_MARKER = "fqdn-sync:static";
+
+const addStatic = (cidr, note = "") =>
+    zx.pluginPost(PLUGIN_ID, "/api/static/add", { rule_id: RULE, cidr, note });
+const removeStatic = cidr =>
+    zx.pluginPost(PLUGIN_ID, "/api/static/remove", { rule_id: RULE, cidr });
+
+test("a static is added with the static marker and removed when the static is", opts, async () => {
+    const res = await addStatic("10.20.0.7", "office printer");
+    assert.deepStrictEqual(res, { ok: true, cidr: "10.20.0.7/32" });
+    await cycle();
+
+    const list = await zx.whitelist(RULE);
+    assert.deepStrictEqual(find(list, "10.20.0.7/32").map(e => e.Comment), [STATIC_MARKER],
+        "the static is not on the whitelist with the static marker: " + JSON.stringify(list));
+    const v = await view();
+    const mine = v.entries.find(e => e.ip === "10.20.0.7/32");
+    assert.strictEqual(mine.managed, true);
+    assert.strictEqual(mine.owner_kind, "static");
+    assert.ok(!JSON.stringify(list).includes("office printer"), "the note leaked into Zoraxy");
+
+    assert.deepStrictEqual(await removeStatic("10.20.0.7/32"), { ok: true });
+    await cycle();
+    assert.deepStrictEqual(find(await zx.whitelist(RULE), "10.20.0.7/32"), [],
+        "the entry survived the removal of its static");
+});
+
+test("a static typed with host bits is saved canonical", opts, async () => {
+    const res = await addStatic("10.30.0.5/24");
+    assert.strictEqual(res.cidr, "10.30.0.0/24");
+    await cycle();
+
+    const list = await zx.whitelist(RULE);
+    assert.deepStrictEqual(find(list, "10.30.0.0/24").map(e => e.Comment), [STATIC_MARKER]);
+    assert.deepStrictEqual(find(list, "10.30.0.5/24"), [], "the typed spelling reached Zoraxy");
+
+    assert.deepStrictEqual(await removeStatic("10.30.0.0/24"), { ok: true });
+    await cycle();
+    assert.deepStrictEqual(find(await zx.whitelist(RULE), "10.30.0.0/24"), []);
+});
+
+test("a static equal to a manual entry adds nothing and is flagged", opts, async () => {
+    await zx.addIP("10.40.0.1/32", "front desk");
+    const [manual] = find(await zx.whitelist(RULE), "10.40.0.1/32");
+    assert.ok(manual, "the manual entry was not added");
+
+    assert.deepStrictEqual(await addStatic("10.40.0.1"), { ok: true, cidr: "10.40.0.1/32" });
+    await cycle();
+    // The proof first: the cycle saw the static and matched it to the manual
+    // entry. Without it "nothing was added" would also pass for a static the
+    // cycle never read.
+    const dup = (await view()).entries.find(e => e.ip === "10.40.0.1/32");
+    assert.strictEqual(dup.managed, false);
+    assert.deepStrictEqual(dup.findings, [{ code: "manual_duplicate", detail: "static" }]);
+    assert.deepStrictEqual(find(await zx.whitelist(RULE), "10.40.0.1/32"), [manual],
+        "the plugin added an entry beside the manual one");
+
+    assert.deepStrictEqual(await removeStatic("10.40.0.1/32"), { ok: true });
+    await cycle();
+    // Likewise: the cycle has seen the static go before the entry is checked.
+    const after = (await view()).entries.find(e => e.ip === "10.40.0.1/32");
+    assert.deepStrictEqual(after.findings, [], "the manual_duplicate finding outlived the static");
+    assert.deepStrictEqual(find(await zx.whitelist(RULE), "10.40.0.1/32"), [manual],
+        "removing the static touched the manual entry");
+});
+
+test("a static deleted in Zoraxy is restored and reported", opts, async () => {
+    assert.deepStrictEqual(await addStatic("10.50.0.9"), { ok: true, cidr: "10.50.0.9/32" });
+    await cycle();
+    assert.deepStrictEqual(find(await zx.whitelist(RULE), "10.50.0.9/32").map(e => e.Comment), [STATIC_MARKER]);
+
+    await zx.removeIP("10.50.0.9/32", RULE);
+    assert.deepStrictEqual(find(await zx.whitelist(RULE), "10.50.0.9/32"), [], "the delete did not land");
+    await cycle();
+
+    assert.deepStrictEqual(find(await zx.whitelist(RULE), "10.50.0.9/32").map(e => e.Comment),
+        [STATIC_MARKER], "the deleted static was not put back");
+    const back = (await view()).entries.find(e => e.ip === "10.50.0.9/32");
+    assert.deepStrictEqual(back.findings.map(f => f.code), ["restored"]);
+    assert.ok(!Number.isNaN(Date.parse(back.findings[0].detail)), "restored carries no time: " + back.findings[0].detail);
+
+    assert.deepStrictEqual(await removeStatic("10.50.0.9/32"), { ok: true });
+    await cycle();
+    assert.deepStrictEqual(find(await zx.whitelist(RULE), "10.50.0.9/32"), []);
+});
+
+// The instance started from a schema 1 config; the static writes above saved
+// it, and a save stamps the schema this binary writes.
+test("the saved config carries schema 2", opts, async () => {
+    const saved = JSON.parse(readFileSync(join(zx.dir, "plugins", FOLDER, "config.json"), "utf8"));
+    assert.strictEqual(saved.schema, 2);
+    const rule = saved.rules.find(r => r.rule_id === RULE);
+    assert.deepStrictEqual(rule.static || [], [], "a removed static is still in the saved config");
+});
+
 // restartWith stops the plugin, writes its config.json, and starts it again:
 // the disable/enable an operator would do, and the enable path with a freshly
 // issued key. Enable is sent only once Zoraxy reports the plugin disabled — on
@@ -212,7 +313,7 @@ async function restartWith(cfg) {
     assert.strictEqual(await pluginEnabled(), false, "the plugin is still enabled after disable");
     writeFileSync(join(zx.dir, "plugins", FOLDER, "config.json"), JSON.stringify(cfg, null, 2));
     await zx.post("/api/plugins/enable", { plugin_id: PLUGIN_ID });
-    return firstCycle(st => st.schema_too_new === (cfg.schema > 1));
+    return firstCycle(st => st.schema_too_new === (cfg.schema > 2));
 }
 
 function ruleResult(st) {
@@ -221,7 +322,9 @@ function ruleResult(st) {
     return res;
 }
 
-// The FQDN is gone from both configs below; only the schema differs. Run in
+// The FQDN is gone from both configs below; only the schema differs (3 is one
+// past what this binary reads, 2 is what it reads and writes; neither carries
+// a static). Run in
 // this order, the second is the control for the first: the same cycle that
 // keeps 10.9.8.7/32 under a config too new to read removes it once the config
 // is readable, so the survival is the freeze and not a cycle that did nothing.
@@ -233,7 +336,7 @@ const WITHOUT_FQDN = schema => ({
 });
 
 test("a config too new freezes removals", opts, async () => {
-    const first = await restartWith(WITHOUT_FQDN(2));
+    const first = await restartWith(WITHOUT_FQDN(3));
     assert.strictEqual(first.schema_too_new, true);
     const st = await cycle();
     assert.strictEqual(st.schema_too_new, true);
@@ -248,11 +351,12 @@ test("a config too new freezes removals", opts, async () => {
         [`fqdn-sync:${FQDN}`], "an entry the config no longer wants was removed under a config too new to read");
     const v = await view();
     assert.strictEqual(v.incomplete, true);
+    assert.strictEqual(v.incomplete_reason, "schema_too_new");
     assert.deepStrictEqual(v.entries.find(e => e.ip === "10.9.8.7/32").findings.map(f => f.code), ["pending_removal"]);
 });
 
 test("the same config, readable, removes the entry", opts, async () => {
-    await restartWith(WITHOUT_FQDN(1));
+    await restartWith(WITHOUT_FQDN(2));
     const st = await cycle();
     assert.strictEqual(st.schema_too_new, false);
     const res = ruleResult(st);
@@ -264,5 +368,7 @@ test("the same config, readable, removes the entry", opts, async () => {
     // The manual duplicate it never owned is still there, untouched.
     assert.deepStrictEqual(find(await zx.whitelist(RULE), "10.9.8.8"),
         [{ EntryType: 1, CC: "", IP: "10.9.8.8", Comment: "" }]);
-    assert.strictEqual((await view()).incomplete, false);
+    const v = await view();
+    assert.strictEqual(v.incomplete, false);
+    assert.strictEqual(v.incomplete_reason, "");
 });

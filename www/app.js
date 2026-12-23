@@ -70,7 +70,7 @@ function apiPost(url, data, onOk, failMsg) {
         success: function (resp) {
             const err = apiError(resp);
             if (err) { notify(err, false); return; }
-            onOk();
+            onOk(resp);
         },
         error: function (xhr, textStatus) {
             const err = apiErrorFromXHR(xhr, textStatus);
@@ -312,19 +312,23 @@ function renderTable() {
     const $t = $("#fqdnTable").empty();
     const fqdns = (cfg && cfg.fqdns) || [];
     const configuredProviders = (cfg && cfg.providers) || [];
+    const statics = (cfg && cfg.static) || [];
 
-    applyHowtoDefault(currentRule, fqdns.length === 0 && configuredProviders.length === 0);
+    applyHowtoDefault(currentRule, fqdns.length === 0 && configuredProviders.length === 0 && statics.length === 0);
 
-    if (fqdns.length === 0 && configuredProviders.length === 0) {
+    if (fqdns.length === 0 && configuredProviders.length === 0 && statics.length === 0) {
         // "Nothing configured" and "we cannot ask" look identical from here,
         // and only one of them is a green tick.
         $t.append(unreachable
             ? '<tr><td colspan="4"><i class="exclamation triangle icon"></i> Cannot reach the plugin — this list is unknown, not empty.</td></tr>'
-            : '<tr><td colspan="4"><i class="green check circle icon"></i> Nothing synced for this rule yet. Add an FQDN or a provider above.</td></tr>');
+            : '<tr><td colspan="4"><i class="green check circle icon"></i> Nothing synced for this rule yet. Add an FQDN, a provider or a static address above.</td></tr>');
         return;
     }
 
     configuredProviders.forEach(id => renderProviderRow($t, id, providers.find(p => p.id === id)));
+    // A rule whose result is not in yet has no res: renderStaticRow reads that
+    // as pending. resultFor can be undefined, `res` above is already defaulted.
+    statics.forEach(s => $t.append(renderStaticRow(s, resultFor(currentRule))));
 
     fqdns.forEach(fqdn => {
         const ips = resolved[fqdn];
@@ -543,6 +547,25 @@ $(function () {
         if (!currentRule || !provider) { notify("Choose a provider", false); return; }
         apiPost("./api/provider/add", { rule_id: currentRule, provider: provider },
             () => { notify("Provider added", true); loadState(); }, "Add failed");
+    });
+
+    $("#addStaticBtn").on("click", function () {
+        const cidr = $("#staticCidrInput").val().trim();
+        if (!currentRule || !cidr) { notify("Enter an address or a CIDR", false); return; }
+        apiPost("./api/static/add", { rule_id: currentRule, cidr: cidr, note: $("#staticNoteInput").val().trim() },
+            resp => {
+                $("#staticCidrInput").val(""); $("#staticNoteInput").val("");
+                // The server stores the canonical form; say so when it is not
+                // what was typed, or the row would look like a different entry.
+                notify(resp && resp.cidr && resp.cidr !== cidr ? "saved as " + resp.cidr : "Static address added", true);
+                loadState();
+            }, "Add failed");
+    });
+
+    $("#fqdnTable").on("click", ".removeStaticBtn", function () {
+        const cidr = $(this).attr("data-cidr");
+        apiPost("./api/static/remove", { rule_id: currentRule, cidr: cidr },
+            () => { notify("Static address removed", true); loadState(); }, "Remove failed");
     });
 
     // Remember which address lists are open, so the next repaint restores them.

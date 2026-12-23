@@ -3,6 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -670,7 +674,7 @@ func requireNoZeroFields(t *testing.T, path string, v reflect.Value) {
 
 // requireNoSharedSlices fails if any non-empty slice in a and b (same type)
 // shares its backing array.
-func requireNoSharedSlices(t *testing.T, path string, a, b reflect.Value) {
+func requireNoSharedSlices(t testing.TB, path string, a, b reflect.Value) {
 	t.Helper()
 	switch a.Kind() {
 	case reflect.Struct:
@@ -684,6 +688,10 @@ func requireNoSharedSlices(t *testing.T, path string, a, b reflect.Value) {
 		for j := 0; j < a.Len() && j < b.Len(); j++ {
 			requireNoSharedSlices(t, path+"[]", a.Index(j), b.Index(j))
 		}
+	case reflect.Map, reflect.Pointer, reflect.Interface:
+		// A clone can alias through these and the walk cannot follow them:
+		// fail loudly instead of passing silently.
+		t.Errorf("%s is a %s: requireNoSharedSlices cannot check it", path, a.Kind())
 	}
 }
 
@@ -697,8 +705,10 @@ func TestCloneConfigCopiesEveryField(t *testing.T) {
 		ProviderIntervalSeconds: 7200,
 		UnroutableCIDRs:         []string{"192.0.2.0/24"},
 		Rules: []RuleConfig{
-			{RuleID: "default", FQDNs: []string{"a.example.com"}, Providers: []string{"cloudflare"}, Incomplete: true},
-			{RuleID: "admin", FQDNs: []string{"b.example.com", "c.example.com"}, Providers: []string{"cloudflare"}, Incomplete: true},
+			{RuleID: "default", FQDNs: []string{"a.example.com"}, Providers: []string{"cloudflare"},
+				Static: []StaticEntry{{CIDR: "10.0.0.0/24", Note: "lan"}}, Incomplete: true},
+			{RuleID: "admin", FQDNs: []string{"b.example.com", "c.example.com"}, Providers: []string{"cloudflare"},
+				Static: []StaticEntry{{CIDR: "10.1.0.7/32", Note: "backup"}, {CIDR: "2001:db8::/48", Note: "v6"}}, Incomplete: true},
 		},
 	}
 	requireNoZeroFields(t, "Config", reflect.ValueOf(*fixture))
@@ -743,25 +753,29 @@ func TestLoadTreatsMissingSchemaAsOne(t *testing.T) {
 	}
 }
 
-const tooNewConfig = `{"schema":2,"interval_seconds":60,"rules":[{"rule_id":"default","fqdns":["a.example.com"],"providers":["cloudflare"]}]}`
+// tooNewConfig is a config one schema past this binary's, so it stays too new
+// whenever CurrentSchema is raised.
+func tooNewConfig() string {
+	return fmt.Sprintf(`{"schema":%d,"interval_seconds":60,"rules":[{"rule_id":"default","fqdns":["a.example.com"],"providers":["cloudflare"],"static":[{"cidr":"10.0.0.5/24"}]}]}`, CurrentSchema+1)
+}
 
 func TestTooNewConfigLoadsWithoutRewritingTheFile(t *testing.T) {
-	p := writeTempConfig(t, tooNewConfig)
+	p := writeTempConfig(t, tooNewConfig())
 	cfg, err := LoadConfig(p)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
 	if !cfg.TooNew() {
-		t.Error("TooNew() = false for schema 2, want true")
+		t.Error("TooNew() = false for a newer schema, want true")
 	}
 	after, _ := os.ReadFile(p)
-	if string(after) != tooNewConfig {
+	if string(after) != tooNewConfig() {
 		t.Errorf("file rewritten on load:\n%s", after)
 	}
 }
 
 func TestTooNewConfigRefusesEveryPanelWrite(t *testing.T) {
-	s := loadStore(t, tooNewConfig)
+	s := loadStore(t, tooNewConfig())
 	writes := map[string]func() error{
 		"SetInterval":         func() error { return s.SetInterval(120) },
 		"SetDNSServers":       func() error { return s.SetDNSServers([]string{"1.1.1.1"}) },
@@ -772,6 +786,8 @@ func TestTooNewConfigRefusesEveryPanelWrite(t *testing.T) {
 		"SetProviderInterval": func() error { return s.SetProviderInterval(7200) },
 		"AddProvider":         func() error { return s.AddProvider("other", "cloudflare") },
 		"RemoveProvider":      func() error { return s.RemoveProvider("default", "cloudflare") },
+		"AddStatic":           func() error { _, err := s.AddStatic("default", "10.9.0.0/24", ""); return err },
+		"RemoveStatic":        func() error { return s.RemoveStatic("default", "10.0.0.5/24") },
 	}
 	for name, write := range writes {
 		if err := write(); !errors.Is(err, ErrConfigTooNew) {
@@ -779,7 +795,7 @@ func TestTooNewConfigRefusesEveryPanelWrite(t *testing.T) {
 		}
 	}
 	after, _ := os.ReadFile(s.path)
-	if string(after) != tooNewConfig {
+	if string(after) != tooNewConfig() {
 		t.Errorf("file changed by a refused write:\n%s", after)
 	}
 	if snap := s.Snapshot(); snap.IntervalSeconds != 60 || len(snap.Rules[0].FQDNs) != 1 {
@@ -813,7 +829,7 @@ func TestLoadRefusesStaticAsFQDNOrProvider(t *testing.T) {
 // A newer version may write values this binary rejects; the config must still
 // load, read-only and frozen, rather than stop the plugin.
 func TestTooNewConfigSkipsSourceValidation(t *testing.T) {
-	content := `{"schema":2,"rules":[{"rule_id":"default","fqdns":["static","not a name"],"providers":["static",""]}]}`
+	content := fmt.Sprintf(`{"schema":%d,"rules":[{"rule_id":"default","fqdns":["static","not a name"],"providers":["static",""]}]}`, CurrentSchema+1)
 	p := writeTempConfig(t, content)
 	cfg, err := LoadConfig(p)
 	if err != nil {
@@ -829,7 +845,90 @@ func TestTooNewConfigSkipsSourceValidation(t *testing.T) {
 
 // unroutable_cidrs stays validated: the frozen rules rely on it to revoke.
 func TestTooNewConfigStillValidatesUnroutable(t *testing.T) {
-	if _, err := LoadConfig(writeTempConfig(t, `{"schema":2,"unroutable_cidrs":["nonsense"],"rules":[]}`)); err == nil {
+	if _, err := LoadConfig(writeTempConfig(t, fmt.Sprintf(`{"schema":%d,"unroutable_cidrs":["nonsense"],"rules":[]}`, CurrentSchema+1))); err == nil {
 		t.Error("load succeeded with invalid unroutable_cidrs, want an error")
 	}
+}
+
+// recordingTB captures Errorf so a helper's failure can be asserted.
+type recordingTB struct {
+	testing.TB
+	failed bool
+}
+
+func (r *recordingTB) Helper()               {}
+func (r *recordingTB) Errorf(string, ...any) { r.failed = true }
+
+func TestRequireNoSharedSlicesRejectsKindsItCannotWalk(t *testing.T) {
+	type withMap struct{ M map[string]int }
+	type withPtr struct{ P *int }
+	n := 1
+	for name, v := range map[string]any{
+		"map":     withMap{M: map[string]int{"a": 1}},
+		"pointer": withPtr{P: &n},
+	} {
+		rec := &recordingTB{}
+		requireNoSharedSlices(rec, "T", reflect.ValueOf(v), reflect.ValueOf(v))
+		if !rec.failed {
+			t.Errorf("%s field passed silently", name)
+		}
+	}
+}
+
+// Every write must go through ConfigStore.update, the one place that refuses a
+// too-new config. A mutator that saves on its own would bypass that guard. All
+// the package's non-test files are parsed, so a mutator in a new file is
+// covered too, and the two exempt functions must still exist: a renamed update
+// would otherwise leave this test checking an exemption for nothing.
+func TestOnlyUpdateCallsSaveConfig(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range f.Decls {
+			where := name
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				where = name + ": " + fn.Name.Name
+				if isStoreUpdate(fn) || (fn.Recv == nil && fn.Name.Name == "createDefaultConfig") {
+					found[fn.Name.Name] = true
+					continue
+				}
+			}
+			ast.Inspect(decl, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "saveConfig" {
+						t.Errorf("%s calls saveConfig directly; route it through update", where)
+					}
+				}
+				return true
+			})
+		}
+	}
+	for _, name := range []string{"update", "createDefaultConfig"} {
+		if !found[name] {
+			t.Errorf("%s not found: the exemption no longer matches the code", name)
+		}
+	}
+}
+
+// isStoreUpdate reports whether fn is the method (*ConfigStore).update.
+func isStoreUpdate(fn *ast.FuncDecl) bool {
+	if fn.Name.Name != "update" || fn.Recv == nil || len(fn.Recv.List) != 1 {
+		return false
+	}
+	star, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	id, ok := star.X.(*ast.Ident)
+	return ok && id.Name == "ConfigStore"
 }

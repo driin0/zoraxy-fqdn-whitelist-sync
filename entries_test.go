@@ -247,3 +247,22 @@ func TestAnalyseReportsItsState(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyseNamesTheStaticOwner(t *testing.T) {
+	ips := []WhitelistEntry{ipEntry("10.0.0.0/24", MarkerPrefix+ReservedOwner), ipEntry("203.0.113.7/32", MarkerPrefix+"x.example.com")}
+	v := AnalyseRule("r", ips, nil, nil, RuleConfig{})
+	e := entryByIP(t, v, "10.0.0.0/24")
+	if !e.Managed || e.Owner != ReservedOwner || e.OwnerKind != "static" {
+		t.Errorf("entry = %+v, want owner kind static", e)
+	}
+	if got := entryByIP(t, v, "203.0.113.7/32").OwnerKind; got != "fqdn" {
+		t.Errorf("fqdn owner kind = %q", got)
+	}
+}
+
+func TestAnalyseARuleWithOnlyStaticsHasSources(t *testing.T) {
+	v := AnalyseRule("r", nil, nil, nil, RuleConfig{Static: []StaticEntry{{CIDR: "10.0.0.1"}}})
+	if v.State != StateBeforeFirstCycle {
+		t.Errorf("state = %q, want %q", v.State, StateBeforeFirstCycle)
+	}
+}

@@ -209,6 +209,7 @@ func TestRegisterWrapsEveryMutatingHandlerInPostOnly(t *testing.T) {
 		"/api/fqdn/add", "/api/fqdn/remove", "/api/interval", "/api/dns-servers",
 		"/api/grace", "/api/unroutable", "/api/refresh",
 		"/api/provider/add", "/api/provider/remove", "/api/provider-interval",
+		"/api/static/add", "/api/static/remove",
 	}
 	for _, path := range mutating {
 		rec := httptest.NewRecorder()
@@ -498,7 +499,7 @@ func TestStateReportsSchemaTooNew(t *testing.T) {
 		want bool
 	}{
 		{`{"rules":[]}`, false},
-		{tooNewConfig, true},
+		{tooNewConfig(), true},
 	} {
 		api, _ := newAPIServer(t, tc.cfg, &fakeLister{})
 		rec := httptest.NewRecorder()
@@ -587,11 +588,14 @@ func TestEntriesIsGETOnly(t *testing.T) {
 // so the handler must derive it from the config, as the loop does.
 func TestEntriesMarksTheViewIncompleteWhenTheConfigIsTooNew(t *testing.T) {
 	for _, tc := range []struct {
-		cfg  string
-		want bool
+		cfg    string
+		want   bool
+		reason string
 	}{
-		{`{"rules":[{"rule_id":"r1"}]}`, false},
-		{tooNewConfig, true},
+		{`{"rules":[{"rule_id":"r1"}]}`, false, ""},
+		{tooNewConfig(), true, IncompleteSchemaTooNew},
+		// Both apply: the newer version explains the static this one cannot read.
+		{fmt.Sprintf(`{"schema":%d,"rules":[{"rule_id":"r1","static":[{"cidr":"10.0.0.x"}]}]}`, CurrentSchema+1), true, IncompleteSchemaTooNew},
 	} {
 		api, _ := newAPIServer(t, tc.cfg, &fakeLister{})
 		api.Entries = &fakeEntries{}
@@ -600,8 +604,8 @@ func TestEntriesMarksTheViewIncompleteWhenTheConfigIsTooNew(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
-		if v.Incomplete != tc.want {
-			t.Errorf("incomplete = %v, want %v", v.Incomplete, tc.want)
+		if v.Incomplete != tc.want || v.IncompleteReason != tc.reason {
+			t.Errorf("incomplete = %v (%q), want %v (%q)", v.Incomplete, v.IncompleteReason, tc.want, tc.reason)
 		}
 	}
 }
@@ -631,6 +635,121 @@ func TestEntriesSaysWhyARuleIsNotAnalysed(t *testing.T) {
 		}
 		if v.State != tc.want || v.Analysed || len(v.Entries) != 1 {
 			t.Errorf("%s: state = %q analysed = %v entries = %d, want %q", tc.name, v.State, v.Analysed, len(v.Entries), tc.want)
+		}
+	}
+}
+
+func postStatic(h http.HandlerFunc, path string, form url.Values) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postOnly(h)(rec, req)
+	return rec
+}
+
+func TestStaticAddReturnsTheCanonicalForm(t *testing.T) {
+	api, store := newAPIServer(t, `{"rules":[{"rule_id":"r1"}]}`, &fakeLister{})
+	rec := postStatic(api.handleStaticAdd, "/ui/api/static/add", url.Values{"rule_id": {"r1"}, "cidr": {"10.0.0.5/24"}, "note": {"office"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, body %s", rec.Code, rec.Body)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["ok"] != true || body["cidr"] != "10.0.0.0/24" {
+		t.Errorf("body = %v", body)
+	}
+	if _, has := body["error"]; has {
+		t.Error("a successful body must not carry an error key")
+	}
+	if got := store.Snapshot().Rules[0].Static; len(got) != 1 || got[0].CIDR != "10.0.0.0/24" || got[0].Note != "office" {
+		t.Errorf("static = %+v", got)
+	}
+}
+
+func TestStaticAddRefusalIsABadRequest(t *testing.T) {
+	api, _ := newAPIServer(t, `{"rules":[{"rule_id":"r1"}]}`, &fakeLister{})
+	rec := postStatic(api.handleStaticAdd, "/ui/api/static/add", url.Values{"rule_id": {"r1"}, "cidr": {"not-an-ip"}})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d", rec.Code)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if s, _ := body["error"].(string); s == "" {
+		t.Errorf("body = %v, want an error", body)
+	}
+	if drained(api.Trigger) {
+		t.Error("a refused add triggered a cycle")
+	}
+	rec = postStatic(api.handleStaticRemove, "/ui/api/static/remove", url.Values{"rule_id": {"r1"}, "cidr": {"10.9.9.9"}})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("remove of an absent static: code = %d", rec.Code)
+	}
+}
+
+func TestStaticRoutesArePOSTOnly(t *testing.T) {
+	api, store := newAPIServer(t, `{"rules":[{"rule_id":"r1"}]}`, &fakeLister{})
+	for name, h := range map[string]http.HandlerFunc{"add": api.handleStaticAdd, "remove": api.handleStaticRemove} {
+		rec := httptest.NewRecorder()
+		postOnly(h)(rec, httptest.NewRequest(http.MethodGet, "/x?rule_id=r1&cidr=10.0.0.1", nil))
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s: code = %d, want 405", name, rec.Code)
+		}
+	}
+	if len(store.Snapshot().Rules[0].Static) != 0 || drained(api.Trigger) {
+		t.Error("a rejected GET changed state")
+	}
+}
+
+func TestStaticRoutesTriggerACycle(t *testing.T) {
+	api, store := newAPIServer(t, `{"rules":[{"rule_id":"r1"}]}`, &fakeLister{})
+	rec := postStatic(api.handleStaticAdd, "/x", url.Values{"rule_id": {"r1"}, "cidr": {"10.0.0.1"}})
+	if rec.Code != http.StatusOK || !drained(api.Trigger) {
+		t.Fatalf("add: code = %d", rec.Code)
+	}
+	rec = postStatic(api.handleStaticRemove, "/x", url.Values{"rule_id": {"r1"}, "cidr": {"10.0.0.1"}})
+	if rec.Code != http.StatusOK || !drained(api.Trigger) {
+		t.Fatalf("remove: code = %d, body %s", rec.Code, rec.Body)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body["ok"] != true || len(body) != 1 {
+		t.Errorf("remove body = %v", body)
+	}
+	if len(store.Snapshot().Rules[0].Static) != 0 {
+		t.Error("static not removed")
+	}
+}
+
+func TestStaticAddRefusedOnATooNewConfig(t *testing.T) {
+	api, _ := newAPIServer(t, tooNewConfig(), &fakeLister{})
+	rec := postStatic(api.handleStaticAdd, "/x", url.Values{"rule_id": {"r1"}, "cidr": {"10.0.0.1"}})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), ErrConfigTooNew.Error()) {
+		t.Errorf("body = %s, want the too-new refusal", rec.Body)
+	}
+	if drained(api.Trigger) {
+		t.Error("a refused add triggered a cycle")
+	}
+}
+
+func TestEntriesMarksTheViewIncompleteWhenAStaticIsUnparseable(t *testing.T) {
+	for _, tc := range []struct {
+		static string
+		want   bool
+		reason string
+	}{{"10.0.0.x", true, IncompleteUnparseableStatic}, {"10.0.0.1", false, ""}} {
+		api, _ := newAPIServer(t, `{"rules":[{"rule_id":"r1","static":[{"cidr":"`+tc.static+`"}]}]}`, &fakeLister{})
+		api.Entries = &fakeEntries{}
+		var v RuleView
+		if err := json.Unmarshal(getEntries(api, http.MethodGet, "?rule_id=r1").Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		if v.Incomplete != tc.want || v.IncompleteReason != tc.reason {
+			t.Errorf("%q: incomplete = %v (%q), want %v (%q)", tc.static, v.Incomplete, v.IncompleteReason, tc.want, tc.reason)
 		}
 	}
 }

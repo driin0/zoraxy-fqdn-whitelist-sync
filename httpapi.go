@@ -119,9 +119,10 @@ func (a *APIServer) handleEntries(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	// Snapshot never sets Incomplete (only Reconciler.All does); derive it so
-	// the view agrees with what the loop does.
-	rule.Incomplete = cfg.TooNew()
+	// Snapshot never sets Incomplete (only Reconciler.All does); derive it the
+	// same way so the view agrees with what the loop does, and say why.
+	reason := IncompleteReason(cfg, rule)
+	rule.Incomplete = reason != ""
 	var res *ReconcileResult
 	lastRun, results := a.Status.Snapshot()
 	for i := range results {
@@ -131,6 +132,7 @@ func (a *APIServer) handleEntries(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	view := AnalyseRule(ruleID, ips, countries, res, rule)
+	view.IncompleteReason = reason
 	// Before any cycle a rule without sources is not yet "never analysed": an
 	// empty rule in the config is reconciled like any other.
 	if lastRun.IsZero() && view.State == StateNoSources {
@@ -150,6 +152,25 @@ func (a *APIServer) handleFQDNAdd(w http.ResponseWriter, r *http.Request) {
 
 func (a *APIServer) handleFQDNRemove(w http.ResponseWriter, r *http.Request) {
 	if err := a.Store.RemoveFQDN(r.FormValue("rule_id"), r.FormValue("fqdn")); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	a.trigger()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (a *APIServer) handleStaticAdd(w http.ResponseWriter, r *http.Request) {
+	canonical, err := a.Store.AddStatic(r.FormValue("rule_id"), r.FormValue("cidr"), r.FormValue("note"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	a.trigger()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cidr": canonical})
+}
+
+func (a *APIServer) handleStaticRemove(w http.ResponseWriter, r *http.Request) {
+	if err := a.Store.RemoveStatic(r.FormValue("rule_id"), r.FormValue("cidr")); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -293,5 +314,7 @@ func (a *APIServer) Register(uiPath string) {
 	http.HandleFunc(uiPath+"/api/refresh", postOnly(a.handleRefresh))
 	http.HandleFunc(uiPath+"/api/provider/add", postOnly(a.handleProviderAdd))
 	http.HandleFunc(uiPath+"/api/provider/remove", postOnly(a.handleProviderRemove))
+	http.HandleFunc(uiPath+"/api/static/add", postOnly(a.handleStaticAdd))
+	http.HandleFunc(uiPath+"/api/static/remove", postOnly(a.handleStaticRemove))
 	http.HandleFunc(uiPath+"/api/provider-interval", postOnly(a.handleProviderInterval))
 }

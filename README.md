@@ -115,7 +115,7 @@ The plugin writes `config.json` next to its binary on first start:
 
 | Key | Meaning | Default |
 |---|---|---|
-| `schema` | The configuration format, written by the plugin on every save. A file without it is schema 1. Leave it alone. | `1` |
+| `schema` | The configuration format, written by the plugin on every save. This version reads and writes schema 2; a file without it is schema 1, and is saved as 2 the next time the plugin writes it. Leave it alone. | `2` |
 | `interval_seconds` | How often to re-resolve and reconcile. Minimum 15. | `30` |
 | `dns_servers` | Resolvers to query, in order. Empty means the system resolver. Used for FQDN lookups only — provider lists are always fetched through the system resolver. | system |
 | `dns_failure_grace_seconds` | How long to keep the last known IPs when a lookup fails ambiguously. `0` fails closed at once. | `3600` |
@@ -124,6 +124,7 @@ The plugin writes `config.json` next to its binary on first start:
 | `rules[].rule_id` | Zoraxy access-rule ID. `default` is the global rule. | — |
 | `rules[].fqdns` | FQDNs whose resolved IPs sync into that rule. | — |
 | `rules[].providers` | Known provider ids whose ranges sync into that rule. Currently `cloudflare`. | none |
+| `rules[].static` | Static addresses authorised on that rule, each `{"cidr": "…", "note": "…"}`. See [Static addresses](#static-addresses). | none |
 
 Private RFC 1918 ranges are deliberately *not* in the unroutable defaults: an
 internal FQDN resolving into private space is a case worth syncing.
@@ -144,6 +145,60 @@ plugin and revokes its API key, but the whitelist entries stay in the access
 rule — its provider prefixes, twenty-two for Cloudflare today. Delete them from the
 Access Rules panel if you no longer want them.
 
+## Static addresses
+
+A static is an IP address or CIDR you authorise on a rule directly, with no
+FQDN or provider behind it: an office with a fixed address, a monitoring
+service. Add it from the rule's **Add static address** line in the panel, with
+an optional note, or put it in `rules[].static`.
+
+- **It is saved in canonical form, and the panel shows that form back.** A
+  bare address becomes its `/32` or `/128` (`10.20.0.7` is saved as
+  `10.20.0.7/32`), and a CIDR typed with host bits is reduced to its network
+  (`10.30.0.5/24` is saved as `10.30.0.0/24`). The same address written two
+  ways is one static: adding it again is refused.
+- **There is a width floor: `/8` for IPv4, `/32` for IPv6.** A wider static is
+  refused. Refusing only `/0` would be bypassed by two `/1`s, and a `/8` is
+  already far wider than any one operator's addresses.
+- **The never-authorise list applies.** A static that overlaps
+  `unroutable_cidrs` is refused when you add it. If the list changes later, or
+  the config is edited by hand, the check runs again every cycle: the static is
+  marked **blocked**, not authorised, and its entry is revoked if it was there.
+- **Its entry carries the comment `fqdn-sync:static`.** The note stays in the
+  plugin's config and is never written to Zoraxy. One address on a rule is one
+  entry, and its marker names whoever wrote it first and never changes: if an
+  FQDN or provider of the rule already had the address, the entry keeps that
+  owner's marker when you add the static, and an entry written for the static
+  keeps `fqdn-sync:static` when an FQDN or provider starts wanting it too.
+- **A static that does not parse** (possible only by editing `config.json` by
+  hand) is shown as "cannot be read" and is not authorised, and the rule's
+  removals are suspended until it is fixed or removed, because the cycle cannot
+  know what the rule wants. The rule view says so above its table. Owned
+  entries inside `unroutable_cidrs` are still revoked.
+
+Change a static in the plugin, not in Zoraxy: the table under
+[Managed entries are edited in the plugin](#managed-entries-are-edited-in-the-plugin-not-in-zoraxy)
+applies to a static's entry exactly as to an FQDN's. Removing a static from the
+panel revokes its entry on the next cycle, unless another FQDN or provider of
+the rule still wants the address, or the rule is frozen (removals suspended).
+A manual entry for the same address is never touched, so it keeps the address
+authorised either way.
+
+**Known limitation, pending a decision: the DNS grace does not cover an address
+whose entry carries the static marker.** An FQDN keeps its last known
+addresses through a DNS failure only for the entries that carry its own marker.
+If an address is both a static and what an FQDN resolves to, and the entry was
+written for the static (`fqdn-sync:static`), then removing the static leaves the
+FQDN as the only source; should that FQDN's lookups then fail, the address is
+revoked at once instead of being kept for the grace window. While the FQDN
+resolves nothing changes. The same holds between two FQDNs that resolve to one
+address, where the entry carries the first one's marker.
+
+**Do not roll back to v1.2.x once statics are configured: v1.2.x revokes them.
+A safe rollback arrives with templates.** v1.2.x predates `schema`, so it does
+not freeze on a newer config: it ignores `static`, takes the `fqdn-sync:static`
+entries for its own and unwanted, and removes them on its first cycle.
+
 ## The rule view
 
 Each rule in the panel has an **All entries on this rule** view: a read-only
@@ -153,7 +208,7 @@ are listed underneath, upper case; the plugin does not manage them. The entries
 are always listed; the notes that compare them with what the plugin wants come
 from the last cycle, and when there is none to compare with a line above the
 table says why: no cycle has run yet since the plugin started, the plugin has
-no FQDN or provider on this rule, or the last cycle could not read the rule's
+no FQDN, provider or static on this rule, or the last cycle could not read the rule's
 whitelist. If the view itself cannot read the rule it says so rather than
 showing an empty list. An empty table would read as "nothing is whitelisted".
 
@@ -161,11 +216,12 @@ The notes on an entry:
 
 | Note | Meaning | What to do |
 |---|---|---|
-| also added by hand (wanted by …) | An entry added by an administrator holds an address or range the plugin also wants (a "manual duplicate"). Usually it is the only entry for that address: the plugin does not add its own beside an entry that already authorises it. | Nothing needs fixing. Removing the name or provider from the plugin will not revoke the address, because the manual entry is what authorises it. Delete the manual one if that is not what you want; the plugin then adds its own on the next cycle. |
-| deleted outside the plugin and restored on … | A managed entry was removed in Zoraxy and the plugin put it back on the next cycle (shown for 24 hours, and not across a restart). | If you wanted it gone, remove the FQDN or provider from the plugin. |
+| also added by hand (wanted by …) | An entry added by an administrator holds an address or range the plugin also wants (a "manual duplicate"). Usually it is the only entry for that address: the plugin does not add its own beside an entry that already authorises it. | Nothing needs fixing. Removing the name, provider or static from the plugin will not revoke the address, because the manual entry is what authorises it. Delete the manual one if that is not what you want; the plugin then adds its own on the next cycle. |
+| deleted outside the plugin and restored on … | A managed entry was removed in Zoraxy and the plugin put it back on the next cycle (shown for 24 hours, and not across a restart). | If you wanted it gone, remove the FQDN, provider or static from the plugin. |
 | already covered by | The entry lies inside a wider range that is also on the rule. | Informational. The narrower entry is redundant, not wrong. |
 | no longer wanted, being removed | The plugin owns the entry but no longer wants it (the name stopped resolving to it, the range was withdrawn or blocked). | Nothing; it goes on the cycle. |
 | not wanted by what this version can read, removal suspended | The same, on a configuration written by a newer version: removals are suspended (see below), so the entry stays. | Reinstall the newer version, or nothing. |
+| not wanted, removal suspended until the unreadable static is fixed | The same, on a rule with a static that cannot be read: the rule's removals are suspended (see [Static addresses](#static-addresses)), so the entry stays. A line above the table says so. | Fix or remove the static the rule's table marks "cannot be read"; the entry goes on the next cycle. |
 | Zoraxy does not match a bare IPv6 address, it needs … | An entry added by hand holds an IPv6 address without a prefix length. Zoraxy matches an entry either as four dotted IPv4 octets or as a CIDR, so this one authorises nothing. If the plugin wants the address it adds its own CIDR beside it. | Replace it with the CIDR shown (the `/128` of the address), or delete it. |
 | not analysed | The entry is neither an address nor a CIDR, typically a Zoraxy wildcard such as `192.168.1.*`. It is listed but not compared with anything. | Nothing; waiting does not change it. |
 
@@ -174,19 +230,19 @@ The notes on an entry:
 Entries whose comment starts with `fqdn-sync:` belong to the plugin, and
 the plugin converges them to what is configured on every cycle. Changing one in
 Zoraxy's Access Rules panel is not an edit, it is a disagreement the plugin
-resolves, usually by undoing it. What happens today, with FQDN and provider
-entries (statics do not exist yet):
+resolves, usually by undoing it. What happens, with FQDN, provider and static
+entries alike:
 
 | What you do in Zoraxy | What happens |
 |---|---|
 | Delete a managed entry | It is restored within one interval and the view notes "restored". |
 | Delete it and add a different IP | The old entry comes back and the new one is yours: both stay authorised. |
-| Add the same address again, written the same way, with another comment | Zoraxy keeps one entry per address string and overwrites its comment, so the managed entry itself becomes a manual one ("manual duplicate"). The address stays authorised, but the plugin no longer owns it: removing the FQDN or provider will not revoke it. |
+| Add the same address again, written the same way, with another comment | Zoraxy keeps one entry per address string and overwrites its comment, so the managed entry itself becomes a manual one ("manual duplicate"). The address stays authorised, but the plugin no longer owns it: removing the FQDN, provider or static will not revoke it. |
 | Add the same address in another form (`1.2.3.4` beside `1.2.3.4/32`) | These are two different keys, so both stay, and yours is marked "manual duplicate". A bare IPv6 address is the exception: it authorises nothing, so it is marked as needing its `/128` instead. |
 | Add an entry whose comment starts with `fqdn-sync:` | The plugin treats it as its own and removes it on the next cycle if it does not want it. Never write that prefix by hand. |
 
-To change what is authorised, change the FQDNs or providers of the rule in the
-plugin's panel.
+To change what is authorised, change the FQDNs, providers or statics of the rule
+in the plugin's panel.
 
 ## A configuration from a newer version
 

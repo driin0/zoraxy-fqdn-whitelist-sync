@@ -17,6 +17,9 @@ func TestCanonicalPrefix(t *testing.T) {
 		{"::ffff:192.0.2.1/128", "192.0.2.1/32", true},
 		{"::ffff:1.2.3.4/96", "0.0.0.0/0", true},
 		{"::ffff:1.2.3.4/64", "", false},
+		{"2001:db8::1/32", "2001:db8::/32", true},
+		{"0.0.0.0/0", "0.0.0.0/0", true},
+		{"::/0", "::/0", true},
 		{"192.168.1.*", "", false},
 		// A zoned address names an interface of this host, not a client
 		// address; PrefixFrom would turn it into the invalid Prefix.
@@ -117,6 +120,30 @@ func TestZoraxyCanMatch(t *testing.T) {
 	} {
 		if got := zoraxyCanMatch(entry); got != want {
 			t.Errorf("zoraxyCanMatch(%q) = %v, want %v", entry, got, want)
+		}
+	}
+}
+
+// A prefix canonicalPrefix rejects passes through unchanged, so a stored entry
+// this plugin cannot interpret is never rewritten.
+func TestCanonicalEntryPassesThroughARejectedMappedPrefix(t *testing.T) {
+	const in = "::ffff:1.2.3.4/64"
+	if got := canonicalEntry(in); got != in {
+		t.Errorf("canonicalEntry(%q) = %q, want it unchanged", in, got)
+	}
+}
+
+// Whitespace right after the prefix leaves the owner empty but the comment is
+// still the plugin's.
+func TestParseMarkerWithWhitespaceRightAfterThePrefix(t *testing.T) {
+	cases := []struct{ in, owner, rest string }{
+		{MarkerPrefix + " x", "", "x"},
+		{MarkerPrefix, "", ""},
+	}
+	for _, c := range cases {
+		owner, rest, ok := parseMarker(c.in)
+		if owner != c.owner || rest != c.rest || !ok {
+			t.Errorf("parseMarker(%q) = (%q, %q, %v), want (%q, %q, true)", c.in, owner, rest, ok, c.owner, c.rest)
 		}
 	}
 }

@@ -30,12 +30,12 @@
   {
    "method": "POST",
    "endpoint": "/plugin/api/whitelist/ip/add",
-   "reason": "Add resolved FQDN addresses and published CDN provider ranges to the whitelist"
+   "reason": "Add resolved FQDN addresses, published CDN provider ranges, and static addresses configured in the plugin to the whitelist"
   },
   {
    "method": "POST",
    "endpoint": "/plugin/api/whitelist/ip/remove",
-   "reason": "Remove addresses and ranges that are no longer authorised, and entries left in a legacy format"
+   "reason": "Remove addresses and ranges that are no longer authorised, including statics removed in the plugin, and entries left in a legacy format"
   }
  ]
 }

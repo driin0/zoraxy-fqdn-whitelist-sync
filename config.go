@@ -41,6 +41,10 @@ type RuleConfig struct {
 	// carry omitempty: an absent list and an empty one both mean "none", so
 	// nothing is lost by leaving the key out of a rule that has no providers.
 	Providers []string `json:"providers,omitempty"`
+	// Static are IPs and CIDRs the operator authorises directly, stored in
+	// canonical form (see normaliseStatic). omitempty for the same reason as
+	// Providers, which is also what keeps a v1.2.1 rule byte-identical.
+	Static []StaticEntry `json:"static,omitempty"`
 	// Incomplete is never stored: All() sets it on the rule it is about to
 	// reconcile when it cannot know everything the rule wants (a config
 	// written by a newer version). It freezes removals in step 3b, except for
@@ -50,9 +54,11 @@ type RuleConfig struct {
 
 // CurrentSchema is the config schema this binary reads and writes. Every
 // save writes it; a file without the key is a v1.2.1 config, schema 1.
-const CurrentSchema = 1
+// Schema 2 added rules[].static. A schema-1 file loads unchanged: it simply
+// has no statics, and gains the key on its first save.
+const CurrentSchema = 2
 
-// ReservedOwner is the marker owner that static entries will use. Neither an
+// ReservedOwner is the marker owner that static entries use. Neither an
 // FQDN nor a provider may carry it, or that source would claim every static
 // entry under its grace or fallback path.
 const ReservedOwner = "static"
@@ -88,6 +94,28 @@ type Config struct {
 // TooNew reports whether the config was written by a newer version. Such a
 // config is loaded read-only, and every rule is reconciled as incomplete.
 func (c *Config) TooNew() bool { return c.Schema > CurrentSchema }
+
+// Why a rule is incomplete (frozen: additions go ahead, removals wait but for
+// the never-authorise list). The rule view shows the reason, since what the
+// operator must do differs: reinstall the newer version, or fix a static.
+const (
+	IncompleteSchemaTooNew      = "schema_too_new"
+	IncompleteUnparseableStatic = "unparseable_static"
+)
+
+// IncompleteReason says why a rule must be reconciled as incomplete, or ""
+// when it need not be. The first reason that applies wins: a too-new config
+// explains everything else this binary cannot read. Reconciler.All and the
+// rule view both ask here, so they cannot disagree.
+func IncompleteReason(cfg *Config, rule RuleConfig) string {
+	switch {
+	case cfg.TooNew():
+		return IncompleteSchemaTooNew
+	case hasUnparseableStatic(rule):
+		return IncompleteUnparseableStatic
+	}
+	return ""
+}
 
 func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
@@ -144,6 +172,7 @@ func LoadConfig(path string) (*Config, error) {
 		if err := validateSources(&cfg); err != nil {
 			return nil, err
 		}
+		canonicaliseStatics(&cfg)
 	}
 	return &cfg, nil
 }
@@ -273,6 +302,7 @@ func cloneConfig(c *Config) *Config {
 		copy(nr.FQDNs, r.FQDNs)
 		nr.Providers = make([]string, len(r.Providers))
 		copy(nr.Providers, r.Providers)
+		nr.Static = append([]StaticEntry(nil), r.Static...)
 		out.Rules = append(out.Rules, nr)
 	}
 	return &out
@@ -358,22 +388,35 @@ func (s *ConfigStore) Snapshot() *Config {
 	return cloneConfig(s.cfg)
 }
 
-func (s *ConfigStore) SetInterval(seconds int) error {
-	if seconds < MinIntervalSeconds {
-		return fmt.Errorf("interval must be >= %d seconds", MinIntervalSeconds)
-	}
+// update is the only write path: it refuses a too-new config, hands apply a
+// deep copy, saves it and only then swaps it in. An error from apply leaves
+// both the file and the in-memory config untouched. Mutators validate their
+// input first and do the rest inside apply.
+func (s *ConfigStore) update(apply func(next *Config) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cfg.TooNew() {
 		return ErrConfigTooNew
 	}
 	next := cloneConfig(s.cfg)
-	next.IntervalSeconds = seconds
+	if err := apply(next); err != nil {
+		return err
+	}
 	if err := saveConfig(next, s.path); err != nil {
 		return err
 	}
 	s.cfg = next
 	return nil
+}
+
+func (s *ConfigStore) SetInterval(seconds int) error {
+	if seconds < MinIntervalSeconds {
+		return fmt.Errorf("interval must be >= %d seconds", MinIntervalSeconds)
+	}
+	return s.update(func(next *Config) error {
+		next.IntervalSeconds = seconds
+		return nil
+	})
 }
 
 // SetDNSServers persists the ordered resolver list. The list is validated as a
@@ -390,18 +433,10 @@ func (s *ConfigStore) SetDNSServers(servers []string) error {
 		}
 		cleaned = append(cleaned, srv)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cfg.TooNew() {
-		return ErrConfigTooNew
-	}
-	next := cloneConfig(s.cfg)
-	next.DNSServers = cleaned
-	if err := saveConfig(next, s.path); err != nil {
-		return err
-	}
-	s.cfg = next
-	return nil
+	return s.update(func(next *Config) error {
+		next.DNSServers = cleaned
+		return nil
+	})
 }
 
 // SetGraceSeconds persists the failure grace window. 0 disables it.
@@ -409,18 +444,10 @@ func (s *ConfigStore) SetGraceSeconds(seconds int) error {
 	if seconds < 0 {
 		return fmt.Errorf("grace window must be >= 0 seconds")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cfg.TooNew() {
-		return ErrConfigTooNew
-	}
-	next := cloneConfig(s.cfg)
-	next.GraceSeconds = seconds
-	if err := saveConfig(next, s.path); err != nil {
-		return err
-	}
-	s.cfg = next
-	return nil
+	return s.update(func(next *Config) error {
+		next.GraceSeconds = seconds
+		return nil
+	})
 }
 
 func (s *ConfigStore) AddFQDN(ruleID, fqdn string) error {
@@ -431,67 +458,51 @@ func (s *ConfigStore) AddFQDN(ruleID, fqdn string) error {
 	if strings.TrimSpace(ruleID) == "" {
 		return fmt.Errorf("rule_id is empty")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cfg.TooNew() {
-		return ErrConfigTooNew
-	}
-	next := cloneConfig(s.cfg)
-	idx := -1
-	for i := range next.Rules {
-		if next.Rules[i].RuleID == ruleID {
-			idx = i
-			break
+	return s.update(func(next *Config) error {
+		idx := -1
+		for i := range next.Rules {
+			if next.Rules[i].RuleID == ruleID {
+				idx = i
+				break
+			}
 		}
-	}
-	if idx == -1 {
-		next.Rules = append(next.Rules, RuleConfig{RuleID: ruleID, FQDNs: []string{}})
-		idx = len(next.Rules) - 1
-	}
-	for _, existing := range next.Rules[idx].FQDNs {
-		if existing == fqdn {
-			return fmt.Errorf("fqdn %q already present in rule %q", fqdn, ruleID)
+		if idx == -1 {
+			next.Rules = append(next.Rules, RuleConfig{RuleID: ruleID, FQDNs: []string{}})
+			idx = len(next.Rules) - 1
 		}
-	}
-	next.Rules[idx].FQDNs = append(next.Rules[idx].FQDNs, fqdn)
-	if err := saveConfig(next, s.path); err != nil {
-		return err
-	}
-	s.cfg = next
-	return nil
+		for _, existing := range next.Rules[idx].FQDNs {
+			if existing == fqdn {
+				return fmt.Errorf("fqdn %q already present in rule %q", fqdn, ruleID)
+			}
+		}
+		next.Rules[idx].FQDNs = append(next.Rules[idx].FQDNs, fqdn)
+		return nil
+	})
 }
 
 func (s *ConfigStore) RemoveFQDN(ruleID, fqdn string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cfg.TooNew() {
-		return ErrConfigTooNew
-	}
-	next := cloneConfig(s.cfg)
-	for i := range next.Rules {
-		if next.Rules[i].RuleID != ruleID {
-			continue
-		}
-		kept := []string{}
-		found := false
-		for _, f := range next.Rules[i].FQDNs {
-			if f == fqdn {
-				found = true
+	return s.update(func(next *Config) error {
+		for i := range next.Rules {
+			if next.Rules[i].RuleID != ruleID {
 				continue
 			}
-			kept = append(kept, f)
+			kept := []string{}
+			found := false
+			for _, f := range next.Rules[i].FQDNs {
+				if f == fqdn {
+					found = true
+					continue
+				}
+				kept = append(kept, f)
+			}
+			if !found {
+				return fmt.Errorf("fqdn %q not found in rule %q", fqdn, ruleID)
+			}
+			next.Rules[i].FQDNs = kept
+			return nil
 		}
-		if !found {
-			return fmt.Errorf("fqdn %q not found in rule %q", fqdn, ruleID)
-		}
-		next.Rules[i].FQDNs = kept
-		if err := saveConfig(next, s.path); err != nil {
-			return err
-		}
-		s.cfg = next
-		return nil
-	}
-	return fmt.Errorf("rule %q not found", ruleID)
+		return fmt.Errorf("rule %q not found", ruleID)
+	})
 }
 
 // ParseCIDRList splits a comma-separated UI value into a CIDR list,
@@ -519,36 +530,20 @@ func (s *ConfigStore) SetUnroutableCIDRs(cidrs []string) error {
 	if _, err := NewUnroutableSet(cleaned); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cfg.TooNew() {
-		return ErrConfigTooNew
-	}
-	next := cloneConfig(s.cfg)
-	next.UnroutableCIDRs = cleaned
-	if err := saveConfig(next, s.path); err != nil {
-		return err
-	}
-	s.cfg = next
-	return nil
+	return s.update(func(next *Config) error {
+		next.UnroutableCIDRs = cleaned
+		return nil
+	})
 }
 
 func (s *ConfigStore) SetProviderInterval(seconds int) error {
 	if seconds < MinProviderIntervalSeconds {
 		return fmt.Errorf("provider interval must be >= %d seconds", MinProviderIntervalSeconds)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cfg.TooNew() {
-		return ErrConfigTooNew
-	}
-	next := cloneConfig(s.cfg)
-	next.ProviderIntervalSeconds = seconds
-	if err := saveConfig(next, s.path); err != nil {
-		return err
-	}
-	s.cfg = next
-	return nil
+	return s.update(func(next *Config) error {
+		next.ProviderIntervalSeconds = seconds
+		return nil
+	})
 }
 
 // AddProvider validates against the registry rather than accepting free text.
@@ -562,65 +557,49 @@ func (s *ConfigStore) AddProvider(ruleID, provider string) error {
 	if strings.TrimSpace(ruleID) == "" {
 		return fmt.Errorf("rule_id is empty")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cfg.TooNew() {
-		return ErrConfigTooNew
-	}
-	next := cloneConfig(s.cfg)
-	idx := -1
-	for i := range next.Rules {
-		if next.Rules[i].RuleID == ruleID {
-			idx = i
-			break
+	return s.update(func(next *Config) error {
+		idx := -1
+		for i := range next.Rules {
+			if next.Rules[i].RuleID == ruleID {
+				idx = i
+				break
+			}
 		}
-	}
-	if idx == -1 {
-		next.Rules = append(next.Rules, RuleConfig{RuleID: ruleID, FQDNs: []string{}})
-		idx = len(next.Rules) - 1
-	}
-	for _, existing := range next.Rules[idx].Providers {
-		if existing == provider {
-			return fmt.Errorf("provider %q already present in rule %q", provider, ruleID)
+		if idx == -1 {
+			next.Rules = append(next.Rules, RuleConfig{RuleID: ruleID, FQDNs: []string{}})
+			idx = len(next.Rules) - 1
 		}
-	}
-	next.Rules[idx].Providers = append(next.Rules[idx].Providers, provider)
-	if err := saveConfig(next, s.path); err != nil {
-		return err
-	}
-	s.cfg = next
-	return nil
+		for _, existing := range next.Rules[idx].Providers {
+			if existing == provider {
+				return fmt.Errorf("provider %q already present in rule %q", provider, ruleID)
+			}
+		}
+		next.Rules[idx].Providers = append(next.Rules[idx].Providers, provider)
+		return nil
+	})
 }
 
 func (s *ConfigStore) RemoveProvider(ruleID, provider string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cfg.TooNew() {
-		return ErrConfigTooNew
-	}
-	next := cloneConfig(s.cfg)
-	for i := range next.Rules {
-		if next.Rules[i].RuleID != ruleID {
-			continue
-		}
-		kept := []string{}
-		found := false
-		for _, p := range next.Rules[i].Providers {
-			if p == provider {
-				found = true
+	return s.update(func(next *Config) error {
+		for i := range next.Rules {
+			if next.Rules[i].RuleID != ruleID {
 				continue
 			}
-			kept = append(kept, p)
+			kept := []string{}
+			found := false
+			for _, p := range next.Rules[i].Providers {
+				if p == provider {
+					found = true
+					continue
+				}
+				kept = append(kept, p)
+			}
+			if !found {
+				return fmt.Errorf("provider %q not found in rule %q", provider, ruleID)
+			}
+			next.Rules[i].Providers = kept
+			return nil
 		}
-		if !found {
-			return fmt.Errorf("provider %q not found in rule %q", provider, ruleID)
-		}
-		next.Rules[i].Providers = kept
-		if err := saveConfig(next, s.path); err != nil {
-			return err
-		}
-		s.cfg = next
-		return nil
-	}
-	return fmt.Errorf("rule %q not found", ruleID)
+		return fmt.Errorf("rule %q not found", ruleID)
+	})
 }

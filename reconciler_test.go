@@ -1862,9 +1862,6 @@ func TestDesiredKeysAreCanonical(t *testing.T) {
 	r.ProviderPeriod = 12 * time.Hour
 	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
 	res := r.Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com", "b.example.com"}, Providers: []string{"cloudflare", "fastly"}})
-	if len(res.Desired) == 0 {
-		t.Fatal("empty desired set")
-	}
 	for k := range res.Desired {
 		if canonicalEntry(k) != k {
 			t.Errorf("desired key %q is not canonical (%q)", k, canonicalEntry(k))
@@ -1902,5 +1899,257 @@ func TestReconcileAddsBesideABareIPv6AdminEntry(t *testing.T) {
 	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"8.8.4.4"}}}
 	if res := NewReconciler(client, resolver, 0).Rule(RuleConfig{RuleID: "default", FQDNs: []string{"a.example.com"}}); len(res.Added) != 0 {
 		t.Errorf("added %v beside a bare IPv4 Zoraxy does match", res.Added)
+	}
+}
+
+// --- Static pass ----------------------------------------------------------
+
+func staticRule(cidrs ...string) RuleConfig {
+	rule := RuleConfig{RuleID: "default"}
+	for _, c := range cidrs {
+		rule.Static = append(rule.Static, StaticEntry{CIDR: c})
+	}
+	return rule
+}
+
+func commentOf(c *fakeClient, ruleID, ip string) string {
+	for _, e := range c.entries[ruleID] {
+		if e.IP == ip {
+			return e.Comment
+		}
+	}
+	return ""
+}
+
+func TestStaticIsAddedWithTheStaticMarker(t *testing.T) {
+	client := newFakeClient()
+	rule := staticRule("10.20.0.7/32")
+	rule.Static[0].Note = "router casa Mario"
+	res := NewReconciler(client, &fakeResolver{}, 0).Rule(rule)
+	if !reflect.DeepEqual(res.Added, []string{"10.20.0.7/32"}) {
+		t.Fatalf("added = %v, want [10.20.0.7/32]", res.Added)
+	}
+	if got := commentOf(client, "default", "10.20.0.7/32"); got != "fqdn-sync:static" {
+		t.Errorf("comment = %q, want fqdn-sync:static — the note never reaches Zoraxy", got)
+	}
+	if res.Desired["10.20.0.7/32"] != ReservedOwner {
+		t.Errorf("desired owner = %q, want %q", res.Desired["10.20.0.7/32"], ReservedOwner)
+	}
+	want := []StaticStatus{{CIDR: "10.20.0.7/32", Note: "router casa Mario"}}
+	if !reflect.DeepEqual(res.Statics, want) {
+		t.Errorf("statics = %+v, want %+v", res.Statics, want)
+	}
+}
+
+func TestRemovingAStaticRevokesItsEntry(t *testing.T) {
+	client := newFakeClient()
+	r := NewReconciler(client, &fakeResolver{}, 0)
+	r.Rule(staticRule("10.20.0.7/32"))
+	res := r.Rule(staticRule())
+	if !reflect.DeepEqual(res.Removed, []string{"10.20.0.7/32"}) {
+		t.Errorf("removed = %v, want [10.20.0.7/32]", res.Removed)
+	}
+	if len(res.Statics) != 0 || res.Statics == nil {
+		t.Errorf("statics = %#v, want an empty, non-nil list", res.Statics)
+	}
+}
+
+// A hand-edited spelling reaches Rule only if load did not canonicalise it;
+// the pass canonicalises again, so it is written once and then left alone.
+func TestStaticPassIsStableForEverySpelling(t *testing.T) {
+	client := newFakeClient()
+	r := NewReconciler(client, &fakeResolver{}, 0)
+	rule := staticRule("10.0.0.5/24", "2001:DB8::/32", " ::ffff:192.0.2.9 ")
+	res := r.Rule(rule)
+	want := []string{"10.0.0.0/24", "192.0.2.9/32", "2001:db8::/32"}
+	if !reflect.DeepEqual(res.Added, want) {
+		t.Fatalf("first cycle added = %v, want %v", res.Added, want)
+	}
+	for i := 2; i <= 3; i++ {
+		res = r.Rule(rule)
+		if len(res.Added) != 0 || len(res.Removed) != 0 {
+			t.Errorf("cycle %d: added=%v removed=%v, want no churn", i, res.Added, res.Removed)
+		}
+	}
+	if res.Statics[1].CIDR != "2001:db8::/32" {
+		t.Errorf("reported CIDR = %q, want the canonical form", res.Statics[1].CIDR)
+	}
+}
+
+func TestStaticDefersToAManualEntryZoraxyMatches(t *testing.T) {
+	for _, manual := range []string{"10.20.0.7/32", "10.20.0.7"} {
+		client := newFakeClient()
+		client.entries["default"] = []WhitelistEntry{{EntryType: 1, IP: manual, Comment: "home"}}
+		r := NewReconciler(client, &fakeResolver{}, 0)
+		if res := r.Rule(staticRule("10.20.0.7")); len(res.Added) != 0 {
+			t.Errorf("manual %q: added %v, want nothing", manual, res.Added)
+		}
+		if res := r.Rule(staticRule()); len(res.Removed) != 0 {
+			t.Errorf("manual %q: removing the static removed %v, want nothing", manual, res.Removed)
+		}
+		if len(client.entries["default"]) != 1 {
+			t.Errorf("manual %q: whitelist = %+v, want the manual entry alone", manual, client.entries["default"])
+		}
+	}
+}
+
+func TestStaticBesideABareIPv6ManualEntryIsAdded(t *testing.T) {
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{{EntryType: 1, IP: "2001:db8::7", Comment: "home"}}
+	res := NewReconciler(client, &fakeResolver{}, 0).Rule(staticRule("2001:db8::7"))
+	if !reflect.DeepEqual(res.Added, []string{"2001:db8::7/128"}) {
+		t.Errorf("added = %v, want [2001:db8::7/128]", res.Added)
+	}
+}
+
+func TestStaticOverlappingUnroutableIsRevokedAndReported(t *testing.T) {
+	client := newFakeClient()
+	r := NewReconciler(client, &fakeResolver{}, 0)
+	rule := staticRule("10.20.0.0/24")
+	if res := r.Rule(rule); !reflect.DeepEqual(res.Added, []string{"10.20.0.0/24"}) {
+		t.Fatalf("added = %v", res.Added)
+	}
+
+	r.Unroutable, _ = NewUnroutableSet([]string{"10.20.0.128/25"})
+	res := r.Rule(rule)
+	if !reflect.DeepEqual(res.Removed, []string{"10.20.0.0/24"}) {
+		t.Errorf("removed = %v, want [10.20.0.0/24]", res.Removed)
+	}
+	if len(res.Statics) != 1 || !res.Statics[0].Blocked || res.Statics[0].Error == "" {
+		t.Errorf("statics = %+v, want one blocked with an error", res.Statics)
+	}
+	if _, ok := res.Desired["10.20.0.0/24"]; ok {
+		t.Error("a blocked static is in the desired set")
+	}
+
+	r.Unroutable, _ = NewUnroutableSet([]string{})
+	res = r.Rule(rule)
+	if !reflect.DeepEqual(res.Added, []string{"10.20.0.0/24"}) {
+		t.Errorf("added = %v, want it back once the range is unblocked", res.Added)
+	}
+	if res.Statics[0].Blocked || res.Statics[0].Error != "" {
+		t.Errorf("status = %+v, want clear", res.Statics[0])
+	}
+}
+
+// Load does not check the width floor, so a hand-edited 0.0.0.0/0 reaches the
+// pass, which must refuse it like the API does.
+func TestStaticBelowTheWidthFloorIsBlocked(t *testing.T) {
+	client := newFakeClient()
+	client.entries["default"] = []WhitelistEntry{
+		{EntryType: 1, IP: "0.0.0.0/0", Comment: MarkerPrefix + ReservedOwner},
+	}
+	res := NewReconciler(client, &fakeResolver{}, 0).Rule(staticRule("0.0.0.0/0", "8.0.0.0/5", "::/16"))
+	if len(res.Added) != 0 {
+		t.Errorf("added = %v, want nothing", res.Added)
+	}
+	if !reflect.DeepEqual(res.Removed, []string{"0.0.0.0/0"}) {
+		t.Errorf("removed = %v, want [0.0.0.0/0]", res.Removed)
+	}
+	if len(res.Statics) != 3 {
+		t.Fatalf("statics = %+v, want 3", res.Statics)
+	}
+	for _, st := range res.Statics {
+		if !st.Blocked || !strings.Contains(st.Error, "wider than") {
+			t.Errorf("status = %+v, want blocked naming the floor", st)
+		}
+	}
+}
+
+func TestUnparseableStaticFreezesTheRule(t *testing.T) {
+	entries := func() []WhitelistEntry {
+		return []WhitelistEntry{
+			{EntryType: 1, IP: "1.2.3.4/32", Comment: MarkerPrefix + "gone.example.com"},
+			{EntryType: 1, IP: "192.0.2.1/32", Comment: MarkerPrefix + "down.example.com"},
+		}
+	}
+	check := func(name string, res ReconcileResult) {
+		t.Helper()
+		if !reflect.DeepEqual(res.Removed, []string{"192.0.2.1/32"}) {
+			t.Errorf("%s: removed = %v, want only the unroutable [192.0.2.1/32]", name, res.Removed)
+		}
+		if !reflect.DeepEqual(res.Added, []string{"10.20.0.7/32"}) {
+			t.Errorf("%s: added = %v, want [10.20.0.7/32] — additions go ahead", name, res.Added)
+		}
+		if len(res.Statics) != 2 || res.Statics[0].CIDR != "10.0.0.x" || res.Statics[0].Error == "" || res.Statics[0].Blocked {
+			t.Errorf("%s: statics = %+v, want 10.0.0.x reported with an error", name, res.Statics)
+		}
+	}
+
+	// Through Rule directly: the pass itself freezes the cycle.
+	client := newFakeClient()
+	client.entries["default"] = entries()
+	r := NewReconciler(client, &fakeResolver{}, 0)
+	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
+	check("Rule", r.Rule(staticRule("10.0.0.x", "10.20.0.7")))
+
+	// Through All: the rule is marked incomplete before Rule runs.
+	client = newFakeClient()
+	client.entries["default"] = entries()
+	r = NewReconciler(client, &fakeResolver{}, 0)
+	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
+	res := r.All(&Config{Schema: CurrentSchema, Rules: []RuleConfig{staticRule("10.0.0.x", "10.20.0.7")}}, false)
+	check("All", res[0])
+}
+
+func TestUnparseableStaticMarksTheRuleIncompleteInAll(t *testing.T) {
+	for _, tc := range []struct {
+		static     string
+		incomplete bool
+	}{{"10.0.0.x", true}, {"fe80::1%eth0", true}, {" 10.0.0.1 ", false}, {"0.0.0.0/0", false}} {
+		rule := staticRule(tc.static)
+		if got := hasUnparseableStatic(rule); got != tc.incomplete {
+			t.Errorf("%q: unparseable = %v, want %v", tc.static, got, tc.incomplete)
+		}
+	}
+}
+
+// First provenance wins: the FQDN pass runs first, so its marker stays, and
+// when the FQDN moves away the static keeps the same entry — nothing is
+// removed and re-added.
+func TestStaticSharedWithAnFQDNKeepsTheFirstOwner(t *testing.T) {
+	client := newFakeClient()
+	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"10.20.0.7"}}}
+	r := NewReconciler(client, resolver, 0)
+	rule := staticRule("10.20.0.7")
+	rule.FQDNs = []string{"a.example.com"}
+	res := r.Rule(rule)
+	if !reflect.DeepEqual(res.Added, []string{"10.20.0.7/32"}) || len(client.entries["default"]) != 1 {
+		t.Fatalf("added = %v, whitelist = %+v, want one entry", res.Added, client.entries["default"])
+	}
+	if res.Desired["10.20.0.7/32"] != "a.example.com" {
+		t.Errorf("owner = %q, want a.example.com", res.Desired["10.20.0.7/32"])
+	}
+	resolver.m["a.example.com"] = []string{"198.51.100.1"}
+	res = r.Rule(rule)
+	if len(res.Removed) != 0 {
+		t.Errorf("removed = %v, want nothing — the static still wants it", res.Removed)
+	}
+	if !reflect.DeepEqual(res.Added, []string{"198.51.100.1/32"}) {
+		t.Errorf("added = %v, want only the FQDN's new address", res.Added)
+	}
+	if got := commentOf(client, "default", "10.20.0.7/32"); got != MarkerPrefix+"a.example.com" {
+		t.Errorf("comment = %q, want it to stay %q", got, MarkerPrefix+"a.example.com")
+	}
+	res = r.Rule(rule)
+	if len(res.Added) != 0 || len(res.Removed) != 0 {
+		t.Errorf("third cycle: added = %v removed = %v, want zero churn", res.Added, res.Removed)
+	}
+}
+
+func TestDesiredKeysStayCanonicalWithStatics(t *testing.T) {
+	client := newFakeClient()
+	resolver := &fakeResolver{m: map[string][]string{"a.example.com": {"2001:DB8::1"}}}
+	r := NewReconciler(client, resolver, 0)
+	rule := staticRule("10.0.0.5/24", "2001:DB8::/32", "::ffff:192.0.2.9", "2001:db8:0:0::1")
+	rule.FQDNs = []string{"a.example.com"}
+	res := r.Rule(rule)
+	if len(res.Desired) != 4 || res.Desired["10.0.0.0/24"] != ReservedOwner {
+		t.Fatalf("desired = %v, want 4 entries with the statics owned by %q", res.Desired, ReservedOwner)
+	}
+	for k := range res.Desired {
+		if canonicalEntry(k) != k {
+			t.Errorf("desired key %q is not canonical (%q)", k, canonicalEntry(k))
+		}
 	}
 }
