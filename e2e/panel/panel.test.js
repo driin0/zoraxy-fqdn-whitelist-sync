@@ -898,4 +898,66 @@ describe("the panel's wiring, in a browser", opts, () => {
         await p.poll();
         assert.strictEqual(await btn.isEnabled(), true);
     }));
+
+    it("a delete Zoraxy refuses is a toast, not the plugin's refusal", () => on(`#template/${TPL}`, {}, async p => {
+        p.stub.answer("/api/preview", () => ({ status: 403, body: "Forbidden - CSRF token invalid" }));
+        await p.menu(`templatePage:${TPL}`, "delete");
+        await eventually("no toast", async () => (await p.toasts()).length === 1);
+        assert.strictEqual(await p.dialogOpen(), false);
+    }));
+
+    it("the refusal's button acts on the template it names, whatever page is behind", () => on("#template/t_spareaaaaa", {}, async p => {
+        await p.f.evaluate(h => { location.hash = h; }, `#template/${TPL}`);
+        await p.$("#pageHeading >> text=Office").waitFor();
+        p.stub.answer("/api/preview", params => params.op === "template_delete"
+            ? { status: 400, body: { error: "template is still used by rule r-office" } } : p.stub.fx.previews.unpack);
+        await p.menu(`templatePage:${TPL}`, "delete");
+        await eventually("no dialog", p.dialogOpen);
+        await p.f.evaluate(() => history.back());
+        await p.$("#pageHeading >> text=Spare").waitFor();
+        await p.$("#dialogConfirmBtn").click();
+        await eventually("not asked", async () => p.stub.sent("/api/preview").length === 2);
+        const { op, id } = p.stub.sent("/api/preview")[1];
+        assert.deepStrictEqual({ op, id }, { op: "unpack_all", id: TPL });
+    }));
+
+    // An import of a rule, reviewed: its pick list is on screen.
+    const reviewRule = async (p, added) => {
+        const fx = p.stub.fx.importPreview;
+        fx.import.rule = { added, already_present: {}, note_conflicts: [], skipped: [], shortened_notes: [] };
+        fx.rules = [{ rule_id: OFFICE, added: ["198.51.100.77/32"], removed: [], entries_after: 9 }];
+        fx.no_whitelist_change = false;
+        await importFile(p);
+        await p.$(".importScope[value=rule]").check();
+        await p.pick("io:from-rule", OFFICE);
+        await p.pick("io:target", OFFICE);
+        await p.$(".importPreviewBtn").click();
+        await p.$(".importReport").waitFor();
+    };
+    const LONG = { templates: [], fqdns: [{ name: "a-rather-long-host-name.with-a-subdomain.panel.test", note: "" }], providers: [],
+        static: [{ cidr: "2001:db8:1234:5678:9abc:def0:1234:5678/128", note: "" }] };
+
+    it("with nothing ticked the import promises no effect", () => on("#io", {}, async p => {
+        await reviewRule(p, LONG);
+        assert.match(await p.$(".importEffect").textContent(), /198\.51\.100\.77/);
+        assert.match(await p.$(".importFooter span").textContent(), /\+1 address/);
+        await p.$("#importBody .selAll").click();
+        await eventually("still an effect", async () => await p.$(".importEffect").textContent() === "");
+        assert.strictEqual(await p.$(".importFooter span").first().textContent(), "");
+        assert.strictEqual(await p.$(".importConfirmBtn").isEnabled(), false);
+        await p.$("#importBody .selAll").click();
+        await eventually("no effect", async () => /198/.test(await p.$(".importEffect").textContent()));
+    }));
+
+    for (const dark of [false, true]) {
+        it(`400px ${dark ? "dark" : "light"}: a long source scrolls in the import's list, the page does not`, () => on("#io", { width: 400, dark }, async p => {
+            await reviewRule(p, LONG);
+            await eventually("the list does not scroll", () => p.f.evaluate(() => {
+                const box = document.querySelector(".importPick .tableScroll");
+                return box.classList.contains("overflowing") && box.scrollWidth > box.clientWidth;
+            }));
+            assert.strictEqual(await p.f.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+            if (process.env.SHOTS) await p.page.screenshot({ path: `${process.env.SHOTS}/pick-${dark}.png`, fullPage: true });
+        }));
+    }
 });

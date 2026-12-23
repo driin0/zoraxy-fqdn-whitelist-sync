@@ -480,7 +480,7 @@ function rowMenuChoice($dd, value) {
     if (pick.run === "edit_note") { startNoteEdit(kind, id); return; }
     if (pick.run === "rename") { startRename(id); return; }
     if (pick.run === "delete") { deleteTemplate(); return; }
-    if (pick.run === "unpack_all") { unpackEverywhere(); return; }
+    if (pick.run === "unpack_all") { unpackEverywhere(id); return; }
     // The exports (io.js): a file, downloaded through the parent document.
     if (pick.run === "export") { exportDownload(exportURL("templates", { template_id: id })); return; }
     if (pick.run === "export_rule") {
@@ -635,21 +635,22 @@ function deleteTemplate() {
     if (!tpl) return;
     const seq = dialogSeq;
     previewChange("template_delete", { id: tpl.id }, "./api/template/delete", "Delete template " + tpl.name, null, function (err, status) {
-        if (!deleteFailOpensDialog(status)) return;
+        if (!deleteFailOpensDialog(status, err)) return;
         // The way out of a refusal: its sources move into every user, then
         // it is deleted. The button opens that preview.
         openDialog("Cannot delete " + tpl.name,
             renderDeleteRefusal(err, templateReferrerItems(tpl.id, cfgRules(), stateTemplates(), rulesCache)),
-            "Unpack everywhere and delete", unpackEverywhere, "Close");
-    }, (err, status) => deleteFailOpensDialog(status) && seq === dialogSeq ? null
+            "Unpack everywhere and delete", () => unpackEverywhere(tpl.id), "Close");
+    }, (err, status) => deleteFailOpensDialog(status, err) && seq === dialogSeq ? null
         : deleteRefusalToast(err, templateReferrerItems(tpl.id, cfgRules(), stateTemplates(), rulesCache)));
 }
 
-// Unpack the template shown into every rule and template that uses it, then
-// delete it: previewed, like any template change. Once it is gone the next
+// Unpack the template with that id into every rule and template that uses it,
+// then delete it (not "the one shown": Back changes the page under a dialog):
+// previewed, like any template change. Once it is gone the next
 // state answer moves the route to the fallback page.
-function unpackEverywhere() {
-    const tpl = editedTemplate();
+function unpackEverywhere(id) {
+    const tpl = stateTemplates().find(t => t.id === id);
     if (!tpl) { closeDialog(); return; }
     const req = unpackAllRequest(tpl);
     previewChange(req.op, req.params, req.endpoint, req.title, null, closeDialog);
@@ -2000,9 +2001,8 @@ function importRunPreview() {
 // Review again replaces, whose ticks are kept.
 function importPickOf(params, preview, keep) {
     if (params.scope !== "rule" || !preview.import || !preview.import.rule) return null;
-    const named = {};
-    (preview.import.templates || []).forEach(t => { named[t.id] = t.new_name || t.name; });
     const names = previewNames("import");
+    const named = importedTemplateNames(preview.import.templates, names.templateName);
     const items = pickItems(preview.import.rule, $.extend({}, names, {
         fixed: ["template"], templateName: id => named[id] || names.templateName(id) || id,
     }));
@@ -2602,7 +2602,11 @@ function startTableScrollMarks() {
     };
     const main = document.getElementById("pageMain");
     if (main && window.MutationObserver) {
-        new MutationObserver(queue).observe(main, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
+        const marks = new MutationObserver(queue);
+        // The dialog's body is outside the pages: the copy's list is there.
+        [main, document.getElementById("dialogBody")].forEach(function (el) {
+            if (el) marks.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
+        });
     }
     window.addEventListener("resize", queue);
     queue();

@@ -5078,7 +5078,7 @@ console.log("label " + C.previewConfirmLabel("unpack_all"));`)
 	}
 	// Wiring: the refusal's dialog has the button, and it opens the preview.
 	del := funcBody(t, appJS(t), "deleteTemplate")
-	for _, want := range []string{`"Unpack everywhere and delete", unpackEverywhere,`} {
+	for _, want := range []string{`"Unpack everywhere and delete", () => unpackEverywhere(tpl.id),`} {
 		if !strings.Contains(del, want) {
 			t.Errorf("wiring: the delete refusal lacks %s:\n%s", want, del)
 		}
@@ -8621,6 +8621,8 @@ const got = {};
   if ((toast("boom", s) === null) !== got[s]) got[s] = "toast and dialog " + s; });
 dialogSeq++;
 if (toast("boom", 409) !== "boom") got.late = "no toast";
+// A 403 of Zoraxy's own (an expired token) is not the plugin's refusal.
+if (deleteFailOpensDialog(403, "no answer from the plugin")) got.foreign = "dialog";
 console.log(JSON.stringify(got));`)
 	want := `{"0":false,"200":false,"400":true,"404":true,"409":true,"422":true,"500":false,"502":false}`
 	if strings.TrimSpace(out) != want {
@@ -10215,6 +10217,19 @@ console.log("mixed " + R.renderSyncMessages([{text:"a note", fault:false}].conca
 	}
 	if strings.Contains(mixed, "a note") || !strings.Contains(mixed, "and 1 more") {
 		t.Errorf("a note took a fault's place: %s", mixed)
+	}
+}
+
+// The review calls a template already here by the name it has here, which is
+// not always the file's: the id it matched can carry another name.
+func TestImportReviewNamesAnIdenticalTemplateAsHere(t *testing.T) {
+	out := runNodeScript(t, `const IO = require("./www/io.js");
+const here = id => ({t_a: "Office (2)"})[id];
+console.log(JSON.stringify(IO.importedTemplateNames([
+  {id: "t_a", name: "Office", outcome: "identical"}, {id: "t_b", name: "Lab", outcome: "identical"},
+  {id: "t_c", name: "Home", outcome: "copied", new_name: "Home (2)"}, {id: "t_d", name: "New", outcome: "added"}], here)));`)
+	if want := `{"t_a":"Office (2)","t_b":"Lab","t_c":"Home (2)","t_d":"New"}`; strings.TrimSpace(out) != want {
+		t.Errorf("names = %s, want %s", out, want)
 	}
 }
 

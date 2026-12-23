@@ -276,9 +276,10 @@ function renderDeleteRefusal(err, referrers) {
 // Whether a failed delete preview is the plugin's refusal (a 4xx: in use,
 // unknown), which the "Cannot delete" dialog explains, or a request that
 // never got an answer from it (no answer, the proxy's 200 with an error, a
-// 5xx), which the toast alone reports.
-function deleteFailOpensDialog(status) {
-    return status >= 400 && status < 500;
+// 5xx, or a 4xx without the plugin's own words: Zoraxy's refusal of an
+// expired token), which the toast alone reports.
+function deleteFailOpensDialog(status, err) {
+    return status >= 400 && status < 500 && err !== "no answer from the plugin";
 }
 
 // The toast for the same refusal, as plain text (notify() escapes it): the

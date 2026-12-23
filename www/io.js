@@ -245,8 +245,7 @@ function renderImportReport(preview, opts) {
     const skipped = (rep.skipped || []).concat((rule && rule.skipped) || []);
     // Templates by their id after the import: a copy's new id is not in the
     // state yet, so the report names it.
-    const named = {};
-    templates.forEach(t => { named[t.id] = t.new_name || t.name; });
+    const named = importedTemplateNames(templates, o.templateName);
     const names = Object.assign({}, o, { templateName: id => named[id] || (o.templateName ? o.templateName(id) : id) || id });
     // Emptying the never-authorise list comes before everything else, as the
     // settings page asks about it on its own.
@@ -256,7 +255,7 @@ function renderImportReport(preview, opts) {
     const nothing = !importChanges(preview) && !moves;
     let html = '<div class="importReport">' +
         (clears ? ioP("outcomeBox")("change", ioEsc(ioSet ? ioSet.CLEARING_UNROUTABLE_TEXT : CLEARING_UNROUTABLE_TEXT)) : "") +
-        '<div class="importEffect">' + (nothing
+        '<div class="importEffect">' + (o.noneTicked ? "" : nothing
         ? ioP("outcomeBox")("same", nothingToImportText(skipped.length > 0 || settings.some(s => s.skipped), o.picks))
         : ioP("renderPreview")(Object.assign({}, preview, { copy: null }), Object.assign({ op: "import" }, names))) + "</div>";
 
@@ -322,6 +321,17 @@ function renderImportReport(preview, opts) {
     if (same.length > 0) html += importFold("same", "Already identical: " + counts.join(" and "), "<ul>" + same.join("") + "</ul>");
     if (sameTable) html += importFold("rule", ruleAdds ? "The file's rule and the one here, side by side" : "The rule's sources, unchanged", sameTable);
     return html + "</div>";
+}
+
+// What each template is called after the import, by its id here: a copy's new
+// id is not in the state yet, so the report names it; one already identical
+// here keeps the name it has here, which may not be the file's.
+function importedTemplateNames(templates, templateName) {
+    const named = {};
+    (templates || []).forEach(t => {
+        named[t.id] = (t.outcome === "identical" && templateName && templateName(t.id)) || t.new_name || t.name;
+    });
+    return named;
 }
 
 function importFold(key, summary, body) {
@@ -529,6 +539,8 @@ function renderImportReview(s, c) {
     // the change itself.
     const pick = listed && listed.items.some(ioC("pickable")) ? listed : null;
     const confirm = pick ? ioC("pickConfirm")("import", pick.items, pick.sel) : { label: "Import", enabled: true, reason: "" };
+    // With nothing ticked the last preview is of sources no longer chosen.
+    const noneTicked = !!pick && !confirm.enabled;
     const ready = changes && confirm.enabled && !s.pickPending && !s.busy;
     const pickHTML = pick
         ? '<div class="importPick"><div><b>Sources of the rule</b> <span class="muted">— untick what should not come over; ' +
@@ -536,9 +548,9 @@ function renderImportReview(s, c) {
         : "";
     return '<div class="importWhat">' + what + "</div>" + pickHTML +
         (s.pickPending ? '<div class="muted importPickPending">Previewing the selection…</div>' : "") +
-        renderImportReport(p, Object.assign({}, c, { picks: !!pick,
+        renderImportReport(p, Object.assign({}, c, { picks: !!pick, noneTicked: noneTicked,
             directTemplates: params.scope === "rule" ? (s.directTemplates || []) : null })) +
-        '<div class="importFooter"><span>' + ioEsc(importEffectSummary(p, c.ruleName)) + "</span>" +
+        '<div class="importFooter"><span>' + (noneTicked ? "" : ioEsc(importEffectSummary(p, c.ruleName))) + "</span>" +
         '<div class="importActions">' +
         '<button class="ui basic button importBackBtn" type="button" data-focus="io:back"' + (s.busy ? " disabled" : "") + ">Back</button>" +
         (s.pickFailed && !s.stale
@@ -569,7 +581,7 @@ if (ioNode) {
     module.exports = {
         exportURL, exportRuleRequest, exportRuleChoices, ioDownload, exportChecked,
         IMPORT_MAX_BYTES, importFileRefusal, readImportInfo, importSettingsEnabled, importParams, importConfirmParams,
-        importFormData, importChanges, renderImportReport, importEffectSummary,
+        importFormData, importChanges, renderImportReport, importedTemplateNames, importEffectSummary,
         importPick, importPreviewStart, importPreviewAnswer, importPickChanged, importPickAnswer,
         IMPORT_FILE_CHANGED, importConflict, importStale, importPickFailed,
         ruleOptions, exportRuleSelectHTML, renderImportSteps, renderImportBody, fileRuleTemplates,

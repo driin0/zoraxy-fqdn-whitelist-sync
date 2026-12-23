@@ -525,9 +525,10 @@ function pickListHTML(table, items, sel, frozen) {
         '<td class="muted">' + cpEsc(PICK_KIND_LABEL[i.kind] || i.kind) + "</td></tr>").join("");
     const none = !noneSelectable && pickChosen(list, sel).length === 0;
     const freeze = html => frozen ? html.replace(/<input type="checkbox"(?![^>]* disabled)/g, '<input type="checkbox" disabled') : html;
-    return freeze('<table class="ui unstackable basic compact table pickTable"><thead><tr><th class="selCell">' +
+    // A long address must scroll inside its own box, not widen the page.
+    return freeze('<div class="tableScroll"><table class="ui unstackable basic compact table pickTable"><thead><tr><th class="selCell">' +
         cpS("selHeaderHTML")(table, state, noneSelectable) + '</th><th scope="col">Source</th><th scope="col">Kind</th></tr></thead>' +
-        "<tbody>" + body + "</tbody></table>") +
+        "<tbody>" + body + "</tbody></table></div>") +
         '<div class="pickStatus muted" aria-live="polite">' + (none ? "Nothing selected" : "") + "</div>";
 }
 

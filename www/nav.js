@@ -318,7 +318,8 @@ function templateUsageLabel(id, templates, cfgRules) {
 function pad2(n) { return (n < 10 ? "0" : "") + n; }
 
 // state is /api/state (or null before it answers), rules is /api/rules (or
-// null). Rules come in Zoraxy's order; a rule known only to the configuration
+// null). Rules come in the order /api/rules gives, the default
+// first and then by name; a rule known only to the configuration
 // (Zoraxy's rule API down, or the rule deleted there) follows, by its id, so
 // the sidebar never hides a rule the plugin is still syncing. now is a
 // timestamp in ms, for the footer's countdown.
