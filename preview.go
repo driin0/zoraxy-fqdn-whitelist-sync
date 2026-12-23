@@ -39,26 +39,43 @@ func (s *ConfigStore) Revision() string {
 
 // revisionLocked is Revision for a caller already holding s.mu.
 func (s *ConfigStore) revisionLocked() string {
-	return fmt.Sprintf("%s-%d", processNonce, s.saves+s.jobWrites.Load())
+	return fmt.Sprintf("%s-%d", processNonce, s.saves+s.jobWrites)
 }
 
-// NoteJobWrite moves the revision after a job rewrote comments in Zoraxy. A
-// preview analyses the whitelist as well as the config: one taken before a
-// queued adoption ran omits the adopted entry from what a change would
-// remove, and must not be confirmed. The config is unchanged, so nothing is
-// saved and update's lock is not taken.
-func (s *ConfigStore) NoteJobWrite() {
-	s.jobWrites.Add(1)
+// beginJob returns the config a queued job runs on, and until endJob refuses
+// the confirmation of any preview. A preview analyses the whitelist as well as
+// the config, and a job rewrites comments there: one taken before an adoption
+// omits the adopted entry from what a change would remove, so confirming it
+// while the job runs would let the next cycle delete the operator's entry. The
+// lock makes the two exclusive: a change is either saved before the job reads
+// the config, or refused.
+func (s *ConfigStore) beginJob() *Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.jobRunning = true
+	return cloneConfig(s.cfg)
+}
+
+// endJob ends beginJob's hold. A job that wrote moves the revision, so no
+// preview from before its end confirms. The config is unchanged: nothing is
+// saved.
+func (s *ConfigStore) endJob(wrote bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.jobRunning = false
+	if wrote {
+		s.jobWrites++
+	}
 }
 
 // Apply saves op through update. A non-empty revision must still be the
-// current one, or Apply returns ErrStaleRevision and writes nothing; "" skips
-// the check.
+// current one, with no job running, or Apply returns ErrStaleRevision and
+// writes nothing; "" skips the check.
 func (s *ConfigStore) Apply(op Op, revision string) error {
 	return s.update(func(next *Config) error {
 		// update runs this with the write lock held, so the revision read
 		// here is the one this save would replace.
-		if revision != "" && revision != s.revisionLocked() {
+		if revision != "" && (s.jobRunning || revision != s.revisionLocked()) {
 			return ErrStaleRevision
 		}
 		return op(next)

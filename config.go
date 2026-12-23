@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"unicode"
 )
 
@@ -476,10 +475,10 @@ type ConfigStore struct {
 	// saves counts the successful updates of this process; with processNonce
 	// it is the revision a preview is bound to (see Revision).
 	saves uint64
-	// jobWrites counts the jobs that wrote to Zoraxy (see NoteJobWrite). An
-	// atomic, not a field under mu: it changes neither the config nor the
-	// file, so it needs neither update's lock nor its save.
-	jobWrites atomic.Uint64
+	// jobWrites counts the jobs that wrote to Zoraxy, and jobRunning says one
+	// is running: see beginJob.
+	jobWrites  uint64
+	jobRunning bool
 }
 
 func NewConfigStore(cfg *Config, path string) *ConfigStore {

@@ -798,3 +798,61 @@ func TestAdoptRouteCarriesTheNamedSpellings(t *testing.T) {
 		}
 	}
 }
+
+// duringAdd runs hook inside the n-th add: a confirmation that lands while a
+// job is running.
+type duringAdd struct {
+	*fakeClient
+	n    int
+	hook func()
+}
+
+func (d *duringAdd) AddWhitelistIP(ruleID, ip, comment string) error {
+	if d.n--; d.n == 0 {
+		d.hook()
+	}
+	return d.fakeClient.AddWhitelistIP(ruleID, ip, comment)
+}
+
+// The job has marked one entry and is writing the next: the preview that said
+// "nothing leaves the whitelist" no longer holds, and neither does one taken
+// now, before the entries it lists change under it.
+func TestNoPreviewIsConfirmedWhileAJobRuns(t *testing.T) {
+	s := loadStore(t, `{"unroutable_cidrs":[],"rules":[{"rule_id":"r1","static":[{"cidr":"203.0.114.7/32"},{"cidr":"203.0.114.8/32"}]}]}`)
+	c := &duringAdd{fakeClient: newFakeClient(), n: 2}
+	c.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "203.0.114.7/32", Comment: "office"}, {EntryType: 1, IP: "203.0.114.8/32", Comment: "home"}}
+	before := s.Revision()
+	c.hook = func() {
+		for name, revision := range map[string]string{"before": before, "during": s.Revision()} {
+			if err := s.Apply(OpRemoveStatic(Target{Rule: "r1"}, "203.0.114.8/32"), revision); !errors.Is(err, ErrStaleRevision) {
+				t.Errorf("a preview taken %s the job was confirmed while it ran: %v", name, err)
+			}
+		}
+	}
+	wantOutcome(t, runQueuedJob(c, s, adoptJob("203.0.114.7/32", "203.0.114.8/32")), "203.0.114.8/32", "done")
+	if err := s.Apply(OpRemoveStatic(Target{Rule: "r1"}, "203.0.114.8/32"), s.Revision()); err != nil {
+		t.Errorf("a preview taken after the job: %v", err)
+	}
+}
+
+// landsThenFails writes the entry and answers with an error, like a timeout
+// after Zoraxy has saved it.
+type landsThenFails struct{ *fakeClient }
+
+func (l landsThenFails) AddWhitelistIP(ruleID, ip, comment string) error {
+	_ = l.fakeClient.AddWhitelistIP(ruleID, ip, comment)
+	return errors.New("context deadline exceeded")
+}
+
+func TestAdoptWhoseAddLandedIsFinished(t *testing.T) {
+	c := newFakeClient()
+	c.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "203.0.114.7", Comment: "office"}}
+	out := RunJob(landsThenFails{c}, jobCfg("203.0.114.7/32"), adoptJob("203.0.114.7/32"))
+	wantOutcome(t, out, "203.0.114.7/32", "done")
+	if _, still := entryOf(c, "r1", "203.0.114.7"); still {
+		t.Errorf("the old spelling is still listed: it would authorise the address by itself. Outcome: %+v", out)
+	}
+	if e, _ := entryOf(c, "r1", "203.0.114.7/32"); e.Comment != "fqdn-sync:static office" {
+		t.Errorf("adopted entry = %+v", e)
+	}
+}

@@ -237,16 +237,13 @@ func (w *writeCounter) RemoveWhitelistIP(ruleID, ip string) error {
 	return w.ZoraxyClient.RemoveWhitelistIP(ruleID, ip)
 }
 
-// runQueuedJob is how the loop runs a job: on a fresh snapshot, and, when the
-// job wrote anything, moving the store's revision afterwards, so a preview
-// taken before the job no longer confirms.
+// runQueuedJob is how the loop runs a job: on a fresh snapshot, with the store
+// refusing the confirmation of any preview until it ends (see beginJob).
 func runQueuedJob(client ZoraxyClient, store *ConfigStore, job Job) []JobOutcome {
 	wc := &writeCounter{ZoraxyClient: client}
-	out := RunJob(wc, store.Snapshot(), job)
-	if wc.n > 0 {
-		store.NoteJobWrite()
-	}
-	return out
+	cfg := store.beginJob()
+	defer func() { store.endJob(wc.n > 0) }()
+	return RunJob(wc, cfg, job)
 }
 
 func eachCIDR(job Job, result, detail string) []JobOutcome {
@@ -403,19 +400,29 @@ func RunAdopt(client ZoraxyClient, cfg *Config, job Job) []JobOutcome {
 			continue
 		}
 		w := written{target: t}
-		if err := client.AddWhitelistIP(job.RuleID, t.canonical, adoptedComment(manual.Comment)); err != nil {
-			w.failed = "adding the marked entry failed: " + err.Error()
-		} else if manual.IP != t.canonical {
-			// Another stored form: the old key goes only once the new one is
-			// listed, so the address is never authorised by nobody.
+		addErr := client.AddWhitelistIP(job.RuleID, t.canonical, adoptedComment(manual.Comment))
+		if manual.IP != t.canonical {
 			w.old = manual.IP
+		}
+		if addErr != nil || w.old != "" {
+			// Another stored form: the old key goes only once the new one is
+			// listed, so the address is never authorised by nobody. And a
+			// write that answered with an error (a timeout) may have landed:
+			// the listing says so, and the adoption is then finished.
 			now, err := client.ListWhitelistIP(job.RuleID)
-			if err != nil {
+			e, present := findIP(now, t.canonical)
+			_, _, marked := parseMarker(e.Comment)
+			switch {
+			case addErr != nil && (err != nil || !marked):
+				w.failed = "adding the marked entry failed: " + addErr.Error()
+			case err != nil:
 				w.failed = "re-listing the rule failed, the original entry was kept: " + err.Error()
-			} else if _, ok := findIP(now, t.canonical); !ok {
+			case !present:
 				w.failed = "the canonical form did not appear, the original entry was kept"
-			} else if err := client.RemoveWhitelistIP(job.RuleID, manual.IP); err != nil {
-				w.failed = fmt.Sprintf("adopted as %s, but removing the old form %s failed: %v", t.canonical, manual.IP, err)
+			case w.old != "":
+				if err := client.RemoveWhitelistIP(job.RuleID, w.old); err != nil {
+					w.failed = fmt.Sprintf("adopted as %s, but removing the old form %s failed: %v", t.canonical, w.old, err)
+				}
 			}
 		}
 		if w.failed == "" {

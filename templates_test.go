@@ -432,7 +432,8 @@ func TestTooNewConfigRefusesTemplateOps(t *testing.T) {
 
 // s.cfg is the published config: replacing it anywhere but update would skip
 // the too-new refusal and the save, and taking the write lock anywhere else
-// would invite a second write path.
+// would invite a second write path. beginJob and endJob take it to exclude a
+// confirmation from a running job, and like everything else assign no config.
 func TestOnlyUpdateAssignsTheConfig(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -462,6 +463,10 @@ func TestOnlyUpdateAssignsTheConfig(t *testing.T) {
 				found["NewConfigStore"] = true
 			}
 			recv := storeReceiver(fn)
+			holdsForJob := recv != "" && (fn.Name.Name == "beginJob" || fn.Name.Name == "endJob")
+			if holdsForJob {
+				found[fn.Name.Name] = true
+			}
 			ast.Inspect(fn, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.AssignStmt:
@@ -475,7 +480,7 @@ func TestOnlyUpdateAssignsTheConfig(t *testing.T) {
 						t.Errorf("%s builds a ConfigStore; only NewConfigStore may", where)
 					}
 				case *ast.CallExpr:
-					if recv != "" && isLockCall(n, recv) {
+					if recv != "" && !holdsForJob && isLockCall(n, recv) {
 						t.Errorf("%s takes s.mu.Lock; only update may", where)
 					}
 				}
@@ -483,7 +488,7 @@ func TestOnlyUpdateAssignsTheConfig(t *testing.T) {
 			})
 		}
 	}
-	for _, name := range []string{"update", "NewConfigStore"} {
+	for _, name := range []string{"update", "NewConfigStore", "beginJob", "endJob"} {
 		if !found[name] {
 			t.Errorf("%s not found: the exemption no longer matches the code", name)
 		}
