@@ -2136,32 +2136,17 @@ function importBack() {
     drawImport();
 }
 
-// The note the add box put aside while its input was empty (rulepage.js
-// noteFieldAfterInput); it comes back when the input holds something again,
-// and goes with a successful Add or a route change
-// (router.js syncRoute).
-let sourceNoteAside = "";
 let sourceAdding = false; // an Add to a rule is in flight
 
 $(function () {
     // One field for FQDNs and static addresses. classifySource picks the
     // route; the server validates, so anything it refuses comes back with its
     // own message. A template target is previewed first, as before.
-    $("#sourceInput").on("input", function () {
-        const f = noteFieldAfterInput($(this).val(), $("#sourceNoteInput").val(), sourceNoteAside);
-        sourceNoteAside = f.aside;
-        $("#sourceNoteInput").val(f.value).prop("disabled", !f.enabled);
-    });
-
     $("#addSourceBtn").on("click", function () {
         const value = $("#sourceInput").val().trim();
         const req = addRequest(value, $("#sourceNoteInput").val(), editTarget());
-        if (!req) { notify("Enter a hostname, an address or a CIDR", false); return; }
-        const clear = () => {
-            $("#sourceInput").val("");
-            $("#sourceNoteInput").val("").prop("disabled", true);
-            sourceNoteAside = "";
-        };
+        if (!req) { notify("Enter a hostname, an address or a CIDR", false); $("#sourceInput").trigger("focus"); return; }
+        const clear = () => { $("#sourceInput, #sourceNoteInput").val(""); };
         if (req.preview) {
             previewChange(req.op, req.params, req.endpoint, "Add " + value + " to the template " + (editedTemplate() || { name: currentTemplate }).name, clear);
             return;

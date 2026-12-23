@@ -882,9 +882,10 @@
             box-shadow: inset 0 0 0 1px var(--fqdn-ring-on-grey, #595959) !important;
         }
         html body:not(.darkTheme) .ui.basic.green.button:not(:disabled):hover { box-shadow: 0 0 0 2px var(--fqdn-ok, #1a7f37) inset !important; background-color: var(--fqdn-tint, #eeeeee) !important; }
-        /* The segmented control keeps its separators under the edge. */
+        /* The segmented control's separators and frame are its edge: a second
+           one inside them reads as a double border. The tint and the darker
+           ink say hover. */
         html body .ui.buttons.entriesFilter > .ui.button:not(.blue):hover {
-            box-shadow: -1px -1px 0 0 var(--fqdn-edge, #8a8a8a), inset 0 0 0 1px var(--fqdn-hover-edge, #858585) !important;
             background-color: var(--fqdn-tint, #eeeeee) !important;
         }
         /* The pickers: their measured edge darkens over the tint, on hover and
@@ -944,7 +945,7 @@
         /* Links: underlined on hover; Clear, underlined already, thickens. */
         html body a[href]:not(.item):not(.ui):not([role="button"]):hover { text-decoration: underline; }
         html body .selBar a.selClear[href][role="button"]:hover { text-decoration-thickness: 2px; }
-        body .reachChips > a.ui.basic.label.reachChip:hover { box-shadow: inset 0 0 0 1px var(--fqdn-hover, #595959) !important; }
+        body .reachChips > a.ui.basic.label.reachChip:hover { border-color: var(--fqdn-hover, #595959) !important; background-color: var(--fqdn-tint, #eeeeee) !important; }
     </style>
 </head>
 <body>
@@ -1042,7 +1043,7 @@
                             <div class="addLine">
                                 <div class="addGroup">
                                     <input type="text" id="sourceInput" autocomplete="off" placeholder="host.example.net  or  10.20.0.0/24">
-                                    <input type="text" id="sourceNoteInput" placeholder="Note (optional)" aria-label="Note (optional)" disabled>
+                                    <input type="text" id="sourceNoteInput" placeholder="Note (optional)" aria-label="Note (optional)">
                                     <button class="ui green button" id="addSourceBtn">Add</button>
                                 </div>
                                 <!-- One item of the row: "or" wraps with what it introduces. -->

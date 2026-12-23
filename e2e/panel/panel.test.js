@@ -682,6 +682,30 @@ describe("the panel's wiring, in a browser", opts, () => {
         assert.ok(await worst() >= 4.5, `dark ${dark}, hovered: ${await worst()}`);
     }))));
 
+    // A border, an inset shadow and a separator drawn outside are each an edge:
+    // hovering must recolour the one a control has, never add another.
+    it("hovering never doubles a control's edge", () => Promise.all([false, true].flatMap(dark => [`#rule/${OFFICE}/sources`, `#rule/${OFFICE}/whitelist`, `#template/${TPL}`, "#settings", "#io"].map(route => on(route, { dark }, async p => {
+        const edges = el => {
+            const c = getComputedStyle(el), clear = x => x.includes(", 0)");
+            const shadows = c.boxShadow === "none" ? [] : c.boxShadow.split(", rgb").filter(x => !clear(x) && !x.includes("0px 0px 0px 0px"));
+            return (parseFloat(c.borderTopWidth) > 0 && !clear(c.borderTopColor) ? 1 : 0) + shadows.length;
+        };
+        const seen = new Set();
+        for (const h of await p.f.$$("button, a[href], .ui.dropdown, input")) {
+            if (!await h.isVisible() || !await h.isEnabled()) continue;
+            const kind = await h.evaluate(el => el.tagName + "." + el.className + " in " + el.parentElement.className);
+            if (seen.has(kind)) continue;
+            seen.add(kind);
+            await p.page.mouse.move(1, 1);
+            const rest = await h.evaluate(edges);
+            await h.hover({ force: true });
+            await p.page.waitForTimeout(150);
+            const over = await h.evaluate(edges);
+            assert.ok(over <= Math.max(1, rest), `${kind}, dark ${dark}: ${rest} edges, hovered ${over}`);
+        }
+        assert.ok(seen.size > 5, "no controls");
+    })))));
+
     it("the keyboard's focus is drawn on every kind of control", () => Promise.all([false, true].map(dark => on(`#rule/${OFFICE}/sources`, { dark }, async p => {
         const look = () => p.f.evaluate(() => { const c = getComputedStyle(document.activeElement); return [c.outlineStyle === "none" ? "" : c.outline, c.boxShadow, c.borderTopColor].join("|"); });
         // A key first: focus moved by script is drawn as the keyboard's only after one.
@@ -855,6 +879,24 @@ describe("the panel's wiring, in a browser", opts, () => {
         await eventually("no toast", async () => (await p.toasts()).includes("FQDN added"));
         assert.strictEqual(p.stub.calls.filter(c => c.path === "/api/fqdn/add").length, 1);
         assert.strictEqual(await p.$("#sourceInput").inputValue(), "next.panel.test");
+    }));
+
+    it("the note is a field like the other: typed first or last, it goes with the source", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        const edge = sel => p.$(sel).evaluate(el => { const c = getComputedStyle(el); return [c.borderTopColor, c.opacity, el.disabled].join(" "); });
+        assert.strictEqual(await edge("#sourceNoteInput"), await edge("#sourceInput"));
+        await p.$("#sourceNoteInput").fill("Front desk");
+        await p.$("#sourceNoteInput").press("Enter");
+        assert.strictEqual(p.stub.calls.length, 0, "a note alone was sent");
+        assert.strictEqual(await p.focus(), "sourceInput");
+        await p.$("#sourceInput").fill("desk.panel.test");
+        await p.$("#sourceInput").fill("");
+        assert.strictEqual(await p.$("#sourceNoteInput").inputValue(), "Front desk");
+        await p.$("#sourceInput").fill("desk.panel.test");
+        await p.$("#sourceInput").press("Enter");
+        await eventually("not sent", async () => p.stub.sent("/api/fqdn/add").length === 1);
+        const sent = p.stub.sent("/api/fqdn/add")[0];
+        assert.deepStrictEqual([sent.fqdn, sent.note], ["desk.panel.test", "Front desk"]);
+        await eventually("the fields keep what was added", async () => await p.$("#sourceInput").inputValue() + await p.$("#sourceNoteInput").inputValue() === "");
     }));
 
     it("Enter twice renames once", () => on(`#template/${TPL}`, {}, async p => {

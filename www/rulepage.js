@@ -38,25 +38,6 @@ function classifySource(raw) {
     return "fqdn";
 }
 
-// A hostname and an address both take a note; an empty input has nothing to
-// put one on.
-function noteEnabled(raw) {
-    return String(raw == null ? "" : raw).trim() !== "";
-}
-
-// The note field after the add input changes: raw is the input, shown what
-// the note field holds, aside a note put aside earlier. The field never shows
-// a note Add would not send: when the input is emptied the note is put aside
-// and the field emptied (and disabled); when it holds something again, the
-// note put aside comes back, unless something was typed meanwhile. So retyping
-// the source does not lose its note. Returns {enabled, value, aside}.
-function noteFieldAfterInput(raw, shown, aside) {
-    const s = String(shown == null ? "" : shown);
-    const a = String(aside == null ? "" : aside);
-    if (!noteEnabled(raw)) return { enabled: false, value: "", aside: s !== "" ? s : a };
-    return { enabled: true, value: s !== "" ? s : a, aside: "" };
-}
-
 // What Add sends for the input, the note and the page's target ({rule_id} or
 // {template_id}), or null when there is nothing to send. On a rule the change
 // goes straight to its route; on a template it is previewed first (preview:
@@ -333,6 +314,6 @@ function renderHowto() {
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         ruleMissingHTML, ruleGoneFromZoraxy, RULE_GONE_TEXT, statusMessage, applyStatusMessage,
-        classifySource, noteEnabled, noteFieldAfterInput, addRequest, attachLabel, attachEmptyLabel, ruleHeaderSummary, ruleSyncMessages, renderPageHeading, renderSyncMessages, renderRuleHeading, renderRuleTabs, renderHowto,
+        classifySource, addRequest, attachLabel, attachEmptyLabel, ruleHeaderSummary, ruleSyncMessages, renderPageHeading, renderSyncMessages, renderRuleHeading, renderRuleTabs, renderHowto,
     };
 }

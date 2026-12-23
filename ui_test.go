@@ -2224,9 +2224,8 @@ console.log("explicit " + R.renderRuleTabs("r", "sources", 5, null));`)
 }
 
 // What Add sends, decided by a pure function: a static address on a rule goes
-// to api/static/add with its note, an FQDN on a rule to api/fqdn/add without
-// one (a note typed while the input read as an address is dropped), and on a
-// template either is previewed as a source_add of the right kind.
+// to api/static/add with its note, an FQDN on a rule to api/fqdn/add with
+// its own, and on a template either is previewed as a source_add of the right kind.
 func TestRulePageAddRequest(t *testing.T) {
 	out := runRulePageScript(t, `
 const show = (label, r) => console.log(label + " " + JSON.stringify(r));
@@ -2237,8 +2236,7 @@ show("v6-rule", R.addRequest("2001:db8::1", "", {rule_id:"r1"}));
 show("static-tpl", R.addRequest("10.1.1.1", "x", {template_id:"t1"}));
 show("fqdn-tpl", R.addRequest("a.example", "x", {template_id:"t1"}));
 show("empty", R.addRequest("  ", "x", {rule_id:"r1"}));
-show("no-target", R.addRequest("a.example", "", {}));
-console.log("note " + ["10.0.0.1", "10.0.0.0/24", "::1", "a.example", "", "  "].map(v => R.noteEnabled(v)).join(","));`)
+show("no-target", R.addRequest("a.example", "", {}));`)
 	for _, want := range []string{
 		`static-rule {"preview":false,"endpoint":"./api/static/add","params":{"rule_id":"r1","cidr":"10.0.0.0/8","note":"office"}}`,
 		`fqdn-rule {"preview":false,"endpoint":"./api/fqdn/add","params":{"rule_id":"r1","fqdn":"host.example.net","note":""}}`,
@@ -2248,7 +2246,6 @@ console.log("note " + ["10.0.0.1", "10.0.0.0/24", "::1", "a.example", "", "  "].
 		`fqdn-tpl {"preview":true,"op":"source_add","endpoint":"./api/source/add","params":{"template_id":"t1","kind":"fqdn","value":"a.example","note":"x"}}`,
 		`empty null`,
 		`no-target null`,
-		`note true,true,true,true,false,false`,
 	} {
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("add request lacks %q:\n%s", want, out)
@@ -2281,10 +2278,6 @@ func TestRulePageHasOneAddField(t *testing.T) {
 	h := funcBodyOfHandler(t, appJS(t), `"#addSourceBtn"`)
 	if !strings.Contains(h, "addRequest(") {
 		t.Errorf("wiring: the Add handler does not ask addRequest:\n%s", h)
-	}
-	// noteFieldAfterInput decides through noteEnabled (TestSourceNoteFieldFollowsTheInput).
-	if !strings.Contains(funcBodyOfHandler(t, appJS(t), `"#sourceInput"`), "noteFieldAfterInput(") {
-		t.Error("wiring: the note is not enabled through noteFieldAfterInput")
 	}
 }
 
@@ -2329,7 +2322,7 @@ func TestAddRowGroupsTheFieldAndOffersThePickerAsAnAlternative(t *testing.T) {
 	}
 	// Ids, and so the handlers, unchanged.
 	app := appJS(t)
-	for _, h := range []string{`"#addSourceBtn"`, `"#sourceInput"`} {
+	for _, h := range []string{`"#addSourceBtn"`, `"#sourceInput, #sourceNoteInput"`} {
 		if funcBodyOfHandler(t, app, h) == "" {
 			t.Errorf("no handler on %s", h)
 		}
@@ -8378,44 +8371,6 @@ func keydownBody(t *testing.T, src, sel, child string) string {
 	return src[start : start+end]
 }
 
-// The note field never shows a note Add would not send. When the input
-// is emptied the note is put aside and the field emptied; a hostname and an
-// address both take it, and the note put aside comes back with either, unless
-// something was typed meanwhile.
-func TestSourceNoteFieldFollowsTheInput(t *testing.T) {
-	out := runRulePageScript(t, `
-const show = (l, r) => console.log(l + " " + JSON.stringify(r));
-show("typed", R.noteFieldAfterInput("10.0.0.1", "office", ""));
-show("to-host", R.noteFieldAfterInput("10.0.0.1x", "office", ""));
-show("cleared", R.noteFieldAfterInput(" ", "office", ""));
-show("still-clear", R.noteFieldAfterInput("", "", "office"));
-show("host-back", R.noteFieldAfterInput("host.example", "", "office"));
-show("back", R.noteFieldAfterInput("10.0.0.2", "", "office"));
-show("back-typed", R.noteFieldAfterInput("10.0.0.2", "new", "office"));
-show("empty", R.noteFieldAfterInput("", "", ""));`)
-	for _, want := range []string{
-		`typed {"enabled":true,"value":"office","aside":""}`,
-		`to-host {"enabled":true,"value":"office","aside":""}`,
-		`cleared {"enabled":false,"value":"","aside":"office"}`,
-		`still-clear {"enabled":false,"value":"","aside":"office"}`,
-		`host-back {"enabled":true,"value":"office","aside":""}`,
-		`back {"enabled":true,"value":"office","aside":""}`,
-		`back-typed {"enabled":true,"value":"new","aside":""}`,
-		`empty {"enabled":false,"value":"","aside":""}`,
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("lacks %s:\n%s", want, out)
-		}
-	}
-	app := appJS(t)
-	if h := funcBodyOfHandler(t, app, `"#sourceInput"`); !strings.Contains(h, "noteFieldAfterInput(") || !strings.Contains(h, ".val(") {
-		t.Errorf("wiring: the input does not set the note through noteFieldAfterInput:\n%s", h)
-	}
-	if h := funcBodyOfHandler(t, app, `"#addSourceBtn"`); !strings.Contains(h, `sourceNoteAside = ""`) {
-		t.Errorf("wiring: a successful Add leaves the note put aside behind:\n%s", h)
-	}
-}
-
 // A refresh that fails while the rule's view is on screen keeps the view
 // and says the refresh failed; only with nothing drawn yet is the error the
 // whole tab.
@@ -8943,20 +8898,6 @@ console.log("click " + JSON.stringify([...click.keys]));`)
 	h = h[:strings.Index(h, "\n    });")]
 	if !strings.Contains(h, "ctx.after") {
 		t.Errorf("wiring: the selection click does not run the table's normaliser:\n%s", h)
-	}
-}
-
-// The note the add box put aside belongs to the page it was typed on: a route
-// change drops it, as it ends the note editor, so an address retyped on
-// another rule or template never brings back a note written for the first.
-func TestSourceNoteAsideEndsWithItsPage(t *testing.T) {
-	r, err := content.ReadFile("www/router.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sync := funcBody(t, string(r), "syncRoute")
-	if !strings.Contains(sync, `if (changed) sourceNoteAside = "";`) {
-		t.Errorf("a route change keeps the note put aside:\n%s", sync)
 	}
 }
 

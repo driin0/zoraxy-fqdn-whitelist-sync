@@ -64,10 +64,8 @@ function syncRoute() {
     currentRoute = route;
     if ((route.kind === "rule" || route.kind === "template") && route.id !== null) lastVisited[route.kind] = route.id;
     renamingTemplate = renamingAfterRoute(renamingTemplate, route);
-    // A note being edited ends with its page (app.js noteEditing), and so
-    // does the note the add box put aside (app.js sourceNoteAside).
+    // A note being edited ends with its page (app.js noteEditing).
     noteEditing = noteEditingAfterRoute(noteEditing, route);
-    if (changed) sourceNoteAside = "";
     if (route.kind === "rule") {
         currentRule = route.id;
         currentTemplate = null;
