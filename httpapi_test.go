@@ -84,6 +84,25 @@ func TestHandleRulesNormalizesKeys(t *testing.T) {
 	}
 }
 
+// Zoraxy's own order changes at every restart: the panel's does not.
+func TestHandleRulesOrder(t *testing.T) {
+	api, _ := newAPIServer(t, `{"interval_seconds":300,"rules":[]}`, &fakeLister{rules: []AccessRuleInfo{
+		{ID: "3", Name: "office"}, {ID: "2", Name: "Lab"}, {ID: "default", Name: "Zone"}, {ID: "4", Name: "Branch"}, {ID: "1", Name: "Lab"}}})
+	rec := httptest.NewRecorder()
+	api.handleRules(rec, httptest.NewRequest(http.MethodGet, "/ui/api/rules", nil))
+	var out []struct{ ID string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	got := ""
+	for _, r := range out {
+		got += r.ID + " "
+	}
+	if got != "default 4 1 2 3 " {
+		t.Errorf("order = %s", got)
+	}
+}
+
 func TestHandleRulesUpstreamErrorReturns502(t *testing.T) {
 	api, _ := newAPIServer(t, `{"interval_seconds":300,"rules":[]}`, &fakeLister{err: fmt.Errorf("boom")})
 	rec := httptest.NewRecorder()

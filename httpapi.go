@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -89,6 +91,18 @@ func (a *APIServer) handleRules(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	// Zoraxy lists its rules from a map, in an order that changes when it
+	// restarts: the default rule first, then by name.
+	sort.SliceStable(rules, func(i, j int) bool {
+		a, b := rules[i], rules[j]
+		if (a.ID == "default") != (b.ID == "default") {
+			return a.ID == "default"
+		}
+		if x, y := strings.ToLower(a.Name), strings.ToLower(b.Name); x != y {
+			return x < y
+		}
+		return a.ID < b.ID
+	})
 	out := make([]map[string]any, 0, len(rules))
 	for _, ru := range rules {
 		out = append(out, map[string]any{
