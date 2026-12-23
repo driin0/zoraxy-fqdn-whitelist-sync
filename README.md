@@ -115,8 +115,11 @@ ID collide. Your rules are in `config.json`, inside your folder, so:
   Zoraxy, replace the binary, re-apply `chmod +x` and start Zoraxy.
 
 From v1.2.1, nothing changes until you save something in the panel: the
-configuration loads as it is and the same addresses stay authorised. The first
-save writes the new format, which v1.2.1 cannot read, and keeps the old file as
+configuration loads as it is and the same addresses stay authorised. The one
+exception is a dotted name that resolved only through a search domain of the
+system's resolver (`resolv.conf`): it is now looked up as written, so its
+addresses are revoked on the first cycle. Write it in full. The first save
+writes the new format, which v1.2.1 cannot read, and keeps the old file as
 `config.json.schema-1.bak` (see
 [Going back to an older version](#going-back-to-an-older-version)).
 
@@ -215,7 +218,7 @@ The plugin writes `config.json` next to its binary on first start:
 |---|---|---|
 | `schema` | The configuration format, written by the plugin on every save. This version reads and writes schema 4; a file without it is schema 1, and an older file is saved as 4 the next time the plugin writes it, after a [backup](#going-back-to-an-older-version). Leave it alone. | `4` |
 | `interval_seconds` | How often to re-resolve and reconcile. Minimum 15. | `30` |
-| `dns_servers` | Resolvers to query, in order. Empty means the system resolver. Used for FQDN lookups only — provider lists are always fetched through the system resolver. | system |
+| `dns_servers` | Resolvers to query, in order: the next one is asked when a server does not answer, or answers for one address family only and fails for the other. Empty means the system resolver. Used for FQDN lookups only — provider lists are always fetched through the system resolver. | system |
 | `dns_failure_grace_seconds` | How long to keep the last known IPs when a lookup fails ambiguously. `0` fails closed at once. | `3600` |
 | `unroutable_cidrs` | Ranges that must never be authorised. An explicit empty list disables the check. | RFC 5737, loopback, link-local, and other sentinels |
 | `provider_interval_seconds` | How often published provider ranges are refetched. Minimum 3600. | `43200` |
