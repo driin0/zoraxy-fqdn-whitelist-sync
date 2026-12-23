@@ -68,6 +68,11 @@ test("the marker names the source that added the address, and stays while that s
 
 test("when the named source is removed and another wants the address, one cycle relabels it in place", opts, async () => {
     // Watch Zoraxy's listing for the whole change: the entry must never be missing.
+    // This is a sample, every 20 ms, so it can miss a gap shorter than that: it
+    // is the second line of defence. The first is deterministic and does not
+    // sample: the cycle that relabels reports Relabelled for the address and
+    // Added and Removed both empty (asserted below), and the Go test of the
+    // reconciler pins that a relabel is one write with no removal.
     let watching = true;
     const seen = [];
     const watcher = (async () => {
@@ -140,4 +145,28 @@ test("a relabel keeps the text after the marker as Zoraxy stored it, and Release
     const job = await k.waitJob(released.job);
     assert.deepStrictEqual(job.outcomes.map(o => [o.cidr, o.result]), [[KEPT, "done"]], JSON.stringify(job));
     assert.deepStrictEqual(await of(), ["Mario &amp; Co"], "the original comment did not come back");
+});
+
+test("an adopted text on a legacy spelling only moves to the canonical key, byte for byte", opts, async () => {
+    const LEGACY = "10.41.0.7";
+    const CANONICAL = "10.41.0.7/32";
+    const listed = async () => (await zx.whitelist(rule)).filter(e => e.IP === LEGACY || e.IP === CANONICAL)
+        .map(e => [e.IP, e.Comment]);
+    // Right after a cycle, so no periodic one runs between the two writes:
+    // a marked legacy spelling with an adopted entry's text, then the static
+    // that wants the address.
+    await k.cycle();
+    await zx.addIP(LEGACY, "fqdn-sync:static  Lab & bench", rule);
+    await k.post("/api/source/add", { rule_id: rule, kind: "static", value: CANONICAL });
+    await k.cycle();
+    assert.deepStrictEqual(await listed(), [[CANONICAL, "fqdn-sync:static  Lab &amp; bench"]],
+        "the canonical key does not carry the legacy spelling's text, or the legacy spelling stayed");
+    const r2 = resultOf(await k.cycle());
+    assert.deepStrictEqual([r2.Added || [], r2.Removed || [], r2.Relabelled || []], [[], [], []],
+        "the cycle after the carry-over wrote: " + JSON.stringify(r2));
+
+    const released = await k.post("/api/release", { rule_id: rule, cidrs: CANONICAL });
+    const job = await k.waitJob(released.job);
+    assert.deepStrictEqual(job.outcomes.map(o => [o.cidr, o.result]), [[CANONICAL, "done"]], JSON.stringify(job));
+    assert.deepStrictEqual(await listed(), [[CANONICAL, "Lab &amp; bench"]], "Release did not give the text back");
 });

@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -47,11 +49,21 @@ func wantOK(t *testing.T, rec *httptest.ResponseRecorder, body map[string]any, a
 
 func wantRefused(t *testing.T, rec *httptest.ResponseRecorder, code int, api *APIServer) {
 	t.Helper()
+	wantRefusedAs(t, "", rec, code, api)
+}
+
+// wantRefusedAs is wantRefused for a loop or a long test: its messages start
+// with the case, so a failure says which one.
+func wantRefusedAs(t *testing.T, name string, rec *httptest.ResponseRecorder, code int, api *APIServer) {
+	t.Helper()
+	if name != "" {
+		name += ": "
+	}
 	if rec.Code != code {
-		t.Fatalf("code = %d, want %d, body %s", rec.Code, code, rec.Body)
+		t.Fatalf("%scode = %d, want %d, body %s", name, rec.Code, code, rec.Body)
 	}
 	if drained(api.Trigger) {
-		t.Error("a refused write triggered a cycle")
+		t.Errorf("%sa refused write triggered a cycle", name)
 	}
 }
 
@@ -346,12 +358,12 @@ func TestCopyRoutesRequireARevision(t *testing.T) {
 		h    http.HandlerFunc
 		form url.Values
 	}{
-		"copy_sources":  {api.handleCopy("copy_sources"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}}},
-		"copy_manual":   {api.handleCopy("copy_manual"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}}},
+		"copy_sources":  {api.handleAttach("copy_sources"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}}},
+		"copy_manual":   {api.handleCopyManual, url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}}},
 		"from_rule":     {api.handleTemplateFromRule, url.Values{"rule_id": {"r2"}, "name": {"Saved"}}},
 		"from_rule_man": {api.handleTemplateFromRule, url.Values{"rule_id": {"r2"}, "name": {"Saved"}, "with_manual": {"1"}}},
-		"unpack":        {api.handleCopy("unpack"), url.Values{"id": {tplID}, "rule_id": {"r1"}}},
-		"unpack_all":    {api.handleCopy("unpack_all"), url.Values{"id": {tplID}}},
+		"unpack":        {api.handleAttach("unpack"), url.Values{"id": {tplID}, "rule_id": {"r1"}}},
+		"unpack_all":    {api.handleAttach("unpack_all"), url.Values{"id": {tplID}}},
 	} {
 		rec, body := post(c.h, c.form)
 		wantRefused(t, rec, http.StatusBadRequest, api)
@@ -384,7 +396,7 @@ func TestCopyManualRefusesWhenTheEntriesChanged(t *testing.T) {
 		t.Fatal("a copy_manual preview carries no entries fingerprint")
 	}
 	confirm := func(entries string) (*httptest.ResponseRecorder, map[string]any) {
-		return post(api.handleCopy("copy_manual"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"},
+		return post(api.handleCopyManual, url.Values{"from_rule": {"r2"}, "rule_id": {"r1"},
 			"revision": {p.Revision}, "entries": {entries}})
 	}
 	rev := store.Revision()
@@ -392,7 +404,7 @@ func TestCopyManualRefusesWhenTheEntriesChanged(t *testing.T) {
 	// Without the fingerprint, and with another one: 409, nothing saved.
 	for _, entries := range []string{"", "0000"} {
 		rec, body := confirm(entries)
-		wantRefused(t, rec, http.StatusConflict, api)
+		wantRefusedAs(t, fmt.Sprintf("entries %q", entries), rec, http.StatusConflict, api)
 		if body["error"] != entriesChanged {
 			t.Errorf("entries %q: error = %v", entries, body["error"])
 		}
@@ -400,7 +412,7 @@ func TestCopyManualRefusesWhenTheEntriesChanged(t *testing.T) {
 	// The source rule gained an entry since the preview.
 	fe.ips = append(fe.ips, WhitelistEntry{IP: "198.51.100.9", Comment: "new"})
 	rec, body := confirm(p.Entries)
-	wantRefused(t, rec, http.StatusConflict, api)
+	wantRefusedAs(t, "source gained an entry", rec, http.StatusConflict, api)
 	if body["error"] != entriesChanged {
 		t.Errorf("changed entries: error = %v", body["error"])
 	}
@@ -408,17 +420,17 @@ func TestCopyManualRefusesWhenTheEntriesChanged(t *testing.T) {
 	// A listing failure at confirmation is a bad gateway.
 	fe.ipErr = os.ErrDeadlineExceeded
 	rec, _ = confirm(p.Entries)
-	wantRefused(t, rec, http.StatusBadGateway, api)
+	wantRefusedAs(t, "listing failure", rec, http.StatusBadGateway, api)
 	fe.ipErr = nil
 	if store.Revision() != rev || len(store.Snapshot().Rules[0].Static) != 0 {
-		t.Fatal("a refused confirmation saved")
+		t.Fatal("refused confirmations: one saved")
 	}
 
 	// Unchanged entries: saved.
 	rec, body = confirm(p.Entries)
 	wantOK(t, rec, body, api)
 	if got := store.Snapshot().Rules[0].Static; !reflect.DeepEqual(got, []StaticEntry{{CIDR: "203.0.113.7/32", Note: "office"}}) {
-		t.Errorf("r1 statics = %+v", got)
+		t.Errorf("unchanged entries: r1 statics = %+v", got)
 	}
 
 	// The never-authorise list is part of the binding: a preview taken
@@ -429,7 +441,7 @@ func TestCopyManualRefusesWhenTheEntriesChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec, body = confirm(p.Entries)
-	wantRefused(t, rec, http.StatusConflict, api)
+	wantRefusedAs(t, "changed never-authorise list", rec, http.StatusConflict, api)
 	if body["error"] != entriesChanged {
 		t.Errorf("changed list: error = %v", body["error"])
 	}
@@ -450,7 +462,7 @@ func TestCopyManualRefusesAStaleRevisionWithTheRightEntries(t *testing.T) {
 	if moved == p.Revision {
 		t.Fatal("the revision did not move")
 	}
-	rec, body := post(api.handleCopy("copy_manual"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"},
+	rec, body := post(api.handleCopyManual, url.Values{"from_rule": {"r2"}, "rule_id": {"r1"},
 		"revision": {p.Revision}, "entries": {p.Entries}})
 	wantRefused(t, rec, http.StatusConflict, api)
 	if body["error"] != staleMessage {
@@ -536,19 +548,19 @@ func TestPreviewOfUnpackSaysNoWhitelistChange(t *testing.T) {
 			t.Errorf("%v: an unpack carries an entries fingerprint", form)
 		}
 	}
-	rec, body := post(api.handleCopy("unpack"), url.Values{"id": {tplID}, "rule_id": {"r1"}, "revision": {store.Revision()}})
+	rec, body := post(api.handleAttach("unpack"), url.Values{"id": {tplID}, "rule_id": {"r1"}, "revision": {store.Revision()}})
 	wantOK(t, rec, body, api)
 	cfg := store.Snapshot()
 	if len(cfg.Rules[0].Templates) != 0 || !reflect.DeepEqual(cfg.Rules[0].FQDNs, []string{"a.example.com"}) || templateIndex(cfg, tplID) < 0 {
 		t.Errorf("after unpack: rule %+v", cfg.Rules[0])
 	}
-	rec, body = post(api.handleCopy("unpack_all"), url.Values{"id": {"t_bbbbbbbbbb"}, "revision": {store.Revision()}})
+	rec, body = post(api.handleAttach("unpack_all"), url.Values{"id": {"t_bbbbbbbbbb"}, "revision": {store.Revision()}})
 	wantOK(t, rec, body, api)
 	if templateIndex(store.Snapshot(), "t_bbbbbbbbbb") >= 0 {
 		t.Error("unpack_all left the template")
 	}
 	// Not attached: refused.
-	rec, _ = post(api.handleCopy("unpack"), url.Values{"id": {tplID}, "rule_id": {"r2"}, "revision": {store.Revision()}})
+	rec, _ = post(api.handleAttach("unpack"), url.Values{"id": {tplID}, "rule_id": {"r2"}, "revision": {store.Revision()}})
 	wantRefused(t, rec, http.StatusBadRequest, api)
 }
 
@@ -561,16 +573,16 @@ func TestCopySourcesRefusesTheSameRule(t *testing.T) {
 		if body["error"] != "source and target are the same rule" {
 			t.Errorf("%s preview: error = %v", op, body["error"])
 		}
-		rec, body = post(api.handleCopy(op), url.Values{"from_rule": {"r1"}, "rule_id": {"r1"}, "revision": {rev}})
+		rec, body = post(api.handleAttach(op), url.Values{"from_rule": {"r1"}, "rule_id": {"r1"}, "revision": {rev}})
 		wantRefused(t, rec, http.StatusBadRequest, api)
 		if body["error"] != "source and target are the same rule" {
 			t.Errorf("%s: error = %v", op, body["error"])
 		}
-		rec, _ = post(api.handleCopy(op), url.Values{"rule_id": {"r1"}, "revision": {rev}})
+		rec, _ = post(api.handleAttach(op), url.Values{"rule_id": {"r1"}, "revision": {rev}})
 		wantRefused(t, rec, http.StatusBadRequest, api) // no from_rule
 	}
 	// Copy sources to a rule is a union saved under the revision.
-	rec, body := post(api.handleCopy("copy_sources"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}, "revision": {rev}})
+	rec, body := post(api.handleAttach("copy_sources"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}, "revision": {rev}})
 	wantOK(t, rec, body, api)
 	r1 := store.Snapshot().Rules[0]
 	if !reflect.DeepEqual(r1.FQDNs, []string{"b.example.com"}) || !reflect.DeepEqual(r1.Templates, []string{tplID}) {
@@ -884,43 +896,35 @@ func addStaticOp(ruleID, cidr string) Op {
 	return op
 }
 
-// Review Focus 4: one address stored in two spellings with different
-// comments is one static, whose note follows the sort (the bare form
-// sorts first); the job is queued once, for the canonical form.
-func TestAdoptManualTwoSpellings(t *testing.T) {
+// Two spellings of one address chosen in one adoption would make one
+// static whose note came from one entry while the job keeps the other's
+// comment. Refused, preview and confirmation alike, naming both; adopting one
+// spelling removes the other as a duplicate (TestRunAdopt... and e2e).
+func TestAdoptManualRefusesTwoSpellingsOfOneAddress(t *testing.T) {
 	ips := []WhitelistEntry{
 		{EntryType: 1, IP: "10.40.0.9/32", Comment: "second"},
 		{EntryType: 1, IP: "10.40.0.9", Comment: "first"},
 	}
 	api, store, _ := adoptAPI(t, ips)
+	rev := store.Revision()
 	cidrs := "10.40.0.9/32,10.40.0.9"
-	p := previewOf(t, api, adoptForm(cidrs))
-	want := []StaticEntry{{CIDR: "10.40.0.9/32", Note: "first"}}
-	if !reflect.DeepEqual(p.Copy.Added.Static, want) {
-		t.Errorf("preview adds %+v, want %+v", p.Copy.Added.Static, want)
+	rec, _ := post(api.handlePreview, adoptForm(cidrs))
+	const want = "10.40.0.9/32 and 10.40.0.9 are two spellings of one address"
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("preview: code = %d, body %s", rec.Code, rec.Body)
 	}
-	rec, body := confirmAdopt(api, p, cidrs)
-	wantOK(t, rec, body, api)
-	if got := store.Snapshot().Rules[0].Static; !reflect.DeepEqual(got, want) {
-		t.Errorf("statics = %+v, want %+v", got, want)
+	p := previewOf(t, api, adoptForm("10.40.0.9"))
+	rec, _ = post(api.handleAdoptManual, url.Values{"rule_id": {"r1"}, "cidrs": {cidrs},
+		"revision": {p.Revision}, "entries": {p.Entries}})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("confirm: code = %d, body %s", rec.Code, rec.Body)
 	}
-	job := queuedJob(t, api)
-	if strings.Join(job.CIDRs, ",") != "10.40.0.9/32" {
-		t.Errorf("job cidrs = %v", job.CIDRs)
+	if store.Revision() != rev || api.Jobs.queued() != 0 {
+		t.Error("a refused adoption saved or queued something")
 	}
-	c := newFakeClient()
-	c.entries["r1"] = append([]WhitelistEntry(nil), ips...)
-	wantOutcome(t, RunAdopt(c, store.Snapshot(), job), "10.40.0.9/32", OutcomeDone)
-	if e, _ := entryOf(c, "r1", "10.40.0.9/32"); e.Comment != "fqdn-sync:static second" {
-		t.Errorf("canonical key comment = %q", e.Comment)
-	}
-	// The other spelling goes once the canonical key is listed as the
-	// plugin's: both forms end as one plugin-owned entry.
-	if _, ok := entryOf(c, "r1", "10.40.0.9"); ok {
-		t.Error("the bare spelling is still listed")
-	}
-	if n := len(c.entries["r1"]); n != 1 {
-		t.Errorf("entries = %+v, want one", c.entries["r1"])
+	// One spelling alone is fine: its comment is the note.
+	if got := p.Copy.Added.Static; !reflect.DeepEqual(got, []StaticEntry{{CIDR: "10.40.0.9/32", Note: "first"}}) {
+		t.Errorf("one spelling: preview adds %+v", got)
 	}
 }
 
@@ -980,6 +984,36 @@ func TestAdoptManualQueuesTheChosenSpellings(t *testing.T) {
 	}
 }
 
+// Adopt as static binds the job's removals to the dialog too: the duplicate
+// spellings it listed travel as remove, with their comments, and the job
+// removes no other. A malformed remove is refused before anything is saved.
+func TestAdoptManualBindsRemovalsToTheDialog(t *testing.T) {
+	ips := []WhitelistEntry{
+		{EntryType: 1, IP: "2001:DB8::7/128", Comment: "upper"},
+		{EntryType: 1, IP: "2001:db8:0::7/128", Comment: "long"},
+	}
+	api, store, _ := adoptAPI(t, ips)
+	cidrs := "2001:db8:0::7/128"
+	p := previewOf(t, api, adoptForm(cidrs))
+	before := store.Snapshot()
+	rec, body := post(api.handleAdoptManual, url.Values{"rule_id": {"r1"}, "cidrs": {cidrs},
+		"revision": {p.Revision}, "entries": {p.Entries}, "remove": {"2001:DB8::7/128"}})
+	wantRefused(t, rec, http.StatusBadRequest, api)
+	if s, _ := body["error"].(string); !strings.Contains(s, "remove") {
+		t.Errorf("error = %q", s)
+	}
+	if !reflect.DeepEqual(store.Snapshot(), before) {
+		t.Error("a refused remove saved the config")
+	}
+	rec, body = post(api.handleAdoptManual, url.Values{"rule_id": {"r1"}, "cidrs": {cidrs},
+		"revision": {p.Revision}, "entries": {p.Entries}, "remove": {`[{"ip":"2001:DB8::7/128","comment":"upper"}]`}})
+	wantOK(t, rec, body, api)
+	job := queuedJob(t, api)
+	if !job.RemoveNamedOnly || !reflect.DeepEqual(job.Remove, []NamedSpelling{{IP: "2001:DB8::7/128", Comment: "upper"}}) {
+		t.Errorf("queued job = %+v", job)
+	}
+}
+
 // An operator's note replaces the comment-derived one, on the preview and on
 // the confirmation alike; an empty one clears it, a key outside cidrs is
 // ignored, and the fingerprint does not follow the notes.
@@ -992,7 +1026,7 @@ func TestAdoptManualNoteOverride(t *testing.T) {
 	}
 	api, store, _ := adoptAPI(t, ips)
 	cidrs := "10.40.0.9/32,10.40.0.10/32,10.40.0.11/32"
-	notes := `{"10.40.0.9/32":"  Mario & Co  ","10.40.0.11/32":"","10.40.0.12/32":"` + strings.Repeat("z", 500) + `"}`
+	notes := `{"10.40.0.9/32":"  Mario & Co  ","10.40.0.11/32":""}`
 	form := adoptForm(cidrs)
 	form.Set("notes", notes)
 	p := previewOf(t, api, form)
@@ -1044,6 +1078,45 @@ func TestAdoptManualRefusesAnInvalidNote(t *testing.T) {
 	}
 }
 
+// A note is keyed by the stored form picked, or by its canonical form
+// (what the panel falls back to when it cannot tell the stored one); either
+// is placed. Naming both for one entry is refused, and so is a note for an
+// address that is not among the entries to adopt: it would be dropped without
+// a word.
+func TestAdoptManualPlacesOrRefusesEveryNote(t *testing.T) {
+	api, store, _ := adoptAPI(t, []WhitelistEntry{
+		{EntryType: 1, IP: "10.40.0.9", Comment: "bare"},
+		{EntryType: 1, IP: "10.40.0.12/32", Comment: "not asked"},
+	})
+	rev := store.Revision()
+	form := adoptForm("10.40.0.9")
+	form.Set("notes", `{"10.40.0.9/32":"by canonical"}`)
+	p := previewOf(t, api, form)
+	if want := []StaticEntry{{CIDR: "10.40.0.9/32", Note: "by canonical"}}; !reflect.DeepEqual(p.Copy.Added.Static, want) {
+		t.Errorf("canonical key: preview adds %+v, want %+v", p.Copy.Added.Static, want)
+	}
+	for name, c := range map[string]struct{ notes, want string }{
+		"both":  {`{"10.40.0.9":"a","10.40.0.9/32":"b"}`, "notes name 10.40.0.9 and 10.40.0.9/32 for one address: give the note once"},
+		"other": {`{"10.40.0.9":"a","10.40.0.12/32":"lost"}`, "note for 10.40.0.12/32: not one of the entries to adopt"},
+	} {
+		form := adoptForm("10.40.0.9")
+		form.Set("notes", c.notes)
+		rec, _ := post(api.handlePreview, form)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), c.want) {
+			t.Errorf("%s: preview code = %d, body %s", name, rec.Code, rec.Body)
+		}
+		p := previewOf(t, api, adoptForm("10.40.0.9"))
+		rec, _ = post(api.handleAdoptManual, url.Values{"rule_id": {"r1"}, "cidrs": {"10.40.0.9"},
+			"revision": {p.Revision}, "entries": {p.Entries}, "notes": {c.notes}})
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), c.want) {
+			t.Errorf("%s: confirm code = %d, body %s", name, rec.Code, rec.Body)
+		}
+	}
+	if store.Revision() != rev {
+		t.Error("a refused note saved something")
+	}
+}
+
 // --- picking what to copy ---------------------------------------------------
 
 func TestCopySourcesCopiesOnlyThePickedSources(t *testing.T) {
@@ -1061,7 +1134,7 @@ func TestCopySourcesCopiesOnlyThePickedSources(t *testing.T) {
 	}
 	form.Del("op")
 	form.Set("revision", p.Revision)
-	rec, body := post(api.handleCopy("copy_sources"), form)
+	rec, body := post(api.handleAttach("copy_sources"), form)
 	wantOK(t, rec, body, api)
 	r1 := store.Snapshot().Rules[0]
 	if !reflect.DeepEqual(r1.FQDNs, []string{"b.example.com"}) || len(r1.Providers) != 0 ||
@@ -1084,7 +1157,7 @@ func TestCopySourcesPicksTemplatesToo(t *testing.T) {
 	}
 	form.Set("templates", `["t_bbbbbbbbbb"]`)
 	form.Set("revision", p.Revision)
-	rec, body := post(api.handleCopy("copy_sources"), form)
+	rec, body := post(api.handleAttach("copy_sources"), form)
 	wantOK(t, rec, body, api)
 	if r1 := store.Snapshot().Rules[0]; !reflect.DeepEqual(r1.Templates, []string{tplID, "t_bbbbbbbbbb"}) {
 		t.Errorf("r1 templates = %v", r1.Templates)
@@ -1101,7 +1174,7 @@ func TestCopySourcesRefusesAPickNotInTheSource(t *testing.T) {
 		"template": {"templates", `["t_aaaaaaaaaa"]`}, // r1's, not r2's
 	} {
 		val := strings.Trim(kv[1], `[]"`)
-		for _, h := range []http.HandlerFunc{api.handlePreview, api.handleCopy("copy_sources")} {
+		for _, h := range []http.HandlerFunc{api.handlePreview, api.handleAttach("copy_sources")} {
 			form := url.Values{"op": {"copy_sources"}, "from_rule": {"r2"}, "rule_id": {"r1"}, "revision": {rev}, kv[0]: {kv[1]}}
 			rec, body := post(h, form)
 			wantRefused(t, rec, http.StatusBadRequest, api)
@@ -1145,7 +1218,7 @@ func TestCopyManualCopiesOnlyThePickedEntries(t *testing.T) {
 		if cidrs != "-" {
 			form.Set("cidrs", cidrs)
 		}
-		return post(api.handleCopy("copy_manual"), form)
+		return post(api.handleCopyManual, form)
 	}
 	rev := store.Revision()
 	// The whole copy under the pick's fingerprint, and the pick under the
@@ -1228,7 +1301,7 @@ func TestCopyManualPicksOneOfTwoSpellings(t *testing.T) {
 		t.Error("two spellings picked apart share a fingerprint")
 	}
 	confirm := func(cidrs, entries string) (*httptest.ResponseRecorder, map[string]any) {
-		return post(api.handleCopy("copy_manual"), url.Values{"from_rule": {"r2"}, "rule_id": {"r1"},
+		return post(api.handleCopyManual, url.Values{"from_rule": {"r2"}, "rule_id": {"r1"},
 			"revision": {long.Revision}, "entries": {entries}, "cidrs": {cidrs}})
 	}
 	rev := store.Revision()
@@ -1253,6 +1326,27 @@ func TestCopyManualRefusesABlankPick(t *testing.T) {
 		wantRefused(t, rec, http.StatusBadRequest, api)
 		if s, _ := body["error"].(string); !strings.Contains(s, "empty") {
 			t.Errorf("cidrs %q: error = %q", cidrs, s)
+		}
+	}
+}
+
+// A confirmation without a revision is refused before Zoraxy is read: a
+// failing listing must not turn that 400 into a 502.
+func TestConfirmWithoutARevisionIsRefusedBeforeListing(t *testing.T) {
+	api, _, fe := copyAPI(t, []WhitelistEntry{{IP: "203.0.113.7", Comment: "office"}})
+	fe.ipErr = errors.New("zoraxy down")
+	for name, c := range map[string]struct {
+		h    http.HandlerFunc
+		form url.Values
+	}{
+		"copy_manual":   {api.handleCopyManual, url.Values{"from_rule": {"r2"}, "rule_id": {"r1"}}},
+		"from_rule_man": {api.handleTemplateFromRule, url.Values{"rule_id": {"r2"}, "name": {"Saved"}, "with_manual": {"1"}}},
+		"adopt_manual":  {api.handleAdoptManual, url.Values{"rule_id": {"r1"}, "cidrs": {"203.0.113.7"}}},
+	} {
+		rec, body := post(c.h, c.form)
+		wantRefused(t, rec, http.StatusBadRequest, api)
+		if s, _ := body["error"].(string); !strings.Contains(s, "revision") {
+			t.Errorf("%s: error = %q, want it to name the revision", name, s)
 		}
 	}
 }

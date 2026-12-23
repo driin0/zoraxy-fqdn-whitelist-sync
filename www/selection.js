@@ -94,10 +94,16 @@ function selBoxHTML(table, focusKey, ariaLabel, attrs) {
 // target, on a selectable row; the same cell empty on any other, so every row
 // keeps the column. name is what the row shows (an address, "Cloudflare
 // (provider)"), which the box is read as; the key stays internal, and names
-// the box only when no name is given.
-function selCellHTML(table, key, selectable, checked, name) {
-    if (!selectable) return '<td class="selCell"></td>';
+// the box only when no name is given. An unselectable row with a reason (one
+// that could be selected but for another row picked) draws its box disabled,
+// saying why in its title and to assistive technology.
+function selCellHTML(table, key, selectable, checked, name, reason) {
     const label = name === undefined || name === null || name === "" ? key : name;
+    if (!selectable && reason) {
+        return '<td class="selCell"><span class="selOff" title="' + selEsc(reason) + '">' +
+            selBoxHTML(table, key, "Select " + label, " disabled") + '<span class="selReason">' + selEsc(reason) + "</span></span></td>";
+    }
+    if (!selectable) return '<td class="selCell"></td>';
     return '<td class="selCell"><label class="selHit" data-sel="' + selEsc(table) + '" data-key="' + selEsc(key) + '">' +
         selBoxHTML(table, key, "Select " + label, checked ? " checked" : "") + "</label></td>";
 }

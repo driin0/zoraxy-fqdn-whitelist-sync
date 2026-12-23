@@ -203,6 +203,49 @@ func TestManualCommentBecomesASafeNote(t *testing.T) {
 	}
 }
 
+// The edges of the conversion, one table: an empty comment, a bare IPv4-mapped
+// IPv6 (skipped as bare IPv6) and a mapped CIDR (stored as the IPv4 it is),
+// a note one rune over the limit, a numeric character reference that decodes
+// to a control character, and a comment escaped twice (one unescape only).
+func TestManualAsStaticsEdgeCases(t *testing.T) {
+	u, _ := NewUnroutableSet(nil)
+	over := strings.Repeat("x", MaxStaticNoteChars+1)
+	cut := strings.Repeat("x", MaxStaticNoteChars-1) + "…"
+	for _, c := range []struct {
+		name        string
+		ip, comment string
+		want        []StaticEntry
+		skipped     []Skipped
+		shortened   []string
+	}{
+		{name: "empty comment", ip: "198.51.100.4", comment: "",
+			want: []StaticEntry{{CIDR: "198.51.100.4/32", Note: ""}}},
+		{name: "bare IPv4-mapped IPv6", ip: "::ffff:198.51.100.4", comment: "m",
+			skipped: []Skipped{{Entry: "::ffff:198.51.100.4", Reason: bareIPv6CopyReason}}},
+		{name: "IPv4-mapped CIDR", ip: "::ffff:198.51.100.0/120", comment: "m",
+			want: []StaticEntry{{CIDR: "198.51.100.0/24", Note: "m"}}},
+		{name: "one rune over the limit", ip: "198.51.100.4", comment: over,
+			want: []StaticEntry{{CIDR: "198.51.100.4/32", Note: cut}}, shortened: []string{"198.51.100.4/32"}},
+		{name: "newline as a character reference", ip: "198.51.100.4", comment: "a&#10;b",
+			want: []StaticEntry{{CIDR: "198.51.100.4/32", Note: "a b"}}},
+		{name: "only a character reference", ip: "198.51.100.4", comment: "&#10;",
+			want: []StaticEntry{{CIDR: "198.51.100.4/32", Note: ""}}},
+		{name: "escaped twice", ip: "198.51.100.4", comment: "Mario &amp;amp; Co",
+			want: []StaticEntry{{CIDR: "198.51.100.4/32", Note: "Mario &amp; Co"}}},
+	} {
+		statics, skipped, shortened := manualAsStatics([]WhitelistEntry{manualEntry(c.ip, c.comment)}, u)
+		if !reflect.DeepEqual(statics, c.want) {
+			t.Errorf("%s: statics = %+v, want %+v", c.name, statics, c.want)
+		}
+		if !reflect.DeepEqual(skipped, c.skipped) {
+			t.Errorf("%s: skipped = %+v, want %+v", c.name, skipped, c.skipped)
+		}
+		if !reflect.DeepEqual(shortened, c.shortened) {
+			t.Errorf("%s: shortened = %v, want %v", c.name, shortened, c.shortened)
+		}
+	}
+}
+
 func TestManualDuplicatesCollapse(t *testing.T) {
 	u, _ := NewUnroutableSet(nil)
 	// Listed /32 first: the note that wins is the first in sort order (the
@@ -372,9 +415,17 @@ func TestUnpackEverywhereWithoutParentsJustDeletes(t *testing.T) {
 func TestUnpackHereRefusesANonParent(t *testing.T) {
 	cfg := unpackCfg()
 	var report CopyReport
+	before := unpackCfg()
 	err := OpUnpackHere("t_Q", Target{Rule: "R"}, &report)(cfg)
-	if err == nil || !strings.Contains(err.Error(), "is not attached to") {
-		t.Errorf("err = %v, want a not-attached refusal", err)
+	want := `template "Other" is not attached to rule "R"`
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+	if !reflect.DeepEqual(cfg, before) {
+		t.Errorf("a refused unpack changed the config:\n%+v\nwant\n%+v", cfg, before)
+	}
+	if !reflect.DeepEqual(report, CopyReport{}) {
+		t.Errorf("a refused unpack reported %+v", report)
 	}
 }
 
@@ -564,9 +615,54 @@ func TestTemplateFromRuleRefusesAnEmptyRule(t *testing.T) {
 	}
 	// Manual statics alone are enough.
 	var report CopyReport
-	op, _ := OpTemplateFromRule("R", "Manual only", []StaticEntry{{CIDR: "203.0.113.9/32"}}, &report)
+	op, id := OpTemplateFromRule("R", "Manual only", []StaticEntry{{CIDR: "203.0.113.9/32", Note: "m"}, {CIDR: "*.example.net"}}, &report)
 	if err := s.Apply(op, rev); err != nil {
-		t.Errorf("manual only: %v", err)
+		t.Fatalf("manual only: %v", err)
+	}
+	cfg := s.Snapshot()
+	i := templateIndex(cfg, id)
+	if i < 0 {
+		t.Fatalf("template %q not saved", id)
+	}
+	tpl := cfg.Templates[i]
+	if tpl.Name != "Manual only" || !reflect.DeepEqual(tpl.Static, []StaticEntry{{CIDR: "203.0.113.9/32", Note: "m"}}) ||
+		len(tpl.FQDNs)+len(tpl.Providers)+len(tpl.Templates) != 0 {
+		t.Errorf("template = %+v, want the one valid manual static and nothing else", tpl)
+	}
+	if !reflect.DeepEqual(report.Added.Static, []StaticEntry{{CIDR: "203.0.113.9/32", Note: "m"}}) ||
+		len(report.Skipped) != 1 || report.Skipped[0].Entry != "*.example.net" {
+		t.Errorf("report = %+v, want the static added and the bad one skipped", report)
+	}
+	if len(cfg.Rules[0].Static)+len(cfg.Rules[0].Templates) != 0 {
+		t.Errorf("rule = %+v, want it untouched", cfg.Rules[0])
+	}
+}
+
+// A rule made only of template references still has something to save: the
+// template holds the references, and nothing else.
+func TestTemplateFromRuleWithOnlyTemplatesHoldsTheReferences(t *testing.T) {
+	s := loadStore(t, `{"unroutable_cidrs":[],
+	 "templates":[{"id":"t_a","name":"A","fqdns":["a.example.net"]},{"id":"t_b","name":"B","fqdns":["b.example.net"]}],
+	 "rules":[{"rule_id":"R","templates":["t_a","t_b"],"fqdns":[]}]}`)
+	var report CopyReport
+	op, id := OpTemplateFromRule("R", "Only refs", nil, &report)
+	if err := s.Apply(op, s.Revision()); err != nil {
+		t.Fatalf("templates only: %v", err)
+	}
+	cfg := s.Snapshot()
+	i := templateIndex(cfg, id)
+	if i < 0 {
+		t.Fatalf("template %q not saved", id)
+	}
+	tpl := cfg.Templates[i]
+	if !reflect.DeepEqual(tpl.Templates, []string{"t_a", "t_b"}) || len(tpl.FQDNs)+len(tpl.Providers)+len(tpl.Static) != 0 {
+		t.Errorf("template = %+v, want the two references and nothing else", tpl)
+	}
+	if !reflect.DeepEqual(report.Added.Templates, []string{"t_a", "t_b"}) || len(report.Skipped) != 0 {
+		t.Errorf("report = %+v", report)
+	}
+	if !reflect.DeepEqual(cfg.Rules[0].Templates, []string{"t_a", "t_b"}) {
+		t.Errorf("rule = %+v, want it unchanged", cfg.Rules[0])
 	}
 }
 
@@ -614,5 +710,74 @@ func TestUnpackWithADanglingReferenceExplainsItself(t *testing.T) {
 				t.Errorf("%s: err = %q, want it to contain %q", name, err, want)
 			}
 		}
+	}
+}
+
+func TestCopyReportListsADuplicateInTheSourceAsAlreadyPresent(t *testing.T) {
+	// Documented on CopyReport: one line per source entry, so a value the
+	// source lists twice is Added once and AlreadyPresent after.
+	cfg := &Config{}
+	var report CopyReport
+	mustApply(t, cfg, OpCopySources(SourceSet{FQDNs: []string{"a.example.net", "a.example.net"}}, Target{Rule: "B"}, &report))
+	if !reflect.DeepEqual(report.Added.FQDNs, []string{"a.example.net"}) ||
+		!reflect.DeepEqual(report.AlreadyPresent.FQDNs, []string{"a.example.net"}) {
+		t.Errorf("report = %+v", report)
+	}
+	if !reflect.DeepEqual(cfg.Rules[0].FQDNs, []string{"a.example.net"}) {
+		t.Errorf("target = %+v, want the value once", cfg.Rules[0].FQDNs)
+	}
+}
+
+func TestOwnSourcesRefusesAnEmptyTarget(t *testing.T) {
+	cfg := &Config{Rules: []RuleConfig{{RuleID: "A", FQDNs: []string{"a.example.net"}}}}
+	for _, tg := range []Target{{}, {Rule: "  "}} {
+		_, err := ownSources(cfg, tg)
+		if err == nil || !strings.Contains(err.Error(), "target is empty") {
+			t.Errorf("ownSources(%+v) err = %v, want the empty-target refusal", tg, err)
+		}
+	}
+}
+
+func TestManualSkipsAnEntryOnce(t *testing.T) {
+	_, skipped, _ := manualAsStatics([]WhitelistEntry{
+		manualEntry("192.168.1.*", "first"),
+		manualEntry(" 192.168.1.* ", "second"),
+		manualEntry("not-an-ip", ""),
+	}, nil)
+	want := []Skipped{
+		{Entry: "192.168.1.*", Reason: "not an address or CIDR"},
+		{Entry: "not-an-ip", Reason: "not an address or CIDR"},
+	}
+	if !reflect.DeepEqual(skipped, want) {
+		t.Errorf("skipped = %+v, want %+v", skipped, want)
+	}
+}
+
+func TestManualPaddedBareIPv6IsSkippedAsBareIPv6(t *testing.T) {
+	// zoraxyCanMatch is asked about the entry as stored, as the jobs do; a
+	// padded bare IPv6 is still the bare-IPv6 skip, a padded IPv4 still converts.
+	statics, skipped, _ := manualAsStatics([]WhitelistEntry{
+		manualEntry(" 2001:db8::5", ""),
+		manualEntry(" 203.0.113.9 ", ""),
+	}, nil)
+	if len(skipped) != 1 || skipped[0].Entry != "2001:db8::5" || skipped[0].Reason != bareIPv6CopyReason {
+		t.Errorf("skipped = %+v", skipped)
+	}
+	if len(statics) != 1 || statics[0].CIDR != "203.0.113.9/32" {
+		t.Errorf("statics = %+v", statics)
+	}
+}
+
+func TestTemplateFromAnUnknownRuleHoldsOnlyTheManualStatics(t *testing.T) {
+	// A rule the config does not know is a Zoraxy rule with no sources of its
+	// own: the template is the manual statics alone (intended).
+	cfg := &Config{}
+	var report CopyReport
+	op, id := OpTemplateFromRule("zoraxy-only", "Manual", []StaticEntry{{CIDR: "203.0.113.9/32", Note: "m"}}, &report)
+	mustApply(t, cfg, op)
+	tpl := cfg.Templates[templateIndex(cfg, id)]
+	if !reflect.DeepEqual(tpl.Static, []StaticEntry{{CIDR: "203.0.113.9/32", Note: "m"}}) ||
+		len(tpl.FQDNs)+len(tpl.Providers)+len(tpl.Templates) != 0 {
+		t.Errorf("template = %+v", tpl)
 	}
 }

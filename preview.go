@@ -67,12 +67,44 @@ func (s *ConfigStore) Apply(op Op, revision string) error {
 
 // Adoptable is a manual entry equal to a static the change brings to a rule:
 // the plugin adds nothing for it, and can take it over (see the design's
-// Adoption). Stored is the entry as Zoraxy holds it; Comment is decoded from
-// Zoraxy's HTML-escaped form for display.
+// Adoption). Stored is the entry as Zoraxy holds it, the spelling the adopt
+// job keeps (the canonical key when it is manual, otherwise the first by
+// byte order); Comment is decoded from Zoraxy's HTML-escaped form for
+// display. Duplicates are the other manual spellings of the address the job
+// would remove once the adopted entry is the plugin's, comments decoded: the
+// attach dialog lists them and sends them back as remove.
 type Adoptable struct {
-	CIDR    string `json:"cidr"`
-	Stored  string `json:"stored"`
-	Comment string `json:"comment"`
+	CIDR       string          `json:"cidr"`
+	Stored     string          `json:"stored"`
+	Comment    string          `json:"comment"`
+	Duplicates []NamedSpelling `json:"duplicates,omitempty"`
+}
+
+// adoptableOf is the Adoptable for canonical c among the listed entries, and
+// whether any manual spelling Zoraxy can match lists it: what the adopt job
+// would keep and, beside it, the duplicates removeDuplicateSpellings takes.
+func adoptableOf(entries []WhitelistEntry, c string) (Adoptable, bool) {
+	var manual []WhitelistEntry
+	for _, e := range entries {
+		if _, _, marked := parseMarker(e.Comment); marked || canonicalEntry(e.IP) != c || !zoraxyCanMatch(e.IP) {
+			continue
+		}
+		manual = append(manual, e)
+	}
+	if len(manual) == 0 {
+		return Adoptable{}, false
+	}
+	sort.Slice(manual, func(i, j int) bool {
+		if (manual[i].IP == c) != (manual[j].IP == c) {
+			return manual[i].IP == c
+		}
+		return manual[i].IP < manual[j].IP
+	})
+	a := Adoptable{CIDR: c, Stored: manual[0].IP, Comment: html.UnescapeString(manual[0].Comment)}
+	for _, e := range manual[1:] {
+		a.Duplicates = append(a.Duplicates, NamedSpelling{IP: e.IP, Comment: html.UnescapeString(e.Comment)})
+	}
+	return a, true
 }
 
 // RuleDiff is the predicted effect of a change on one rule's whitelist.
@@ -115,6 +147,7 @@ type Preview struct {
 	Manual            []ManualEntry `json:"manual,omitempty"`
 	Import            *ImportReport `json:"import,omitempty"`
 	FileHash          string        `json:"file_hash,omitempty"`
+	ParamsHash        string        `json:"params_hash,omitempty"`
 }
 
 // Preview applies op to a clone of the config and predicts, for every rule
@@ -410,8 +443,10 @@ func diffRule(ruleID string, z listed, before, after prediction, uBefore, uAfter
 	// Adoption is offered only for a static the change brings to the rule:
 	// an address from an FQDN or a provider moves with its source.
 	for _, c := range sortedKeys(after.statics) {
-		if e, ok := z.manual[c]; ok && !before.statics[c] {
-			d.Adoptable = append(d.Adoptable, Adoptable{CIDR: c, Stored: e.IP, Comment: html.UnescapeString(e.Comment)})
+		if _, ok := z.manual[c]; ok && !before.statics[c] {
+			if a, ok := adoptableOf(z.entries, c); ok {
+				d.Adoptable = append(d.Adoptable, a)
+			}
 		}
 	}
 	wasRemovable := before.removable(z, uBefore)

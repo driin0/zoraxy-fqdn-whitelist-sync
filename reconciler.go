@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"html"
 	"net"
 	"sort"
 	"strings"
@@ -27,9 +28,14 @@ type ReconcileResult struct {
 	Added   []string
 	Removed []string
 	// Relabelled holds the stored keys whose marker was rewritten this cycle
-	// to name the source that wants them now (see relabelTarget).
+	// to name the source that wants them now (see relabelTarget). Stored
+	// keys, not addresses: it could hold several per address.
 	Relabelled []string
 	Errors     []string
+	// Notes are facts of this cycle worth saying that are no fault, such as
+	// a marked legacy spelling's text dropped beside the operator's own
+	// entry for the address. The panel lists them under the rule's header.
+	Notes []string
 	// Providers holds one entry per provider configured on this rule, healthy
 	// or not. Built fresh each cycle — see the doc comment on ProviderStatus.
 	Providers []ProviderStatus
@@ -66,6 +72,10 @@ type Wants struct {
 	// First is the desired set: canonical form -> the first source in rule
 	// order that wants it (FQDNs, then providers, then statics).
 	First map[string]string
+	// FirstKnown is First counting only sources whose state is known: an
+	// FQDN that only keeps the address through its grace window, or a
+	// provider through its owned entries, is skipped. A relabel prefers it.
+	FirstKnown map[string]string
 	// Known holds, per source whose state is known this cycle, the canonical
 	// forms it wants: an FQDN that resolved, one that answered NXDOMAIN
 	// (wanting nothing), a provider authorised from its fetched or cached
@@ -82,7 +92,8 @@ type Wants struct {
 }
 
 // relabelTarget answers whether a plugin entry marked for owner should be
-// relabelled, and to whom: the first source that wants cidr, when owner's
+// relabelled, and to whom: the first source whose state is known that wants
+// cidr (FirstKnown), or failing one the first that wants it at all, when owner's
 // state is known and it does not want cidr (gone from the rule, resolved
 // without it or answering NXDOMAIN, a static removed, a provider's ranges
 // without it). An empty owner names nobody and counts as not wanting it. When owner still wants
@@ -93,7 +104,13 @@ func relabelTarget(owner, cidr string, w Wants) (string, bool) {
 	if w.Frozen {
 		return "", false
 	}
-	first, wanted := w.First[cidr]
+	// A source known to want the address comes before one that only keeps
+	// it through a grace window, whatever the rule order: the marker would
+	// otherwise move to a name that may no longer want it.
+	first, wanted := w.FirstKnown[cidr]
+	if !wanted {
+		first, wanted = w.First[cidr]
+	}
 	if !wanted || first == owner {
 		return "", false
 	}
@@ -229,6 +246,10 @@ type Reconciler struct {
 	Fetcher ProviderFetcher
 	// ProviderPeriod is how long a successful fetch is good for.
 	ProviderPeriod time.Duration
+	// Logf writes one line of the plugin's log (Zoraxy keeps the plugin's
+	// stdout): fmt.Printf from NewReconciler, injectable so a test reads it.
+	// Nil logs nothing.
+	Logf func(format string, args ...any)
 
 	now          func() time.Time
 	failingSince map[string]time.Time
@@ -289,6 +310,7 @@ func NewReconciler(client ZoraxyClient, resolver Resolver, grace time.Duration) 
 		Client:       client,
 		Resolver:     resolver,
 		Grace:        grace,
+		Logf:         func(format string, args ...any) { fmt.Printf(format, args...) },
 		now:          time.Now,
 		failingSince: map[string]time.Time{},
 		lastResolved: map[string][]string{},
@@ -332,14 +354,20 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// "1.2.3.4/32" written by an admin — or by an older version of this
 	// plugin — are recognised as the same authorisation instead of being
 	// duplicated.
-	adminPresent := map[string]bool{} // canonical form of entries we do not own
-	managed := map[string]string{}    // canonical form -> the IP string as stored
-	markedFor := map[string]string{}  // canonical form -> the owner its stored entry's marker names
-	commentOf := map[string]string{}  // canonical form -> its stored entry's comment, as Zoraxy keeps it
-	ownedBy := map[string][]string{}  // fqdn -> canonical forms we hold for it
+	adminPresent := map[string]bool{}       // canonical form of entries we do not own
+	managed := map[string]string{}          // canonical form -> the IP string as stored (the last listed)
+	ownedBy := map[string][]string{}        // fqdn -> canonical forms we hold for it
+	canonicalComment := map[string]string{} // canonical form -> comment of the marked entry stored under that very key
+	legacyOf := map[string][]string{}       // canonical form -> its other marked stored forms, in listing order
+	// legacyText holds, per canonical form, the marked legacy spelling whose
+	// comment has text after the marker (an adopted entry's), the first by
+	// stored form so the listing order does not decide: 3a carries its text
+	// when it writes the canonical key.
+	legacyText := map[string]WhitelistEntry{}
+	legacyComment := map[string]string{} // marked legacy stored form -> its comment
 	for _, e := range entries {
 		canonical := canonicalEntry(e.IP)
-		owner, _, marked := parseMarker(e.Comment)
+		owner, rest, marked := parseMarker(e.Comment)
 		if !marked {
 			// Only an entry Zoraxy can match authorises anything. A bare
 			// IPv6 address matches nothing, so it must not stop the plugin
@@ -350,8 +378,15 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			continue
 		}
 		managed[canonical] = e.IP
-		markedFor[canonical] = owner
-		commentOf[canonical] = e.Comment
+		if e.IP == canonical {
+			canonicalComment[canonical] = e.Comment
+		} else {
+			legacyOf[canonical] = append(legacyOf[canonical], e.IP)
+			legacyComment[e.IP] = e.Comment
+			if prev, seen := legacyText[canonical]; rest != "" && (!seen || e.IP < prev.IP) {
+				legacyText[canonical] = e
+			}
+		}
 		ownedBy[owner] = append(ownedBy[owner], canonical)
 	}
 
@@ -359,9 +394,15 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// wants records beside it who wants what, for the relabel in 3a'.
 	desired := map[string]string{}
 	wants := Wants{
-		First:   desired,
-		Known:   map[string]map[string]bool{ReservedOwner: {}},
-		Sources: map[string]bool{},
+		First:      desired,
+		FirstKnown: map[string]string{},
+		Known:      map[string]map[string]bool{ReservedOwner: {}},
+		Sources:    map[string]bool{},
+	}
+	wantedKnown := func(entry, source string) {
+		if _, exists := wants.FirstKnown[entry]; !exists {
+			wants.FirstKnown[entry] = source
+		}
 	}
 	for _, fqdn := range rule.FQDNs {
 		wants.Sources[fqdn] = true
@@ -396,6 +437,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			known := map[string]bool{}
 			for _, entry := range last {
 				known[entry] = true
+				wantedKnown(entry, fqdn)
 			}
 			wants.Known[fqdn] = known
 			continue
@@ -587,6 +629,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			known := map[string]bool{}
 			for _, prefix := range authorised {
 				known[prefix] = true
+				wantedKnown(prefix, id)
 			}
 			wants.Known[id] = known
 		}
@@ -648,6 +691,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			} else {
 				wants.Sources[ReservedOwner] = true
 				wants.Known[ReservedOwner][status.CIDR] = true
+				wantedKnown(status.CIDR, ReservedOwner)
 				if _, exists := desired[status.CIDR]; !exists {
 					desired[status.CIDR] = ReservedOwner
 				}
@@ -677,12 +721,33 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	present := map[string]bool{}          // owned canonical forms once 3a/3b are done
 	restoredNow := []restoredRecord{}
 	for ip, fqdn := range desired {
-		if adminPresent[ip] || managed[ip] == ip {
+		// A marked entry already under the canonical key is never written
+		// here, whatever else is listed for the address: its comment may
+		// carry an adopted entry's original text, which a plain marker
+		// would overwrite for good. Its legacy spellings go in 3b.
+		if _, marked := canonicalComment[ip]; adminPresent[ip] || marked {
 			authorised[ip] = true
 			continue
 		}
 		_, listed := managed[ip]
-		if err := r.Client.AddWhitelistIP(rule.RuleID, ip, MarkerPrefix+fqdn); err != nil {
+		// The key is marked as a relabel would mark it: by the first source
+		// known to want the address, ahead of one that only keeps it through
+		// a grace window, so the marker does not name a source that may no
+		// longer want it (and 3a' would never move it away from one whose
+		// state is unknown).
+		owner := fqdn
+		if known, ok := wants.FirstKnown[ip]; ok {
+			owner = known
+		}
+		// Only legacy spellings are listed: the text after one's marker (an
+		// adopted entry's original comment) moves to the canonical key byte
+		// for byte, under that owner, so the 3b removal of the legacy
+		// spellings does not lose it.
+		comment := MarkerPrefix + owner
+		if legacy, ok := legacyText[ip]; ok {
+			comment = relabelledComment(legacy.Comment, owner)
+		}
+		if err := r.Client.AddWhitelistIP(rule.RuleID, ip, comment); err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("add %s: %v", ip, err))
 			// A previously present entry whose re-add failed stays tracked as
 			// present, so the add that eventually lands is still reported as
@@ -696,7 +761,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		present[ip] = true
 		result.Added = append(result.Added, ip)
 		if previous[ip] && !listed {
-			restoredNow = append(restoredNow, restoredRecord{cidr: ip, owner: fqdn, at: r.now()})
+			restoredNow = append(restoredNow, restoredRecord{cidr: ip, owner: owner, at: r.now()})
 		}
 	}
 
@@ -708,23 +773,27 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// owner token changes: the text after it (an adopted entry's original
 	// comment) is kept as stored, so releasing or rolling back the entry
 	// still gives the operator's comment back. A failed write is reported and
-	// retried next cycle; it removes nothing. Only an entry stored in
-	// canonical form: 3a has just rewritten a legacy one under the wanting
-	// source's marker.
+	// retried next cycle; it removes nothing. Only the entry stored under
+	// the canonical key, whatever the listing order: a relabel happens only
+	// for an address some source wants, so its legacy spellings are removed
+	// in 3b on this same cycle (or, on a frozen rule, nothing is relabelled).
+	// Each relabel written is logged, and listed in Relabelled for the panel.
 	wants.Frozen = incomplete
-	for canonical, stored := range managed {
-		if stored != canonical {
-			continue
-		}
-		to, ok := relabelTarget(markedFor[canonical], canonical, wants)
+	for canonical, comment := range canonicalComment {
+		owner, _, _ := parseMarker(comment)
+		to, ok := relabelTarget(owner, canonical, wants)
 		if !ok {
 			continue
 		}
-		if err := r.Client.AddWhitelistIP(rule.RuleID, stored, relabelledComment(commentOf[canonical], to)); err != nil {
-			result.Errors = append(result.Errors, fmt.Sprintf("relabel %s: %v", stored, err))
+		if err := r.Client.AddWhitelistIP(rule.RuleID, canonical, relabelledComment(comment, to)); err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("relabel %s: %v", canonical, err))
 			continue
 		}
-		result.Relabelled = append(result.Relabelled, stored)
+		canonicalComment[canonical] = relabelledComment(comment, to) // what 3b reads now
+		result.Relabelled = append(result.Relabelled, canonical)
+		if r.Logf != nil {
+			r.Logf("relabel %s on rule %q: %q -> %q\n", canonical, rule.RuleID, owner, to)
+		}
 	}
 
 	// 3b. Remove owned entries no longer desired, plus those still stored in a
@@ -746,29 +815,91 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// Every owned entry that is not successfully removed here — kept as
 	// desired, kept by the freeze, or a removal that failed — is still present
 	// at the end of the cycle.
-	for canonical, stored := range managed {
+	//
+	// Every marked stored form of an address is handled, not only the one
+	// listed last: a wanted address keeps its canonical entry as stored and
+	// loses its legacy spellings; an unwanted one loses every form.
+	for canonical := range managed {
 		_, want := desired[canonical]
-		if want && stored == canonical {
+		_, canon := canonicalComment[canonical]
+		var drop []string
+		switch {
+		case want && canon:
+			// The canonical entry is in place under the marker, untouched by
+			// 3a: only its legacy spellings go.
+			present[canonical] = true
+			drop = legacyOf[canonical]
+		case want && !authorised[canonical]:
 			present[canonical] = true
 			continue
+		case want:
+			drop = legacyOf[canonical]
+		default:
+			drop = legacyOf[canonical]
+			if canon {
+				drop = append([]string{canonical}, drop...)
+			}
 		}
-		if want && !authorised[canonical] {
-			present[canonical] = true
+		if len(drop) == 0 {
 			continue
 		}
 		if incomplete && !ownedAddressIsUnroutable(r.Unroutable, canonical) {
 			present[canonical] = true
 			continue
 		}
-		if err := r.Client.RemoveWhitelistIP(rule.RuleID, stored); err != nil {
-			result.Errors = append(result.Errors, fmt.Sprintf("remove %s: %v", stored, err))
-			present[canonical] = true
-			continue
+		// The canonical key carries a bare marker and a legacy spelling about
+		// to go has text after its own (an adopted entry's comment): the key
+		// is rewritten once with that text, byte for byte, under its own
+		// owner, before the spelling goes. A failed rewrite keeps the legacy
+		// spellings, so the text is not lost; the next cycle retries.
+		if want && canon {
+			if owner, rest, _ := parseMarker(canonicalComment[canonical]); rest == "" {
+				if legacy, ok := legacyText[canonical]; ok {
+					if err := r.Client.AddWhitelistIP(rule.RuleID, canonical, relabelledComment(legacy.Comment, owner)); err != nil {
+						result.Errors = append(result.Errors, fmt.Sprintf("carry the text of %s to %s: %v", legacy.IP, canonical, err))
+						present[canonical] = true
+						continue
+					}
+				}
+			}
 		}
-		// A legacy form removed after its CIDR replacement landed: the
-		// canonical form stays present through the add above, so present is
-		// not touched here.
-		result.Removed = append(result.Removed, stored)
+		// The text the canonical key keeps once the spellings are gone: its
+		// own, or failing one the legacy text carried onto it (by the rewrite
+		// above, or by the 3a add). A dropped spelling whose text differs is
+		// named in the notes, as beside a manual entry below.
+		kept := ""
+		if want && !adminPresent[canonical] {
+			if canon {
+				_, kept, _ = parseMarker(canonicalComment[canonical])
+			}
+			if kept == "" {
+				_, kept, _ = parseMarker(legacyText[canonical].Comment)
+			}
+		}
+		for _, stored := range drop {
+			if err := r.Client.RemoveWhitelistIP(rule.RuleID, stored); err != nil {
+				result.Errors = append(result.Errors, fmt.Sprintf("remove %s: %v", stored, err))
+				present[canonical] = true
+				continue
+			}
+			// A legacy form removed once its CIDR form is in place: the
+			// canonical form stays present through 3a, so present is not
+			// touched here.
+			result.Removed = append(result.Removed, stored)
+			// Beside the operator's own entry for the address the key is
+			// never written, so a text after the spelling's marker is not
+			// carried: the cycle says so.
+			if want && adminPresent[canonical] && !canon {
+				if _, rest, _ := parseMarker(legacyComment[stored]); rest != "" {
+					result.Notes = append(result.Notes, fmt.Sprintf("removed the marked spelling %s beside the manual entry %s: the text after its marker (%q) was not carried, the manual entry's comment stays", stored, canonical, html.UnescapeString(rest)))
+				}
+			}
+			if want && !adminPresent[canonical] && stored != canonical {
+				if _, rest, _ := parseMarker(legacyComment[stored]); rest != "" && rest != kept {
+					result.Notes = append(result.Notes, fmt.Sprintf("removed the marked spelling %s of %s: the text after its marker (%q) was not kept, the entry keeps its own (%q)", stored, canonical, html.UnescapeString(rest), html.UnescapeString(kept)))
+				}
+			}
+		}
 	}
 	r.ownedAtEnd[rule.RuleID] = present
 

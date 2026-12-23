@@ -203,6 +203,14 @@ function resolveRoute(route, model) {
     return first ? { kind: "rule", id: first.id, tab: null } : { kind: "settings" };
 }
 
+// The line of an empty section's page (#rule, #template with no id): "No …
+// yet" only once /api/state has answered (stateKnown); before it, the section
+// is not known to be empty.
+function emptyPageText(route, stateKnown) {
+    if (!stateKnown) return "Loading…";
+    return route && route.kind === "template" ? "No templates yet" : "No rules yet";
+}
+
 // What a tap on the compact switcher does. section is "rules", "templates",
 // "settings" or "io"; lastVisited holds the id last shown per kind
 // ({rule, template}); state is {model, route}: the sidebar model and the page
@@ -389,7 +397,7 @@ function renderNavCurrent(model, route) {
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         SEVERITY, severityRank, stateLevel, worstState, errorOwner, unownedErrors, ruleDotFromResult, dotHTML,
-        parseRoute, routeHref, resolveRoute, switcherTarget,
+        parseRoute, routeHref, resolveRoute, switcherTarget, emptyPageText,
         sidebarModel, footerText, renderRuleItems, renderTemplateItems, renderNavCurrent,
     };
 }

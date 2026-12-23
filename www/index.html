@@ -63,14 +63,13 @@
         #fqdnTable td.status-offline { color: var(--fqdn-idle, #767676) !important; font-weight: bold; }
         /* Stale: authorising on old information. Orange like grace, because it
            is the same condition — still authorised, degraded, and it must not
-           read as green. Red past a week: an authorisation whose appearance
-           never worsens is one nobody goes and checks. */
+           read as green. Orange however long: the dot and the header say
+           amber too, and the label carries the age. */
         #fqdnTable td.status-stale { color: var(--fqdn-warn, #b45309) !important; font-weight: bold; }
         /* Orange like stale: attention, not alarm. The revocation was asked for
            by the operator's own never-authorise list, so it is a degraded state
            rather than a failure — the label and the note say which. */
         #fqdnTable td.status-blocked { color: var(--fqdn-warn, #b45309) !important; font-weight: bold; }
-        #fqdnTable td.status-stale-long { color: var(--fqdn-bad, #c81e1e) !important; font-weight: bold; }
         /* The colour is on the cell, but the label and its icon are elements of
            their own, and the dark theme paints every span and every icon
            (`body.darkTheme p, body.darkTheme span`). Without this the cell is
@@ -114,8 +113,12 @@
         .pageSummary .summaryState { display: inline-flex; align-items: center; gap: 0.4em; }
         .pageSummary .navDot { margin: 0; }
         .pageMessages.ui.list { margin: 0.5em 0 0; font-size: 0.9em; }
-        .pageMessages .item { display: flex; align-items: baseline; gap: 0.4em; }
-        .pageMessages .navDot, .pageMessages .icon { flex: none; margin: 0; }
+        /* Prefixed: Semantic's ".ui.list > .item" (list-item) and its
+           ".ui.list > .item > i.icon" (table-cell) outrank a plain
+           ".pageMessages .item", and the icon then took a line of its own
+           above the message (measured on v3.3.5). */
+        html body .pageMessages.ui.list > .item { display: flex; align-items: baseline; gap: 0.4em; }
+        html body .pageMessages.ui.list > .item > .navDot, html body .pageMessages.ui.list > .item > i.icon { display: inline-block; flex: none; margin: 0; }
 
         /* The add box: input, note, Add and the attach button on one line,
            wrapping when the panel is narrow rather than scrolling sideways. */
@@ -156,6 +159,13 @@
         .countriesHead { font-weight: bold; margin-bottom: 0.3em; }
         .countriesRow { display: flex; flex-wrap: wrap; gap: 0.4em 1.4em; }
         .countriesRow .countryItem i.flag { margin-right: 0.4em; }
+        /* A country's comment, on its own line under the name (entries.js
+           renderCountries). Its ink is .muted, Zoraxy's own
+           --text_color_secondary, not repainted: #4b4b4b light, #94959c dark
+           (v3.3.5 and v3.3.6-rc1 alike), measured by
+           TestPanelColoursPassContrast at 8.72 on white and 6.27 / 4.80 on
+           the dark panel and cell. */
+        .countriesRow .countryItem .countryComment { display: block; font-size: 0.9em; }
         .entriesBar .filterCount { opacity: 0.8; margin-left: 0.2em; }
         body .ui.table .entryNotes { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.8em; }
         body .ui.table .entryNotes > .entryActions { flex: 0 0 auto; }
@@ -211,7 +221,9 @@
         /* The hidden reason is placed against its own action, never against
            a far ancestor it could widen. */
         .selBar .selAction { position: relative; flex: 0 0 auto; }
-        .selBar .selClear { flex: 0 0 auto; white-space: nowrap; }
+        /* At least 32x32 px to hit, the narrow frame's bare icon included
+           (it measured 16x20 on v3.3.5); the bar's 44 px leave room. */
+        .selBar .selClear { flex: 0 0 auto; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 32px; box-sizing: border-box; }
         .selBar .selShort { display: none; }
         .selBar .selIcon { display: none; }
         @media (max-width: 700px) {
@@ -223,7 +235,7 @@
             .selBar { gap: 0.4em 0.5em; padding: 0.3em 0.4em; }
             .selBar .selActions { gap: 0.3em; }
         }
-        .selBar .selReason { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+        .selBar .selReason, .selCell .selReason { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
         html body .selBar a.selClear[href][role="button"] { color: var(--fqdn-link, #0b5cad); text-decoration: underline; }
         body .ui.table.entriesTable td { vertical-align: top; }
         /* A row to review: an amber tint under the theme's own ink, which

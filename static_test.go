@@ -269,3 +269,23 @@ func TestTooNewConfigLeavesStaticsAsWritten(t *testing.T) {
 		t.Errorf("statics = %+v, want 10.0.0.5/24 as written", got)
 	}
 }
+
+// U+2028 and U+2029 (Unicode categories Zl and Zp) break a line like a
+// newline does, yet are not control characters: a note folds them to a space,
+// in validateNote as in cleanNote and the panel's noteText, so one note
+// renders on one line wherever it came from.
+func TestNotesFoldLineAndParagraphSeparators(t *testing.T) {
+	if got, err := validateNote("linea\u2028backup\u2029sede"); err != nil || got != "linea backup sede" {
+		t.Errorf("validateNote: %q, %v; want %q", got, err, "linea backup sede")
+	}
+	// Folded before the trim: a separator at either end goes like a space.
+	if got, err := validateNote("\u2029nota\u2028"); err != nil || got != "nota" {
+		t.Errorf("validateNote at the ends: %q, %v; want %q", got, err, "nota")
+	}
+	if got, cut := cleanNote("a\u2028b\u2029c"); got != "a b c" || cut {
+		t.Errorf("cleanNote: %q, cut = %v; want %q", got, cut, "a b c")
+	}
+	if got, _ := noteFromComment("x&#x2028;y"); got != "x y" {
+		t.Errorf("noteFromComment of an escaped U+2028: %q, want %q", got, "x y")
+	}
+}

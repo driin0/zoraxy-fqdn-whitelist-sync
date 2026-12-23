@@ -17,6 +17,8 @@ import (
 
 const fileChanged = "the file changed since the preview — review it again"
 
+const choicesChanged = "the choices changed since the preview — review it again"
+
 // importAPI has rules r1 (with its own sources) and r2 (empty), one template,
 // and a never-authorise list that leaves the documentation ranges routable.
 func importAPI(t *testing.T) (*APIServer, *ConfigStore) {
@@ -61,9 +63,23 @@ func importForm(file string, kv ...string) url.Values {
 }
 
 type importPreviewBody struct {
-	Revision string          `json:"revision"`
-	FileHash string          `json:"file_hash"`
-	Import   json.RawMessage `json:"import"`
+	Revision   string          `json:"revision"`
+	FileHash   string          `json:"file_hash"`
+	ParamsHash string          `json:"params_hash"`
+	Import     json.RawMessage `json:"import"`
+}
+
+// confirmOf is form with the preview's revision and both its hashes: what the
+// panel's confirmation sends.
+func confirmOf(form url.Values, p importPreviewBody) url.Values {
+	c := url.Values{}
+	for k, v := range form {
+		c[k] = append([]string(nil), v...)
+	}
+	c.Set("revision", p.Revision)
+	c.Set("file_hash", p.FileHash)
+	c.Set("params_hash", p.ParamsHash)
+	return c
 }
 
 func importPreviewOf(t *testing.T, api *APIServer, form url.Values) importPreviewBody {
@@ -91,7 +107,7 @@ func TestImportRefusesAChangedFile(t *testing.T) {
 	// Another file picked in the browser between preview and confirm.
 	fileB := importText("late.example.com")
 	rec, body := post(api.handleImport, importForm(fileB, "scope", "rule", "from_rule", "src", "rule_id", "r2",
-		"revision", p.Revision, "file_hash", p.FileHash))
+		"revision", p.Revision, "file_hash", p.FileHash, "params_hash", p.ParamsHash))
 	wantRefused(t, rec, http.StatusConflict, api)
 	if body["error"] != fileChanged {
 		t.Errorf("error = %v", body["error"])
@@ -106,7 +122,7 @@ func TestImportRefusesAChangedFile(t *testing.T) {
 	}
 	before = store.Snapshot()
 	rec, body = post(api.handleImport, importForm(fileA, "scope", "rule", "from_rule", "src", "rule_id", "r2",
-		"revision", p.Revision, "file_hash", p.FileHash))
+		"revision", p.Revision, "file_hash", p.FileHash, "params_hash", p.ParamsHash))
 	wantRefused(t, rec, http.StatusConflict, api)
 	if body["error"] != staleMessage {
 		t.Errorf("error = %v", body["error"])
@@ -118,7 +134,7 @@ func TestImportRefusesAChangedFile(t *testing.T) {
 	// Reviewed again, the same file saves.
 	p = importPreviewOf(t, api, importForm(fileA, "scope", "rule", "from_rule", "src", "rule_id", "r2"))
 	rec, body = post(api.handleImport, importForm(fileA, "scope", "rule", "from_rule", "src", "rule_id", "r2",
-		"revision", p.Revision, "file_hash", p.FileHash))
+		"revision", p.Revision, "file_hash", p.FileHash, "params_hash", p.ParamsHash))
 	wantOK(t, rec, body, api)
 	if len(body) != 1 {
 		t.Errorf("confirm body = %v, want only ok", body)
@@ -139,13 +155,35 @@ func TestImportRefusesAChangedFile(t *testing.T) {
 	}
 }
 
+// Another file and a stale revision together: the file's message wins (the
+// hash is checked before the revision), and nothing is saved.
+func TestImportChangedFileWinsOverAStaleRevision(t *testing.T) {
+	api, store := importAPI(t)
+	fileA := importText("")
+	p := importPreviewOf(t, api, importForm(fileA, "scope", "rule", "from_rule", "src", "rule_id", "r2"))
+	if err := store.AddFQDN("r1", "tab.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	before := store.Snapshot()
+	fileB := importText("late.example.com")
+	rec, body := post(api.handleImport, importForm(fileB, "scope", "rule", "from_rule", "src", "rule_id", "r2",
+		"revision", p.Revision, "file_hash", p.FileHash, "params_hash", p.ParamsHash))
+	wantRefused(t, rec, http.StatusConflict, api)
+	if body["error"] != fileChanged {
+		t.Errorf("error = %v, want the changed-file message", body["error"])
+	}
+	if !reflect.DeepEqual(store.Snapshot(), before) {
+		t.Error("a refused import changed the config")
+	}
+}
+
 func TestImportRequiresRevisionAndHash(t *testing.T) {
 	api, store := importAPI(t)
 	file := importText("")
 	p := importPreviewOf(t, api, importForm(file, "scope", "templates"))
 	before := store.Snapshot()
 
-	rec, body := post(api.handleImport, importForm(file, "scope", "templates", "file_hash", p.FileHash))
+	rec, body := post(api.handleImport, importForm(file, "scope", "templates", "file_hash", p.FileHash, "params_hash", p.ParamsHash))
 	wantRefused(t, rec, http.StatusBadRequest, api)
 	if s, _ := body["error"].(string); !strings.Contains(s, "revision") {
 		t.Errorf("no revision: error = %q", s)
@@ -159,7 +197,7 @@ func TestImportRequiresRevisionAndHash(t *testing.T) {
 		t.Error("a refused import changed the config")
 	}
 
-	rec, body = post(api.handleImport, importForm(file, "scope", "templates", "revision", p.Revision, "file_hash", p.FileHash))
+	rec, body = post(api.handleImport, importForm(file, "scope", "templates", "revision", p.Revision, "file_hash", p.FileHash, "params_hash", p.ParamsHash))
 	wantOK(t, rec, body, api)
 	if n := len(store.Snapshot().Templates); n != 3 {
 		t.Errorf("templates after import = %d, want 3 (Office, Branch, the copy)", n)
@@ -292,6 +330,7 @@ func TestImportRefusesAnOversizeBody(t *testing.T) {
 	for name, file := range map[string]string{"file": big, "body": huge} {
 		for route, h := range map[string]http.HandlerFunc{"preview": api.handleImportPreview, "confirm": api.handleImport} {
 			form := importForm(file, "scope", "templates", "revision", store.Revision(), "file_hash", hashOf(file))
+			form.Set("params_hash", importParamsHash(form))
 			rec, body := post(h, form)
 			wantRefused(t, rec, http.StatusBadRequest, api)
 			if body["error"] != want {
@@ -322,6 +361,7 @@ func TestImportRefusesAnOversizeMultipartBody(t *testing.T) {
 			_ = mw.WriteField("scope", "templates")
 			_ = mw.WriteField("revision", store.Revision())
 			_ = mw.WriteField("file_hash", hashOf(file))
+			_ = mw.WriteField("params_hash", importParamsHash(importForm(file, "scope", "templates")))
 			_ = mw.WriteField("file", file)
 			_ = mw.Close()
 			req := httptest.NewRequest(http.MethodPost, "/x", &mp)
@@ -377,6 +417,7 @@ func TestImportSettingsOnlyFileThroughTheAPI(t *testing.T) {
 	}
 	form.Set("revision", p.Revision)
 	form.Set("file_hash", p.FileHash)
+	form.Set("params_hash", p.ParamsHash)
 	rec, body := post(api.handleImport, form)
 	wantOK(t, rec, body, api)
 	if store.Snapshot().IntervalSeconds != 120 {
@@ -404,6 +445,7 @@ func TestImportSavesTheIDsThePreviewNamed(t *testing.T) {
 	}
 	form.Set("revision", p.Revision)
 	form.Set("file_hash", p.FileHash)
+	form.Set("params_hash", p.ParamsHash)
 	rec, body := post(api.handleImport, form)
 	wantOK(t, rec, body, api)
 	cfg := store.Snapshot()
@@ -445,6 +487,7 @@ func TestARefusedImportLeavesTheRevision(t *testing.T) {
 		rev := store.Revision()
 		before := store.Snapshot()
 		form := importForm(c.file, append(c.kv, "revision", rev, "file_hash", hashOf(c.file))...)
+		form.Set("params_hash", importParamsHash(form))
 		rec, body := post(api.handleImport, form)
 		wantRefused(t, rec, http.StatusBadRequest, api)
 		if s, _ := body["error"].(string); !strings.Contains(s, c.want) {
@@ -483,6 +526,7 @@ func TestImportRuleBringsOnlyThePickedSources(t *testing.T) {
 	}
 	form.Set("revision", p.Revision)
 	form.Set("file_hash", p.FileHash)
+	form.Set("params_hash", p.ParamsHash)
 	rec, body := post(api.handleImport, form)
 	wantOK(t, rec, body, api)
 	r2 := store.Snapshot().Rules[1]
@@ -523,12 +567,61 @@ func TestImportRulePickRefusesAChangedFile(t *testing.T) {
 	p := importPreviewOf(t, api, importForm(fileA, pick...))
 	before := store.Snapshot()
 	fileB := importText("late.example.com")
-	rec, body := post(api.handleImport, importForm(fileB, append(pick, "revision", p.Revision, "file_hash", p.FileHash)...))
+	rec, body := post(api.handleImport, importForm(fileB, append(pick, "revision", p.Revision, "file_hash", p.FileHash, "params_hash", p.ParamsHash)...))
 	wantRefused(t, rec, http.StatusConflict, api)
 	if body["error"] != fileChanged {
 		t.Errorf("error = %v", body["error"])
 	}
 	if !reflect.DeepEqual(store.Snapshot(), before) {
 		t.Error("a refused import changed the config")
+	}
+}
+
+// The confirmation is bound to the choices previewed, not only to the file: a
+// client confirming another target, scope, source rule, settings choice or
+// pick than its preview showed is refused with 409 and nothing is saved; a
+// confirmation without the hash is a 400. The panel sends the preview's
+// params_hash back as it sends file_hash.
+func TestImportRefusesChangedChoices(t *testing.T) {
+	api, store := importAPI(t)
+	file := importText("")
+	base := []string{"scope", "rule", "from_rule", "src", "rule_id", "r2", "fqdns", `["new.example.com"]`}
+	form := importForm(file, base...)
+	p := importPreviewOf(t, api, form)
+	if p.ParamsHash == "" || p.ParamsHash == p.FileHash {
+		t.Fatalf("params_hash = %q, want its own hash beside file_hash %q", p.ParamsHash, p.FileHash)
+	}
+	before := store.Snapshot()
+	for name, edit := range map[string]func(url.Values){
+		"another rule":   func(f url.Values) { f.Set("rule_id", "r1") },
+		"another scope":  func(f url.Values) { f.Set("scope", "templates"); f.Del("from_rule"); f.Del("rule_id"); f.Del("fqdns") },
+		"settings added": func(f url.Values) { f.Set("with_settings", "1") },
+		"another pick":   func(f url.Values) { f.Set("fqdns", `[]`) },
+		"pick dropped":   func(f url.Values) { f.Del("fqdns") },
+		"a template":     func(f url.Values) { f.Del("rule_id"); f.Set("template_id", "t_aaaaaaaaaa") },
+	} {
+		c := confirmOf(form, p)
+		edit(c)
+		rec, body := post(api.handleImport, c)
+		wantRefused(t, rec, http.StatusConflict, api)
+		if body["error"] != choicesChanged {
+			t.Errorf("%s: error = %v, want %q", name, body["error"], choicesChanged)
+		}
+	}
+	c := confirmOf(form, p)
+	c.Del("params_hash")
+	rec, body := post(api.handleImport, c)
+	wantRefused(t, rec, http.StatusBadRequest, api)
+	if s, _ := body["error"].(string); !strings.Contains(s, "params_hash") {
+		t.Errorf("no params_hash: error = %q", s)
+	}
+	if !reflect.DeepEqual(store.Snapshot(), before) {
+		t.Error("a refused import changed the config")
+	}
+	// The choices previewed save.
+	rec, body = post(api.handleImport, confirmOf(form, p))
+	wantOK(t, rec, body, api)
+	if r2 := store.Snapshot().Rules[1]; !reflect.DeepEqual(r2.FQDNs, []string{"new.example.com"}) {
+		t.Errorf("r2 = %+v", r2)
 	}
 }

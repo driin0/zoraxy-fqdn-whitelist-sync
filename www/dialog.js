@@ -124,9 +124,11 @@ function nextFocusIndex(count, current, shift) {
 //                    stays the button the operator first pressed.
 //   hide(inDocument) closes; returns the opener to give focus back to, or
 //                    null if there is none or a repaint removed it.
-//   dismisses(ev)    { type: "keydown", key } or { type: "click", onOverlay }:
-//                    Escape and a click on the overlay itself are Cancel; a
-//                    click inside the box is not. Nothing while closed.
+//   dismisses(ev)    { type: "keydown", key, composing } or { type: "click",
+//                    onOverlay }: Escape and a click on the overlay itself
+//                    are Cancel; a click inside the box is not, nor an
+//                    Escape that ends an IME composition (composing: it
+//                    drops the composed text). Nothing while closed.
 function dialogController() {
     let open = false;
     let opener = null;
@@ -148,7 +150,7 @@ function dialogController() {
         },
         dismisses: function (ev) {
             if (!open) return false;
-            if (ev.type === "keydown") return ev.key === "Escape";
+            if (ev.type === "keydown") return ev.key === "Escape" && !ev.composing;
             if (ev.type === "click") return ev.onOverlay === true;
             return false;
         },
@@ -210,14 +212,25 @@ function hideDialog() {
     if (opener && opener.focus) opener.focus({ preventScroll: true });
 }
 
-const DIALOG_FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+// Every branch leaves out tabindex="-1": reachable by script, not by Tab.
+const DIALOG_FOCUSABLE = [
+    'a[href]', 'button:not([disabled])', 'input:not([disabled]):not([type="hidden"])',
+    'select:not([disabled])', 'textarea:not([disabled])', 'summary',
+    '[contenteditable]:not([contenteditable="false"])', '[tabindex]',
+].map(b => b + ':not([tabindex="-1"])').join(", ");
+
+// Whether a candidate counts for Tab: laid out (offsetParent is null for a
+// hidden element), or already holding focus.
+function focusableVisible(el, active) {
+    return el.offsetParent !== null || el === active;
+}
 
 // Keeps Tab inside the box while it is open.
 function trapDialogTab(ev) {
     const box = document.getElementById("dialogBox");
     if (!box || box.hidden) return;
     const items = Array.prototype.filter.call(box.querySelectorAll(DIALOG_FOCUSABLE), function (el) {
-        return el.offsetParent !== null || el === document.activeElement;
+        return focusableVisible(el, document.activeElement);
     });
     const next = nextFocusIndex(items.length, items.indexOf(document.activeElement), ev.shiftKey);
     ev.preventDefault();
@@ -232,7 +245,7 @@ function dismissDialog() {
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         DIALOG_MARGIN, DIALOG_MIN_BAND, frameGeometry, visibleBand, dialogTop,
-        contentHeight, dialogMaxHeight, dialogController, nextFocusIndex,
+        contentHeight, dialogMaxHeight, dialogController, nextFocusIndex, DIALOG_FOCUSABLE, focusableVisible,
     };
 } else {
     $(function () {
@@ -242,7 +255,7 @@ if (typeof module !== "undefined" && module.exports) {
         });
         $(document).on("keydown", function (ev) {
             if (ev.key === "Tab" && dialogState.isOpen()) { trapDialogTab(ev); return; }
-            if (dialogState.dismisses({ type: "keydown", key: ev.key })) {
+            if (dialogState.dismisses({ type: "keydown", key: ev.key, composing: keyComposing(ev) })) {
                 ev.preventDefault();
                 dismissDialog();
             }
@@ -250,6 +263,19 @@ if (typeof module !== "undefined" && module.exports) {
         // Content that grows (a job's outcomes arriving) is re-centred.
         if (box && window.ResizeObserver) new ResizeObserver(queuePlaceDialog).observe(box);
         window.addEventListener("resize", queuePlaceDialog);
-        try { window.parent.addEventListener("resize", queuePlaceDialog); } catch (e) { /* not same-origin */ }
+        // The parent page scrolls under the frame, so the band moves with it:
+        // the open dialog follows the viewport.
+        try {
+            window.parent.addEventListener("resize", queuePlaceDialog);
+            window.parent.addEventListener("scroll", queuePlaceDialog);
+            // They live on Zoraxy's window, which outlasts this frame: a
+            // reloaded plugin frame must leave no closure there.
+            window.addEventListener("pagehide", function () {
+                try {
+                    window.parent.removeEventListener("resize", queuePlaceDialog);
+                    window.parent.removeEventListener("scroll", queuePlaceDialog);
+                } catch (e) { /* not same-origin */ }
+            });
+        } catch (e) { /* not same-origin */ }
     });
 }

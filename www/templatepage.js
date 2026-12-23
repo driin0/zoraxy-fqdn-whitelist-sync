@@ -8,11 +8,11 @@
 // routeHref. Every focusable element carries a data-focus key, so app.js can
 // put the focus back after the poll redraws (drawKeepingFocus).
 //
-// In the browser html.js, selection.js, nav.js, templates.js and sources.js
-// are globals loaded before this file; under node they are required.
+// In the browser html.js, selection.js, nav.js, templates.js, sources.js and
+// rulepage.js are globals loaded before this file; under node they are required.
 
 const tpDeps = (typeof module !== "undefined" && module.exports)
-    ? Object.assign({}, require("./html.js"), require("./selection.js"), require("./nav.js"), require("./templates.js"), require("./sources.js"))
+    ? Object.assign({}, require("./html.js"), require("./selection.js"), require("./nav.js"), require("./templates.js"), require("./sources.js"), require("./rulepage.js"))
     : null;
 const tpSelCell = (t, k, sel, c, n) => (tpDeps ? tpDeps.selCellHTML : selCellHTML)(t, k, sel, c, n);
 const tpSelKey = (k, v) => (tpDeps ? tpDeps.sourceSelKey : sourceSelKey)(k, v);
@@ -34,6 +34,8 @@ const tpIcon = k => (tpDeps ? tpDeps.SOURCE_ICON : SOURCE_ICON)[k];
 const tpNoun = k => (tpDeps ? tpDeps.SOURCE_NOUN : SOURCE_NOUN)[k];
 const tpDupCount = (o, id, t) => (tpDeps ? tpDeps.ownDuplicateCount : ownDuplicateCount)(o, id, t);
 const tpReachedBy = (o, t, self) => (tpDeps ? tpDeps.templatesReachedBy : templatesReachedBy)(o, t, self);
+const tpUnowned = r => (tpDeps ? tpDeps.unownedErrors : unownedErrors)(r);
+const tpSyncMessages = m => (tpDeps ? tpDeps.renderSyncMessages : renderSyncMessages)(m);
 
 function tpPlural(n, one, many) { return n + " " + (n === 1 ? one : many); }
 
@@ -94,6 +96,29 @@ function templateSummary(id, templates, cfgRules, results, available) {
     };
 }
 
+// The faults under the heading: a cycle the reconciler reported on a rule
+// that reaches the template, when the template is on it (the message names
+// templates by name, reconciler.go flattenErrors), each once across rules.
+// The depth note names no template and stays on the rules' pages, as does
+// every other unowned fault.
+const TP_CYCLE = /^templates form a cycle: (.+) \(each template applied once\)$/;
+
+function templateSyncMessages(tpl, cfgRules, templates, results) {
+    if (!tpl) return [];
+    const seen = new Set();
+    const out = [];
+    tpReaches(tpl.id, cfgRules, templates).forEach(r => {
+        const res = (results || []).find(x => x.RuleID === r.ruleId);
+        tpUnowned(res).forEach(m => {
+            const x = TP_CYCLE.exec(m.text);
+            if (!x || seen.has(m.text) || x[1].split(" \u2192 ").indexOf(tpl.name) < 0) return;
+            seen.add(m.text);
+            out.push(m);
+        });
+    });
+    return out;
+}
+
 // --- the heading ------------------------------------------------------------------
 
 function renderTemplateSummary(s) {
@@ -108,7 +133,8 @@ function renderTemplateSummary(s) {
 // "Template", the name with its pencil (or, while renaming, a field with Save
 // and Cancel), the summary, and the template's ⋯ (Rename, Delete). The field
 // starts from the stored name; app.js leaves the heading alone while the
-// operator types in it.
+// operator types in it. opts.messages (templateSyncMessages) are listed under
+// the summary, as a rule's are under its own.
 function renderTemplateHeading(tpl, summary, opts) {
     const o = opts || {};
     const name = o.renaming
@@ -123,7 +149,7 @@ function renderTemplateHeading(tpl, summary, opts) {
     return '<div class="tplHead"><div class="tplHeadMain">' +
         '<div class="pageKicker muted">Template</div>' + name +
         '<div class="pageSummary">' + renderTemplateSummary(summary || { sources: 0, addresses: null, reaches: 0 }) + "</div>" +
-        "</div>" + tpRowMenu({ kind: "templatePage", value: tpl.id, name: tpl.name }) + "</div>";
+        tpSyncMessages(o.messages) + "</div>" + tpRowMenu({ kind: "templatePage", value: tpl.id, name: tpl.name }) + "</div>";
 }
 
 // The Reaches block: one chip per rule, its sidebar dot, its name linking to
@@ -138,6 +164,11 @@ function renderReaches(chips) {
             (c.viaName ? ' <span class="muted">via ' + tpEsc(c.viaName) + "</span>" : "") + "</a>").join("") + "</div>" +
           '<p class="muted">Every change here is previewed against these rules before it is saved.</p>';
     return '<div class="pageKicker muted">Reaches</div>' + body;
+}
+
+// The Reaches block before /api/state has answered: nothing to list yet.
+function renderReachesLoading() {
+    return '<div class="pageKicker muted">Reaches</div><p class="muted">Loading…</p>';
 }
 
 // --- the sources table ------------------------------------------------------------
@@ -248,6 +279,14 @@ function renderDeleteRefusal(err, referrers) {
         "and it is deleted, with no whitelist change.</p>";
 }
 
+// Whether a failed delete preview is the plugin's refusal (a 4xx: in use,
+// unknown), which the "Cannot delete" dialog explains, or a request that
+// never got an answer from it (no answer, the proxy's 200 with an error, a
+// 5xx), which the toast alone reports.
+function deleteFailOpensDialog(status) {
+    return status >= 400 && status < 500;
+}
+
 // The toast for the same refusal, as plain text (notify() escapes it): the
 // server's in-use sentence names rules by id, so it is replaced by the names
 // the dialog shows. Any other refusal, or no known user, is said as it came.
@@ -277,5 +316,6 @@ if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         renamingAfterRoute, templateHeadingBusy, templateReachChips, reachedResults, templateSummary, renderTemplateHeading, renderReaches,
         templatePageModel, renderTemplateSourcesTable, templateRowRequest, templateReferrerItems, renderDeleteRefusal, deleteRefusalToast,
+        deleteFailOpensDialog, templateSyncMessages, renderReachesLoading,
     };
 }

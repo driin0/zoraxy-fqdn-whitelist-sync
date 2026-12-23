@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestParseRefusesStructuralFaults(t *testing.T) {
@@ -249,7 +248,9 @@ func TestImportingTwiceIsIdempotent(t *testing.T) {
 	if len(cfg.Templates) != 2 {
 		t.Fatalf("templates = %d", len(cfg.Templates))
 	}
-	snapshot := append([]TemplateConfig(nil), cfg.Templates...)
+	// Marshalled, so an edit made in place (a slice shared with the config)
+	// still shows.
+	snapshot := string(mustJSON(t, cfg))
 
 	// Reorder the file's lists: sets compare equal.
 	file.Templates[1].FQDNs = []string{"c.example.com", "b.example.com"}
@@ -262,8 +263,11 @@ func TestImportingTwiceIsIdempotent(t *testing.T) {
 			t.Errorf("second run: %+v", it)
 		}
 	}
-	if len(rep.Templates) != 2 || !reflect.DeepEqual(cfg.Templates, snapshot) {
-		t.Fatalf("the second import changed the config: %+v", cfg.Templates)
+	if len(rep.Templates) != 2 {
+		t.Fatalf("second run reported %+v", rep.Templates)
+	}
+	if got := string(mustJSON(t, cfg)); got != snapshot {
+		t.Fatalf("the second import changed the config:\n got %s\nwant %s", got, snapshot)
 	}
 	// A different note on a static is different content.
 	file.Templates[1].Static[0].Note = "altro"
@@ -377,6 +381,55 @@ func TestImportedNameCollisionIsSuffixed(t *testing.T) {
 	rep, _ = runImport(t, cfg, file, nil)
 	if n := len([]rune(rep.Templates[0].NewName)); n > MaxTemplateNameChars || !strings.HasSuffix(rep.Templates[0].NewName, " (imported)") {
 		t.Errorf("long name = %q (%d)", rep.Templates[0].NewName, n)
+	}
+}
+
+// Suffixes are given in file order, whatever order the references make the
+// merge process them in: the first file template of a name is "(imported)",
+// the next "(imported 2)", as the report lists them.
+func TestCollisionSuffixesFollowFileOrder(t *testing.T) {
+	// Added under new ids: X references Y, so Y is merged first.
+	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{{ID: tid("a"), Name: "Same"}}}
+	file := importFile()
+	file.Templates = []TemplateConfig{
+		{ID: tid("x"), Name: "Same", Templates: []string{tid("y")}, FQDNs: []string{"x.example.com"}},
+		{ID: tid("y"), Name: "same", FQDNs: []string{"y.example.com"}},
+	}
+	rep, err := runImport(t, cfg, file, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Templates) != 2 || rep.Templates[0].NewName != "Same (imported)" || rep.Templates[1].NewName != "same (imported 2)" {
+		t.Errorf("added: report = %+v", rep.Templates)
+	}
+	for _, it := range rep.Templates {
+		if got := cfg.Templates[templateIndex(cfg, it.ID)].Name; got != it.NewName {
+			t.Errorf("added: %s saved as %q, report says %q", it.FileID, got, it.NewName)
+		}
+	}
+
+	// Copied over conflicting ids: the same order.
+	cfg = &Config{Schema: CurrentSchema, Templates: []TemplateConfig{
+		{ID: tid("x"), Name: "Same", FQDNs: []string{"old-x.example.com"}},
+		{ID: tid("y"), Name: "Other", FQDNs: []string{"old-y.example.com"}},
+	}}
+	file.Templates = []TemplateConfig{
+		{ID: tid("x"), Name: "Same", Templates: []string{tid("y")}},
+		{ID: tid("y"), Name: "Same", FQDNs: []string{"y.example.com"}},
+	}
+	rep, err = runImport(t, cfg, file, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcomes(rep)[tid("x")] != "copied" || outcomes(rep)[tid("y")] != "copied" {
+		t.Fatalf("copied: outcomes = %v", outcomes(rep))
+	}
+	if rep.Templates[0].NewName != "Same (imported)" || rep.Templates[1].NewName != "Same (imported 2)" {
+		t.Errorf("copied: report = %+v", rep.Templates)
+	}
+	x := cfg.Templates[templateIndex(cfg, rep.Templates[0].ID)]
+	if x.Name != "Same (imported)" || !reflect.DeepEqual(x.Templates, []string{rep.Templates[1].ID}) {
+		t.Errorf("copied X = %+v", x)
 	}
 }
 
@@ -772,15 +825,12 @@ func TestImportRuleTwiceIsIdempotent(t *testing.T) {
 	if err := OpImportRule(file, "theirs", Target{Rule: "mine"}, &rep)(cfg); err != nil {
 		t.Fatal(err)
 	}
-	snap := reflect.ValueOf(*cfg).Interface().(Config)
-	snap.Rules = append([]RuleConfig(nil), cfg.Rules...)
-	snap.Templates = append([]TemplateConfig(nil), cfg.Templates...)
-	first := cfg.Rules[0]
+	snapshot := string(mustJSON(t, cfg))
 	if err := OpImportRule(file, "theirs", Target{Rule: "mine"}, &rep)(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(cfg.Rules[0], first) || len(cfg.Templates) != len(snap.Templates) {
-		t.Errorf("second import changed the config: %+v / %+v", cfg.Rules, cfg.Templates)
+	if got := string(mustJSON(t, cfg)); got != snapshot {
+		t.Errorf("second import changed the config:\n got %s\nwant %s", got, snapshot)
 	}
 	if len(rep.Rule.Added.FQDNs)+len(rep.Rule.Added.Templates)+len(rep.Rule.Added.Static) != 0 {
 		t.Errorf("second run added %+v", rep.Rule.Added)
@@ -1002,20 +1052,26 @@ func TestParseRefusesTooManyTemplatesOrRules(t *testing.T) {
 }
 
 // A crafted file of many same-named templates once took seconds per thousand
-// under the store lock: every suffix probe rescanned the config.
+// under the store lock: every suffix probe rescanned the config, and every
+// name restarted from "(imported)". The work is counted, not timed: each name
+// takes one probe, resuming where the last one stopped.
 func TestManySameNamedTemplatesImportQuickly(t *testing.T) {
 	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{{ID: tid("a"), Name: "Same"}}}
+	names := newTemplateNames(cfg)
+	for i := 0; i < 1000; i++ {
+		names.add(names.importedName("Same"))
+	}
+	if names.probes != 1000 {
+		t.Errorf("1000 same-named templates took %d probes, want 1000", names.probes)
+	}
+
 	file := importFile()
 	for i := 0; i < 1000; i++ {
 		file.Templates = append(file.Templates, TemplateConfig{ID: fmt.Sprintf("x%d", i), Name: "Same"})
 	}
-	start := time.Now()
 	rep, err := runImport(t, cfg, file, nil)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if d := time.Since(start); d > 500*time.Millisecond {
-		t.Errorf("1000 same-named templates took %v", d)
 	}
 	seen := map[string]bool{}
 	for _, tc := range cfg.Templates {

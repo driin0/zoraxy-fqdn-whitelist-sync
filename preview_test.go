@@ -567,3 +567,42 @@ func TestPreviewIgnoresAnotherRulesGraceAnswer(t *testing.T) {
 		t.Errorf("pending %v, unpredictable %v — want the stale entry pending, x flagged", d.PendingRemovals, d.Unpredictable)
 	}
 }
+
+// An adoption the attach preview offers names the spelling the job keeps
+// (the canonical key when it is listed as manual, otherwise the first stored
+// form by byte order) and the other manual spellings it would remove, with
+// their comments decoded: the attach dialog lists them and sends them back,
+// and the job removes no other. Whatever order Zoraxy lists them in.
+func TestPreviewAdoptionNamesTheKeptSpellingAndTheDuplicates(t *testing.T) {
+	s := loadStore(t, `{"unroutable_cidrs":[],
+	 "templates":[{"id":"t_w","name":"Whitelist","static":[{"cidr":"10.20.0.7/32"},{"cidr":"2001:db8::5/128"}]}],
+	 "rules":[{"rule_id":"r1","fqdns":[]}]}`)
+	entries := []WhitelistEntry{
+		{EntryType: 1, IP: "10.20.0.7", Comment: "bare"},
+		{EntryType: 1, IP: "10.20.0.7/32", Comment: "Mario &amp; Co"},
+		{EntryType: 1, IP: "2001:db8:0::5/128", Comment: "long"},
+		{EntryType: 1, IP: "2001:DB8::5/128", Comment: "upper"},
+		{EntryType: 1, IP: "2001:db8::5", Comment: "bare v6, matches nothing"},
+	}
+	want := []Adoptable{
+		{CIDR: "10.20.0.7/32", Stored: "10.20.0.7/32", Comment: "Mario & Co", Duplicates: []NamedSpelling{{IP: "10.20.0.7", Comment: "bare"}}},
+		{CIDR: "2001:db8::5/128", Stored: "2001:DB8::5/128", Comment: "upper", Duplicates: []NamedSpelling{{IP: "2001:db8:0::5/128", Comment: "long"}}},
+	}
+	for _, reversed := range []bool{false, true} {
+		list := append([]WhitelistEntry(nil), entries...)
+		if reversed {
+			for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
+				list[i], list[j] = list[j], list[i]
+			}
+		}
+		client := newFakeClient()
+		client.entries["r1"] = list
+		p, err := s.Preview(OpAttachTemplate(Target{Rule: "r1"}, "t_w"), lastResults(), client.ListWhitelistIP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := ruleDiff(t, p, "r1"); !reflect.DeepEqual(d.Adoptable, want) {
+			t.Errorf("reversed %v: adoptable = %+v\nwant %+v", reversed, d.Adoptable, want)
+		}
+	}
+}

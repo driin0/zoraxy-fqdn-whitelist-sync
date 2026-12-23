@@ -199,7 +199,8 @@ function adoptSelection(view, selected) {
 // view's order: for each canonical form chosen, every adoptable spelling but
 // the one kept — the canonical key itself when it is listed, otherwise the
 // first chosen (the job is told which: keep in api/adopt, the chosen entries
-// in api/adopt-manual). Adoptable is either Adopt: a candidate for
+// in api/adopt-manual). Every adopt sends these as remove (adoptRemoveParam):
+// the job removes no other. Adoptable is either Adopt: a candidate for
 // adopt-as-static, or a manual entry of an address already a static (plain
 // Adopt); one address is never both. A spelling Zoraxy cannot match is
 // neither, and the job keeps it too. Each is {ip, comment}.
@@ -220,10 +221,75 @@ function adoptDuplicateSpellings(view, ips) {
         .map(e => ({ ip: e.ip, comment: e.comment || "" }));
 }
 
+// remove as every adopt route takes it: the duplicate spellings a dialog
+// named (adoptDuplicateSpellings, captured when it was drawn), as a JSON list
+// of {ip, comment}, the comment as the dialog showed it. The job removes only
+// those, and only with that comment.
+function adoptRemoveParam(dupes) {
+    return JSON.stringify((dupes || []).map(d => ({ ip: d.ip, comment: d.comment || "" })));
+}
+
+// What plain Adopt sends to api/adopt: keep is the stored spelling clicked,
+// remove the duplicate spellings its dialog named; none on the one-click
+// path. A spelling listed after the view loaded therefore survives.
+function plainAdoptParams(rule, cidr, ip, dupes) {
+    return { rule_id: rule, cidrs: cidr, keep: ip, remove: adoptRemoveParam(dupes) };
+}
+
+// The stored form of each address chosen for an adoption, keyed by its
+// canonical form: what the adopt dialog keys each note input by (preview.js
+// noteInputHTML). Read from the view the operator chose from, captured at the
+// click: the view on screen when the preview answers may be another rule's or
+// a later one, where the chosen entry is no longer listed.
+function adoptStoredForms(view, ips) {
+    const out = {};
+    ((view && view.entries) || []).forEach(e => {
+        if ((ips || []).indexOf(e.ip) >= 0 && e.canonical && !(e.canonical in out)) out[e.canonical] = e.ip;
+    });
+    return out;
+}
+
+// Whether the adopt-as-static buttons of rule are held back: a preview of an
+// adoption on that rule is in flight (inFlight, a Set of rule ids). A preview
+// on another rule holds nothing back here.
+function adoptPreviewBusy(inFlight, rule) {
+    return !!(inFlight && rule && inFlight.has(rule));
+}
+
 // The rows the selection walks under a filter, in the table's order: keyed by
 // the stored entry, selectable when it is a candidate for adopt-as-static.
-function entriesSelRows(view, filter) {
-    return filterEntries(view, filter).map(e => ({ key: e.ip, selectable: entryActions(e).adoptNew }));
+// One adoption takes one spelling of an address (the server refuses two):
+// once picked (the selection's keys) holds a spelling, every other spelling
+// of the same address is unselectable, with the reason its box shows.
+function entriesSelRows(view, filter, picked) {
+    const keys = picked || new Set();
+    const taken = new Set();
+    ((view && view.entries) || []).forEach(e => {
+        if (keys.has(e.ip) && e.canonical && entryActions(e).adoptNew) taken.add(e.canonical);
+    });
+    return filterEntries(view, filter).map(e => {
+        const candidate = entryActions(e).adoptNew;
+        if (candidate && !keys.has(e.ip) && e.canonical && taken.has(e.canonical)) {
+            return { key: e.ip, selectable: false, reason: "Another spelling of " + e.canonical + " is selected: an adoption takes one spelling per address" };
+        }
+        return { key: e.ip, selectable: candidate };
+    });
+}
+
+// Keeps one spelling per address in a selection (select all, or a shift
+// range, can pick two): the one adoptDuplicateSpellings keeps, the canonical
+// key when it is picked, otherwise the first picked in the view's order.
+function entriesSelNormalise(sel, view) {
+    const kept = new Map(); // canonical -> the key kept
+    const entries = ((view && view.entries) || []).filter(e => sel.keys.has(e.ip) && e.canonical && entryActions(e).adoptNew);
+    entries.forEach(e => { if (!kept.has(e.canonical)) kept.set(e.canonical, e.ip); });
+    entries.forEach(e => { if (e.ip === e.canonical) kept.set(e.canonical, e.ip); });
+    entries.forEach(e => { if (kept.get(e.canonical) !== e.ip) sel.keys.delete(e.ip); });
+    if (sel.anchor !== null && sel.anchor !== undefined && !sel.keys.has(sel.anchor)) {
+        const a = entries.find(e => e.ip === sel.anchor);
+        if (a) sel.anchor = kept.get(a.canonical);
+    }
+    return sel;
 }
 
 // Every key that can be selected in a view, whatever the filter: what the
@@ -313,7 +379,7 @@ function comesFrom(e) {
 // static says why (not_candidate) in place of the generic line. On a row to
 // review it is drawn in the row's own ink: the secondary grey measures 3.82:1
 // on the dark theme's amber tint, under 4.5.
-function entryRow(e, view, picked, busy) {
+function entryRow(e, view, picked, busy, row) {
     let findings = (e.findings || []).map(f => "<div>" + findingText(f, view) + "</div>").join("");
     if (!e.managed && e.not_candidate) {
         findings += (entryToReview(e) ? "<div>" : '<div class="muted">') +
@@ -322,7 +388,8 @@ function entryRow(e, view, picked, busy) {
         findings = '<div class="muted">Not managed by the plugin, left untouched.</div>';
     }
     const notes = '<div class="entryNotes"><div>' + findings + "</div>" + entryActionButtons(e, busy) + "</div>";
-    const cell = entSelFn("selCellHTML")("entries", e.ip, entryActions(e).adoptNew, picked.has(e.ip), e.ip);
+    const r = row || { selectable: entryActions(e).adoptNew };
+    const cell = entSelFn("selCellHTML")("entries", e.ip, r.selectable, picked.has(e.ip), e.ip, r.reason);
     return "<tr" + (entryToReview(e) ? ' class="toReview"' : "") + ">" + cell + '<td class="mono">' + escapeHTML(e.ip) +
         "</td><td>" + comesFrom(e) + "</td><td>" + notes + "</td></tr>";
 }
@@ -330,7 +397,9 @@ function entryRow(e, view, picked, busy) {
 // The tab's content. opts.filter is the filter chosen (default all);
 // opts.selected the stored entries selected (a Set or an array), of which
 // only those the view still offers count; opts.busy that an adopt-as-static
-// preview is in flight (its buttons drawn disabled). The state notes and the
+// preview is in flight (its buttons drawn disabled); opts.refreshError the
+// message of the last refresh, which failed: the view is the last one read,
+// and a line above it says so. The state notes and the
 // incomplete header stay above the filter and the table, since they qualify
 // every row of it. The selection's bar sits above the table, outside its
 // scroll box, and stays when the filter hides every row, to say so.
@@ -344,6 +413,10 @@ function renderEntries(view, opts) {
     // A server without "state" predates it: analysed was then the only signal.
     const state = view.state || (view.analysed ? "analysed" : "before_first_cycle");
     let html = "";
+    if (opts && opts.refreshError) {
+        html += '<div class="muted entriesStale"><i class="exclamation triangle icon"></i> ' +
+            escapeHTML("The last refresh failed (" + opts.refreshError + "): these are the entries read before.") + "</div>";
+    }
     if (view.incomplete) {
         html += '<div class="muted">' + escapeHTML(incompleteText(view).header) + "</div>";
     }
@@ -358,7 +431,8 @@ function renderEntries(view, opts) {
         html += '<div class="entriesBar"><span class="muted">Every entry Zoraxy holds on this rule.</span>' +
             renderEntriesFilter(entriesFilterCounts(view), filter) + "</div>";
         const shown = filterEntries(view, filter);
-        const rows = entriesSelRows(view, filter);
+        const rows = entriesSelRows(view, filter, picked);
+        const rowOf = new Map(rows.map(r => [r.key, r]));
         const sel = { keys: picked, anchor: null };
         const noRows = entriesSelKeys(view).length === 0;
         const bar = entSelFn("selBarHTML")("entries", picked.size, entSelFn("selHidden")(sel, rows),
@@ -370,19 +444,20 @@ function renderEntries(view, opts) {
             ? '<div class="muted">No entries match this filter.</div>'
             : '<div class="tableScroll"><table class="ui unstackable basic celled compact table entriesTable"><thead><tr>' +
                 '<th class="selCell">' + header + "</th><th>Entry</th><th>Comes from</th><th>Notes</th></tr></thead><tbody>" +
-                shown.map(e => entryRow(e, view, picked, busy)).join("") + "</tbody></table></div>");
+                shown.map(e => entryRow(e, view, picked, busy, rowOf.get(e.ip))).join("") + "</tbody></table></div>");
     }
     return html;
 }
 
 // The English name of a region code, or "" when the runtime does not know it
-// (Intl answers the code itself, or undefined, or throws on an odd code).
+// (Intl answers the code itself, or undefined, or throws on an odd code, or
+// names ZZ, the code for an unknown region, "Unknown Region").
 let regionNames;
 function countryName(cc) {
     try {
         if (regionNames === undefined) regionNames = new Intl.DisplayNames(["en"], {type: "region"});
         const n = regionNames.of(cc);
-        return n && n !== cc ? n : "";
+        return n && n !== cc && n !== "Unknown Region" ? n : "";
     } catch (_) {
         return "";
     }
@@ -390,7 +465,8 @@ function countryName(cc) {
 
 // The rule's countries, in Zoraxy's order, as a wrapping row of items: Fomantic's
 // flag icon (the markup Zoraxy's own access page uses), the code, the English
-// name and the comment. The code reaches a class attribute only as two ASCII
+// name, and the comment on its own line under them, quoted and muted, so it
+// never reads as part of the name. The code reaches a class attribute only as two ASCII
 // letters; anything else is drawn as text, escaped, without an icon.
 function renderCountries(countries) {
     if (!countries || countries.length === 0) return "";
@@ -402,7 +478,7 @@ function renderCountries(countries) {
         return '<span class="countryItem">' + (valid ? '<i class="' + lower + ' flag"></i>' : "") +
             '<strong class="countryCode">' + escapeHTML(raw.toUpperCase()) + "</strong>" +
             (name ? ' <span class="countryName">' + escapeHTML(name) + "</span>" : "") +
-            (c.comment ? ' <span class="muted">' + escapeHTML(c.comment) + "</span>" : "") + "</span>";
+            (c.comment ? '<span class="countryComment muted">“' + escapeHTML(c.comment) + "”</span>" : "") + "</span>";
     });
     return '<div class="countriesBlock"><div class="countriesHead">Countries (' + countries.length + ")</div>" +
         '<div class="countriesRow">' + items.join("") + "</div></div>";
@@ -437,6 +513,14 @@ function renderEntriesLoading() {
     return '<div class="muted">Loading the entries of this rule…</div>';
 }
 
+// What a failed fetch does to the tab: with a view of the rule already drawn,
+// the view stays (renderEntries opts.refreshError says the refresh failed), so
+// a transient error never blanks the table under the operator; with none yet,
+// the error is the tab (renderEntriesError).
+function entriesKeepOnFailure(view) {
+    return !!view;
+}
+
 // A failed fetch is "unknown", never an empty list: an empty table would read
 // as "nothing is whitelisted on this rule".
 function renderEntriesError(message) {
@@ -446,7 +530,8 @@ function renderEntriesError(message) {
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-        renderEntries, renderEntriesError, renderEntriesLoading, entryActions, adoptSelection, adoptDuplicateSpellings, entriesSelRows, entriesSelKeys,
+        renderEntries, renderEntriesError, renderEntriesLoading, entryActions, adoptSelection, adoptDuplicateSpellings, adoptRemoveParam, plainAdoptParams, entriesSelRows, entriesSelNormalise, entriesSelKeys,
         entryToReview, entriesToReviewCount, entriesFilterCounts, filterEntries, entriesRuleFor, entriesFetchOnRender, entriesAnswerApplies,
+        adoptStoredForms, adoptPreviewBusy, entriesKeepOnFailure, countryName,
     };
 }

@@ -42,6 +42,20 @@ function noteEnabled(raw) {
     return classifySource(raw) === "static";
 }
 
+// The note field after the add input changes: raw is the input, shown what
+// the note field holds, aside a note put aside earlier. The field never shows
+// a note Add would not send: when the input stops reading as an address the
+// note is put aside and the field emptied (and disabled); when it reads as one
+// again, the note put aside comes back, unless something was typed meanwhile.
+// So retyping the address does not lose the note, and a hostname never shows
+// one. Returns {enabled, value, aside}.
+function noteFieldAfterInput(raw, shown, aside) {
+    const s = String(shown == null ? "" : shown);
+    const a = String(aside == null ? "" : aside);
+    if (!noteEnabled(raw)) return { enabled: false, value: "", aside: s !== "" ? s : a };
+    return { enabled: true, value: s !== "" ? s : a, aside: "" };
+}
+
 // What Add sends for the input, the note and the page's target ({rule_id} or
 // {template_id}), or null when there is nothing to send. On a rule the change
 // goes straight to its route; on a template it is previewed first (preview:
@@ -69,6 +83,11 @@ function addRequest(value, note, target) {
 // template.
 function attachLabel(pageKind) {
     return pageKind === "template" ? "Include template or provider" : "Attach template or provider";
+}
+
+// The attach menu's line when there is nothing left to offer, in the same verb.
+function attachEmptyLabel(pageKind) {
+    return pageKind === "template" ? "Nothing left to include" : "Nothing left to attach";
 }
 
 // --- the header -----------------------------------------------------------------
@@ -121,13 +140,36 @@ function ruleHeaderSummary(cfg, result, toReview, templates) {
     return summary;
 }
 
+// How many relabelled entries the header's note names; the rest are counted.
+const RELABEL_NAMED = 5;
+
 // The Errors entries of the rule's last result that no source owns, each
 // {text, fault}: an add or a remove Zoraxy refused, a missing template, a
 // cycle, the depth note. A source's own error is on its row instead. The
 // header draws them under its summary, so "N sync errors" and a red dot can
 // be read.
+//
+// The cycle's notes (Notes) follow, as notes. A cycle that relabelled
+// entries (the marker rewritten to name the source that wants the address
+// now) adds a note saying which, beside what the same cycle added and removed
+// (the first RELABEL_NAMED by name, then a count): no fault, the entries
+// never left the whitelist.
 function ruleSyncMessages(result) {
-    return rpUnowned(result);
+    const out = rpUnowned(result);
+    // The cycle's notes: facts worth saying, never a fault.
+    ((result && result.Notes) || []).forEach(n => out.push({ text: String(n), fault: false }));
+    const relabelled = (result && result.Relabelled) || [];
+    if (relabelled.length > 0) {
+        const n = relabelled.length;
+        out.push({
+            text: "Last cycle: " + rpPlural(n, "entry", "entries") + " relabelled to the source that wants " +
+                (n === 1 ? "it" : "them") + " now (" + relabelled.slice(0, RELABEL_NAMED).join(", ") +
+                (n > RELABEL_NAMED ? " and " + (n - RELABEL_NAMED) + " more" : "") + ") · " +
+                ((result.Added || []).length) + " added · " + ((result.Removed || []).length) + " removed",
+            fault: false,
+        });
+    }
+    return out;
 }
 
 // "Access rule" or "Template" above the name, then the summary line (HTML,
@@ -200,6 +242,6 @@ function renderHowto() {
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-        classifySource, noteEnabled, addRequest, attachLabel, ruleHeaderSummary, ruleSyncMessages, renderPageHeading, renderRuleHeading, renderRuleTabs, renderHowto,
+        classifySource, noteEnabled, noteFieldAfterInput, addRequest, attachLabel, attachEmptyLabel, ruleHeaderSummary, ruleSyncMessages, renderPageHeading, renderSyncMessages, renderRuleHeading, renderRuleTabs, renderHowto,
     };
 }

@@ -286,6 +286,9 @@ func sameTemplateContent(a, b TemplateConfig) bool {
 type templateNames struct {
 	taken map[string]bool
 	next  map[string]int
+	// probes counts the suffixed names importedName tried, so a test can
+	// bound the work instead of timing it.
+	probes int
 }
 
 func newTemplateNames(cfg *Config) *templateNames {
@@ -332,6 +335,7 @@ func (n *templateNames) importedName(name string) string {
 		if i > 1 {
 			suffix = fmt.Sprintf(" (imported %d)", i)
 		}
+		n.probes++
 		if c := withImportedSuffix(name, suffix); !n.has(c) {
 			n.next[key] = i + 1
 			return c
@@ -365,6 +369,9 @@ var importedSuffix = regexp.MustCompile(` \(imported( [0-9]+)?\)$`)
 //   - same id, other content: a copy under a new id, named "<name> (imported)"
 //     (copied);
 //   - new id: added under that id, suffixed the same way if its name is taken.
+//
+// Suffixes are given in file order, whatever order the references make the
+// merge in: the first of a name is "(imported)", the next "(imported 2)".
 //
 // An id not in the plugin's own shape is first mapped to a derived one (see
 // deriveTemplateID), and so is every copy's: the same file on the same config
@@ -489,7 +496,8 @@ func OpImportTemplates(file ExportFile, ids []string, report *ImportReport) Op {
 			}
 		}
 		done := map[string]ImportedTemplate{}
-		var path []string // ids being processed, outermost first
+		appended := map[string]int{} // id -> index in next.Templates of a template this import adds
+		var path []string            // ids being processed, outermost first
 		var cycleErr error
 		var process func(id string)
 		process = func(id string) {
@@ -561,20 +569,14 @@ func OpImportTemplates(file ExportFile, ids []string, report *ImportReport) Op {
 				}
 				it.Outcome = "copied"
 				cand.ID = copyID(id)
-				cand.Name = names.importedName(name)
 			} else {
 				it.Outcome = "added"
-				if names.has(name) {
-					cand.Name = names.importedName(name)
-				}
 			}
-			if cand.Name != name {
-				it.NewName = cand.Name
-			}
+			// Named below, in file order: references set the order merged.
 			it.ID = cand.ID
+			appended[cand.ID] = len(next.Templates)
 			next.Templates = append(next.Templates, cand)
 			local[cand.ID] = true
-			names.add(cand.Name)
 			done[id] = it
 		}
 		for _, id := range order {
@@ -585,10 +587,24 @@ func OpImportTemplates(file ExportFile, ids []string, report *ImportReport) Op {
 		if cycleErr != nil {
 			return cycleErr
 		}
+		// Names, in file order, so the first file template of a name gets
+		// "(imported)" and the next "(imported 2)", as the report lists them.
+		// A copy is always suffixed; an added template only when its name is
+		// taken, by the config or by one named before it.
 		for _, id := range order {
-			if it, ok := done[id]; ok {
-				report.Templates = append(report.Templates, it)
+			it, ok := done[id]
+			if !ok {
+				continue
 			}
+			if i, mine := appended[it.ID]; mine {
+				name := next.Templates[i].Name
+				if it.Outcome == "copied" || names.has(name) {
+					it.NewName = names.importedName(name)
+					next.Templates[i].Name = it.NewName
+				}
+				names.add(next.Templates[i].Name)
+			}
+			report.Templates = append(report.Templates, it)
 		}
 		return nil
 	})

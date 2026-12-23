@@ -3,10 +3,13 @@
 /* Export and import, with the plugin installed in a real Zoraxy. The file is
  * fetched from api/export as the panel's download fetches it, and sent back
  * through the panel's two import routes: preview first, then the confirmation
- * under the revision and the file hash the preview answered.
+ * under the revision and the two hashes (file, choices) the preview answered.
  *
- * The tests share one instance and run in order: each starts from the
- * whitelists and the config the previous one left.
+ * The tests share one instance, and each starts from what before() built:
+ * the file is downloaded by the test that needs it (exportFile), not handed on
+ * by the one before, and what a test changes it puts back or leaves where no
+ * other reads it (test 2 leaves an "Office (imported)" copy that nothing else
+ * looks at, and the settings as they were). Any one can run alone, and in any order.
  */
 
 const { test, before, after } = require("node:test");
@@ -29,7 +32,6 @@ const answers = { [OFFICE_FQDN]: "10.61.1.1", [CORE_FQDN]: "10.61.2.2", [OWN_FQD
 let dns = null;
 let zx = null;
 let A = null; // the access rule the tests work on
-let fileText = null; // the scope-all export, as downloaded
 const k = kit(() => zx);
 
 before(async () => {
@@ -67,10 +69,20 @@ after(async () => {
 const sorted = list => [...list].sort((a, b) => (a.IP + a.Comment).localeCompare(b.IP + b.Comment));
 const ruleState = async ruleID => (await k.state()).rules.find(r => r.rule_id === ruleID);
 
+// exportFile downloads the scope-all export as the panel's download does, and
+// checks the headers the panel relies on.
+async function exportFile() {
+    const resp = await zx.pluginGet(PLUGIN_ID, "/api/export?scope=all", { raw: true });
+    assert.strictEqual(resp.status, 200);
+    assert.match(resp.headers.get("content-disposition") || "",
+        /^attachment; filename="fqdn-sync-all-config-\d{4}-\d{2}-\d{2}-\d{4}\.json"$/);
+    return resp.text();
+}
+
 const importPreview = params => k.post("/api/import/preview", params);
 async function importApply(params) {
     const p = await importPreview(params);
-    const res = await k.post("/api/import", { ...params, revision: p.revision, file_hash: p.file_hash });
+    const res = await k.post("/api/import", { ...params, revision: p.revision, file_hash: p.file_hash, params_hash: p.params_hash });
     return { preview: p, res };
 }
 
@@ -83,11 +95,7 @@ test("export, delete a template and the rule's sources, import the rule back: th
         assert.deepStrictEqual(find(original, ip).map(e => e.Comment), [comment], `${ip} not on the rule before the export`);
     }
 
-    const resp = await zx.pluginGet(PLUGIN_ID, "/api/export?scope=all", { raw: true });
-    assert.strictEqual(resp.status, 200);
-    assert.match(resp.headers.get("content-disposition") || "",
-        /^attachment; filename="fqdn-sync-all-config-\d{4}-\d{2}-\d{2}-\d{4}\.json"$/);
-    fileText = await resp.text();
+    const fileText = await exportFile();
     const file = JSON.parse(fileText);
     assert.strictEqual(file.format, "fqdn-whitelist-sync-export");
     assert.strictEqual(file.version, 1);
@@ -95,7 +103,10 @@ test("export, delete a template and the rule's sources, import the rule back: th
     assert.ok(file.settings, "a scope-all file carries no settings");
     const fileRule = file.rules.find(r => r.rule_id === A);
     assert.strictEqual(fileRule.name, "e2e-io-A", "the file does not label the rule with its Zoraxy name");
-    assert.deepStrictEqual(file.templates.map(t => t.id).sort(), [CORE, OFFICE].sort());
+    // Exactly these two, once the "(imported)" copy test 2 leaves is set
+    // aside: it is in the file when that test ran first.
+    const fileIDs = file.templates.filter(t => !/ \(imported\)$/.test(t.name)).map(t => t.id).sort();
+    assert.deepStrictEqual(fileIDs, [CORE, OFFICE].sort(), "the file's templates are not the two set up");
 
     // Delete in the plugin: the template (detached first, or the delete is
     // refused) and the rule's own sources.
@@ -126,6 +137,7 @@ test("export, delete a template and the rule's sources, import the rule back: th
 });
 
 test("importing the same file twice is identical everywhere, and a conflicting template comes in as a copy", opts, async () => {
+    const fileText = await exportFile();
     const listing = sorted(await zx.whitelist(A));
     // The file says 15; move the config off it, so an import that applied
     // the file's settings would show.
@@ -191,6 +203,7 @@ test("importing the same file twice is identical everywhere, and a conflicting t
 });
 
 test("a file changed between preview and confirmation answers 409", opts, async () => {
+    const fileText = await exportFile();
     const params = { file: fileText, scope: "rule", from_rule: A, rule_id: A };
     const listing = sorted(await zx.whitelist(A));
     const p = await importPreview(params);
@@ -198,12 +211,30 @@ test("a file changed between preview and confirmation answers 409", opts, async 
     other.rules.find(r => r.rule_id === A).fqdns.push("late.io.test");
 
     await assert.rejects(
-        k.post("/api/import", { ...params, file: JSON.stringify(other), revision: p.revision, file_hash: p.file_hash }),
+        k.post("/api/import", { ...params, file: JSON.stringify(other), revision: p.revision, file_hash: p.file_hash, params_hash: p.params_hash }),
         /HTTP 409: .*the file changed since the preview — review it again/);
     // The revision was still current: the refusal is the hash's.
     const st = await k.state();
     assert.strictEqual(st.revision, p.revision, "something was saved");
     assert.ok(!(await ruleState(A)).fqdns.includes("late.io.test"), "the changed file reached the rule");
+    await k.cycle();
+    assert.deepStrictEqual(sorted(await zx.whitelist(A)), listing, "a refused import moved the whitelist");
+});
+
+test("choices changed between preview and confirmation answer 409", opts, async () => {
+    const fileText = await exportFile();
+    const params = { file: fileText, scope: "rule", from_rule: A, rule_id: A };
+    const listing = sorted(await zx.whitelist(A));
+    const p = await importPreview(params);
+    const hashes = { revision: p.revision, file_hash: p.file_hash, params_hash: p.params_hash };
+    // The same file and revision, other choices: the settings ticked, the
+    // whole-templates scope, another rule as the target.
+    for (const other of [{ ...params, with_settings: "1" }, { file: fileText, scope: "templates" }, { ...params, rule_id: "default" }]) {
+        await assert.rejects(k.post("/api/import", { ...other, ...hashes }),
+            /HTTP 409: .*the choices changed since the preview — review it again/, JSON.stringify(Object.keys(other)));
+    }
+    const st = await k.state();
+    assert.strictEqual(st.revision, p.revision, "something was saved");
     await k.cycle();
     assert.deepStrictEqual(sorted(await zx.whitelist(A)), listing, "a refused import moved the whitelist");
 });

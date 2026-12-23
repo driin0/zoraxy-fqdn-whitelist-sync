@@ -135,16 +135,11 @@ function fqdnStatus(fqdn, res) {
     };
 }
 
-// A week of staleness turns the row red. Orange says "degraded but holding",
-// which is true for hours or days; past that it is an authorisation nobody has
-// checked, and it should stop looking survivable. The state stays "stale":
-// the colour is the row's, the vocabulary is the sidebar's and the header's.
-const STALE_ALARM_MS = 7 * 24 * 60 * 60 * 1000;
-
 // The status of a provider: {state, cls, label, note, addrs, name}. available
-// is /api/state's provider registry, for the name before a result has one; now
-// is a timestamp in ms (the stale alarm).
-function providerStatus(id, res, available, now) {
+// is /api/state's provider registry, for the name before a result has one.
+// A stale provider is amber however long it has been stale: the row says
+// what the dot and the header say, and the label carries the age (stale_for).
+function providerStatus(id, res, available) {
     const status = ((res && res.Providers) || []).find(p => p.id === id);
     const prefixes = (status && status.prefixes) || [];
     const name = (status && status.name) || srcProviderName(id, available);
@@ -171,15 +166,12 @@ function providerStatus(id, res, available, now) {
         // last_success empty is not "just refreshed": the provider cache is not
         // persisted across restarts, so these prefixes were carried forward
         // from what the whitelist already owned, never confirmed by this run.
-        // That is the most stale a provider can be, so it reads as maximally
-        // aged and says so.
+        // That is the most stale a provider can be, and the label says so.
         const confirmed = !!status.last_success;
-        const at = now === undefined ? Date.now() : now;
-        const age = confirmed ? at - new Date(status.last_success).getTime() : Infinity;
         const ageText = confirmed
             ? (status.stale_for ? " — " + srcEsc(status.stale_for) : "")
             : " — not confirmed since the plugin started";
-        return out("stale", age > STALE_ALARM_MS ? "status-stale-long" : "status-stale",
+        return out("stale", "status-stale",
             statusLabel("hourglass half", "stale") + ageText,
             '<div class="graceNote">Cannot refresh the list (' + srcEsc(status.error) +
             ") — the ranges it holds stay authorised.</div>");
@@ -197,9 +189,9 @@ function staticRowStatus(s, res) {
 }
 
 // The status of a source {kind, value, note}.
-function sourceStatus(src, res, available, now) {
+function sourceStatus(src, res, available) {
     if (src.kind === "fqdn") return fqdnStatus(src.value, res);
-    if (src.kind === "provider") return providerStatus(src.value, res, available, now);
+    if (src.kind === "provider") return providerStatus(src.value, res, available);
     return staticRowStatus({ cidr: src.value, note: src.note }, res);
 }
 
@@ -231,13 +223,13 @@ function effectiveSources(cfg, templates) {
 // addresses they hold; and the worst of their states (nav.js's order), null
 // for a template with no sources. A reference to a template that no longer
 // exists is an error of its own: the row is how it is detached.
-function templateRowModel(id, templates, res, available, now) {
+function templateRowModel(id, templates, res, available) {
     const t = srcTemplateById(templates, id);
     if (!t) return { kind: "template", value: id, name: "unknown template " + id, missing: true, sources: [], addresses: 0, state: "error" };
     const sources = srcReachable([id], templates).map(s => {
         // A source a nested template brings says which one.
         const via = s.via !== id ? srcTemplateById(templates, s.via) : null;
-        return { src: s, status: sourceStatus(s, res, available, now), viaName: via ? via.name : null };
+        return { src: s, status: sourceStatus(s, res, available), viaName: via ? via.name : null };
     });
     const addrs = new Set();
     sources.forEach(r => r.status.addrs.forEach(a => addrs.add(a)));
@@ -253,16 +245,16 @@ function templateRowModel(id, templates, res, available, now) {
 // A template row also says whether it brings one of the rule's own sources
 // (absorbable: its ⋯ offers to remove them here), and an own source whether
 // the rule reaches a template to move it into (canMove).
-function sourcesTableModel(cfg, res, templates, available, now) {
+function sourcesTableModel(cfg, res, templates, available) {
     const c = cfg || {};
     const rows = (c.templates || []).map(id => {
-        const row = templateRowModel(id, templates, res, available, now);
+        const row = templateRowModel(id, templates, res, available);
         row.absorbable = !row.missing && ownDuplicateCount(c, id, templates) > 0;
         return row;
     });
     const canMove = srcReachedBy(c, templates, null).length > 0;
     const own = (kind, value, note) => {
-        const status = sourceStatus({ kind: kind, value: value, note: note }, res, available, now);
+        const status = sourceStatus({ kind: kind, value: value, note: note }, res, available);
         rows.push({ kind: kind, value: value, note: note || "", name: kind === "provider" ? status.name : value, status: status, state: status.state, canMove: canMove });
     };
     (c.fqdns || []).forEach(f => own("fqdn", f, ""));
@@ -408,9 +400,24 @@ function noteEditorHTML(cidr, note) {
         "</span>";
 }
 
-// What a key does in the note input: Enter saves, Escape cancels.
-function noteEditorKey(key) {
+// What a key does in the note input: Enter saves, Escape cancels; neither
+// while an IME composition is open (composing, html.js keyComposing), where
+// the key belongs to the composition.
+function noteEditorKey(key, composing) {
+    if (composing) return "";
     return key === "Enter" ? "save" : key === "Escape" ? "cancel" : "";
+}
+
+// The note editor after a route change: kept only on its own page (the rule
+// it was opened on, either tab, or the template), cleared on any other. With
+// no route yet it is left as it is.
+function noteEditingAfterRoute(editing, route) {
+    if (!editing) return null;
+    if (!route) return editing;
+    const here = route.kind === "template"
+        ? !!editing.template && editing.template === route.id
+        : route.kind === "rule" && !editing.template && !!editing.rule && editing.rule === route.id;
+    return here ? editing : null;
 }
 
 // Whether the poll must leave a sources table alone: a row menu is open, or a
@@ -569,7 +576,7 @@ if (typeof module !== "undefined" && module.exports) {
         templateRowModel, sourcesTableModel, renderSourcesTable, renderStaticRow,
         sourceSelKey, sourceSelName, sourceSelRows, sourcesSelActions,
         selectedSources, ownDuplicateCount, NO_MOVE_TARGET, REMOVE_LINE_ONE, REMOVE_LINE_MANY,
-        rowActions, noteEditorHTML, noteEditorKey, tableBusy, rowMenuItemsHTML, rowMenuPick, rowDialog, rowMenuHTML,
+        rowActions, noteEditorHTML, noteEditorKey, noteEditingAfterRoute, tableBusy, rowMenuItemsHTML, rowMenuPick, rowDialog, rowMenuHTML,
         SOURCE_ICON, SOURCE_NOUN,
     };
 }

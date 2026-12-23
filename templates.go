@@ -31,6 +31,11 @@ type Op func(next *Config) error
 // T2 → T3 → T4 is the deepest accepted.
 const MaxTemplateDepth = 4
 
+// MaxTemplates bounds the templates in the config. An import file is capped
+// on its own (MaxImportTemplates); this bounds what a series of imports,
+// copies and new templates can build, and so what every graph check walks.
+const MaxTemplates = 2000
+
 // MaxTemplateNameChars bounds a template name, counted in characters.
 const MaxTemplateNameChars = 60
 
@@ -162,15 +167,22 @@ func validateTemplateName(cfg *Config, name, selfID string) (string, error) {
 // graphChecked runs op, then refuses it if the template graph has a problem it
 // did not have before. Problems already present (a hand edit loaded as is)
 // are left to the runtime, so an edit that repairs one of several is not
-// blocked by the others.
+// blocked by the others. It also refuses an op that leaves more templates
+// than it found once the config is past MaxTemplates: every op that adds a
+// template runs here. A config already past it (a hand edit) can still be
+// edited, never grown.
 func graphChecked(op Op) Op {
 	return func(next *Config) error {
 		before := map[string]bool{}
 		for _, p := range templateGraphProblems(next) {
 			before[p.key] = true
 		}
+		count := len(next.Templates)
 		if err := op(next); err != nil {
 			return err
+		}
+		if n := len(next.Templates); n > count && n > MaxTemplates {
+			return fmt.Errorf("the config is limited to %d templates: delete one before adding another", MaxTemplates)
 		}
 		for _, p := range templateGraphProblems(next) {
 			if !before[p.key] {
@@ -196,6 +208,15 @@ func OpCreateTemplate(name string) (Op, string) {
 	return createTemplateAs(name, id), id
 }
 
+// claimTemplateID refuses an id a template already holds: ids are chosen up
+// front, so a collision means "try again".
+func claimTemplateID(cfg *Config, id string) error {
+	if templateIndex(cfg, id) >= 0 {
+		return fmt.Errorf("template id %q already in use: try again", id)
+	}
+	return nil
+}
+
 // createTemplateAs is OpCreateTemplate with the id chosen by the caller, for
 // an Op that creates a template as one of its steps.
 func createTemplateAs(name, id string) Op {
@@ -204,8 +225,8 @@ func createTemplateAs(name, id string) Op {
 		if err != nil {
 			return err
 		}
-		if templateIndex(next, id) >= 0 {
-			return fmt.Errorf("template id %q already in use: try again", id)
+		if err := claimTemplateID(next, id); err != nil {
+			return err
 		}
 		next.Templates = append(next.Templates, TemplateConfig{ID: id, Name: clean})
 		return nil
@@ -230,7 +251,12 @@ func OpRenameTemplate(id, name string) Op {
 // OpDeleteTemplate refuses while any rule or template references id, listing
 // them: deleting would silently drop sources from every one of them.
 func OpDeleteTemplate(id string) Op {
-	return graphChecked(func(next *Config) error {
+	return graphChecked(deleteTemplate(id))
+}
+
+// deleteTemplate is OpDeleteTemplate without the graph check.
+func deleteTemplate(id string) Op {
+	return func(next *Config) error {
 		i := templateIndex(next, id)
 		if i < 0 {
 			return fmt.Errorf("template %q not found", id)
@@ -251,7 +277,7 @@ func OpDeleteTemplate(id string) Op {
 		}
 		next.Templates = append(next.Templates[:i:i], next.Templates[i+1:]...)
 		return nil
-	})
+	}
 }
 
 func OpAttachTemplate(t Target, id string) Op {
@@ -274,7 +300,12 @@ func OpAttachTemplate(t Target, id string) Op {
 // OpDetachTemplate also removes a reference to an id no template has, which
 // is how a hand-edited dangling reference is repaired.
 func OpDetachTemplate(t Target, id string) Op {
-	return graphChecked(func(next *Config) error {
+	return graphChecked(detachTemplate(t, id))
+}
+
+// detachTemplate is OpDetachTemplate without the graph check.
+func detachTemplate(t Target, id string) Op {
+	return func(next *Config) error {
 		refs, err := sourcesOf(next, t, false)
 		if err != nil {
 			return err
@@ -285,7 +316,7 @@ func OpDetachTemplate(t Target, id string) Op {
 		}
 		*refs.Templates = kept
 		return nil
-	})
+	}
 }
 
 func OpAddFQDN(t Target, fqdn string) Op {
@@ -383,7 +414,7 @@ func OpAddStatic(t Target, raw, note string) (Op, string) {
 			return fmt.Errorf("static %s overlaps unroutable_cidrs: refused", canonical)
 		}
 		for _, existing := range *refs.Static {
-			if canonicalEntry(existing.CIDR) == canonical {
+			if staticKey(existing.CIDR) == canonical {
 				return fmt.Errorf("static %s already present in %s", canonical, refs.Label)
 			}
 		}

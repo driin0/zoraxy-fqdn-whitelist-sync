@@ -3,14 +3,20 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 )
 
 // fileChangedMessage is what a 409 says when the file confirmed is not the
 // one previewed: the operator picked another in the browser.
 const fileChangedMessage = "the file changed since the preview — review it again"
+
+// choicesChangedMessage is what a 409 says when the choices confirmed (scope,
+// source rule, target, settings, pick) are not the ones previewed.
+const choicesChangedMessage = "the choices changed since the preview — review it again"
 
 // importBodyLimit bounds an import request: the file plus room for the other
 // fields. A larger body is refused before it is read whole.
@@ -23,6 +29,34 @@ var errHashRequired = errors.New("file_hash is required: preview the import firs
 // fileHash is the hex sha256 of the exact bytes previewed.
 func fileHash(file string) string {
 	sum := sha256.Sum256([]byte(file))
+	return hex.EncodeToString(sum[:])
+}
+
+// errParamsHashRequired is what a confirmation answers without the hash of
+// the choices its preview analysed.
+var errParamsHashRequired = errors.New("params_hash is required: preview the import first")
+
+// importChoiceFields are the form fields that choose what an import does. A
+// single-valued choice counts by its value, empty and absent alike; a pick
+// list counts by its presence too, since an absent one means "everything".
+var importChoiceFields = []string{"scope", "from_rule", "rule_id", "template_id", "with_settings"}
+var importPickFields = []string{"templates", "fqdns", "providers", "statics"}
+
+// importParamsHash is the hex sha256 of the file's hash and every choice the
+// form makes, as the server reads them: the preview answers it, and the
+// confirmation must carry the same, so what is saved is what was previewed.
+func importParamsHash(form url.Values) string {
+	choices := map[string][]string{"file_hash": {fileHash(form.Get("file"))}}
+	for _, k := range importChoiceFields {
+		choices[k] = []string{form.Get(k)}
+	}
+	for _, k := range importPickFields {
+		if v, ok := form[k]; ok {
+			choices["pick:"+k] = v
+		}
+	}
+	b, _ := json.Marshal(choices) // map keys are sorted: one encoding per form
+	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
 
@@ -120,12 +154,14 @@ func (a *APIServer) handleImportPreview(w http.ResponseWriter, r *http.Request) 
 	}
 	p.Import = report
 	p.FileHash = fileHash(r.FormValue("file"))
+	p.ParamsHash = importParamsHash(r.Form)
 	writeJSON(w, http.StatusOK, p)
 }
 
 // handleImport saves an import the operator previewed: the revision must
-// still be current and the file must be the one previewed, byte for byte. The
-// hash is checked before anything that could save.
+// still be current, the file must be the one previewed, byte for byte, and
+// the choices the ones previewed (params_hash). The hashes are checked before
+// anything that could save, the file's first.
 func (a *APIServer) handleImport(w http.ResponseWriter, r *http.Request) {
 	if !readImportForm(w, r) {
 		return
@@ -142,6 +178,15 @@ func (a *APIServer) handleImport(w http.ResponseWriter, r *http.Request) {
 	}
 	if hash != fileHash(r.FormValue("file")) {
 		writeErr(w, http.StatusConflict, fileChangedMessage)
+		return
+	}
+	params := r.FormValue("params_hash")
+	if params == "" {
+		writeErr(w, http.StatusBadRequest, errParamsHashRequired.Error())
+		return
+	}
+	if params != importParamsHash(r.Form) {
+		writeErr(w, http.StatusConflict, choicesChangedMessage)
 		return
 	}
 	op, _, err := a.importOf(r)

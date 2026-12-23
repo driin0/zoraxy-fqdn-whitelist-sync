@@ -77,6 +77,16 @@ function ioDownload(url, win) {
     }
 }
 
+// A refused export is said in the panel: a download through the parent
+// document would only show a failed file there. get (apiGet) asks the same
+// route with check=1, answered in JSON; download (ioDownload) runs only when
+// the export would be given, report gets the server's refusal.
+function exportChecked(url, get, download, report) {
+    get(url + "&check=1", function () { download(url); }, function (err) {
+        if (err) report(err);
+    });
+}
+
 // --- import: the file -----------------------------------------------------------
 
 // The server refuses a larger body; the panel refuses the file before it is
@@ -126,10 +136,12 @@ function importParams(st) {
     return p;
 }
 
-// The confirmation sends the preview's parameters with its revision and the
-// hash of the file it analysed. The panel never computes the hash.
+// The confirmation sends the preview's parameters with its revision, the
+// hash of the file it analysed and the hash of the choices it was taken with
+// (a confirmation with other choices is refused). The panel never computes
+// either hash.
 function importConfirmParams(params, preview) {
-    return Object.assign({}, params, { revision: preview.revision, file_hash: preview.file_hash });
+    return Object.assign({}, params, { revision: preview.revision, file_hash: preview.file_hash, params_hash: preview.params_hash });
 }
 
 // The form, as multipart: every field a string, the file's text last. FD is
@@ -267,7 +279,7 @@ function importEffectSummary(preview, ruleName) {
         const after = r.entries_after == null ? 0 : r.entries_after;
         const name = (ruleName && ruleName(r.rule_id)) || r.rule_id;
         return name + ": +" + added + (added === 1 ? " address" : " addresses") + ", " +
-            (removed === 0 ? "none removed" : removed + " removed") + ", " + (after - added + removed) + " → " + after + " entries";
+            (removed === 0 ? "none removed" : removed + " removed") + ", " + (after - added + removed + (r.pending_removals || []).length) + " → " + after + " entries";
     }).join("; ");
 }
 
@@ -493,7 +505,7 @@ function fileRuleTemplates(text, ruleId) {
 
 if (ioNode) {
     module.exports = {
-        exportURL, exportRuleRequest, exportRuleChoices, ioDownload,
+        exportURL, exportRuleRequest, exportRuleChoices, ioDownload, exportChecked,
         IMPORT_MAX_BYTES, importFileRefusal, readImportInfo, importSettingsEnabled, importParams, importConfirmParams,
         importFormData, importChanges, renderImportReport, importEffectSummary,
         importPick, importPreviewStart, importPreviewAnswer, importPickChanged, importPickAnswer,

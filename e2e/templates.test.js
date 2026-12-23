@@ -212,6 +212,37 @@ test("release restores the original comment and the entry stays", opts, async ()
         "a released entry was revoked with the template");
 });
 
+// The attach dialog lists the duplicate spellings its adoptions remove (the
+// preview's adoptable duplicates) and sends them back with the spelling kept:
+// one listed after the preview survives with its comment, and so does a
+// listed one whose comment changed since. On a rule of its own.
+test("attaching with adoption removes only the duplicate spellings the dialog listed", opts, async () => {
+    const rule = await zx.createAccessRule("e2e-attach-dupes");
+    const CANONICAL = "fd00:40::50/128", NAMED = "FD00:40::50/128", EDITED = "fd00:40:0::50/128", LATE = "fd00:40:0:0::50/128";
+    await zx.addIP(CANONICAL, "canonical", rule);
+    await zx.addIP(NAMED, "named", rule);
+    await zx.addIP(EDITED, "as shown", rule);
+    const tpl = await createTemplate("Attach dupes");
+    await templateSource("add", tpl, "static", CANONICAL);
+    const p = await k.preview({ op: "attach", rule_id: rule, id: tpl });
+    const [a] = diffFor(p, rule).adoptable;
+    assert.deepStrictEqual([a.cidr, a.stored, a.duplicates.map(d => [d.ip, d.comment]).sort()],
+        [CANONICAL, CANONICAL, [[NAMED, "named"], [EDITED, "as shown"]].sort()], JSON.stringify(a));
+    // After the dialog was drawn: a new spelling, and another comment.
+    await zx.addIP(LATE, "late", rule);
+    await zx.addIP(EDITED, "edited since", rule);
+
+    const res = await k.post("/api/adopt", { rule_id: rule, cidrs: CANONICAL, attach_template: tpl, revision: p.revision,
+        keep: a.stored, remove: JSON.stringify(a.duplicates) });
+    const [o] = (await k.waitJob(res.job)).outcomes;
+    assert.strictEqual(o.result, "done", JSON.stringify(o));
+    assert.match(o.detail, /removed duplicate spelling FD00:40::50\/128/, o.detail);
+    assert.match(o.detail, /the duplicate spelling fd00:40:0::50\/128 is still listed: its comment changed since the dialog/, o.detail);
+    assert.match(o.detail, /the duplicate spelling fd00:40:0:0::50\/128 is still listed: the adoption did not name it/, o.detail);
+    const left = (await zx.whitelist(rule)).filter(e => [CANONICAL, NAMED, EDITED, LATE].includes(e.IP)).map(e => [e.IP, e.Comment]).sort();
+    assert.deepStrictEqual(left, [[CANONICAL, `${STATIC_MARKER} canonical`], [EDITED, "edited since"], [LATE, "late"]].sort(), JSON.stringify(left));
+});
+
 // ---- the grace fix ------------------------------------------------------------
 
 // The office IP was a static first, so its entry carries the static marker;

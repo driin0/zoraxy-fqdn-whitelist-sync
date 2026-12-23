@@ -56,6 +56,10 @@ function syncRoute() {
     currentRoute = route;
     if ((route.kind === "rule" || route.kind === "template") && route.id !== null) lastVisited[route.kind] = route.id;
     renamingTemplate = renamingAfterRoute(renamingTemplate, route);
+    // A note being edited ends with its page (app.js noteEditing), and so
+    // does the note the add box put aside (app.js sourceNoteAside).
+    noteEditing = noteEditingAfterRoute(noteEditing, route);
+    if (changed) sourceNoteAside = "";
     if (route.kind === "rule") {
         currentRule = route.id;
         currentTemplate = null;
@@ -68,7 +72,9 @@ function syncRoute() {
     // of a rule's page or of a template's (the add box is common to both).
     const empty = (route.kind === "rule" || route.kind === "template") && route.id === null;
     $("#pageMain").toggle(!empty && (route.kind === "rule" || route.kind === "template"));
-    $("#pageEmpty").toggle(empty).text(route.kind === "template" ? "No templates yet" : "No rules yet");
+    // Before the first state answer an empty section is not known to be
+    // empty: the page says it is loading (nav.js emptyPageText).
+    $("#pageEmpty").toggle(empty).text(emptyPageText(route, !!stateCache));
     $("#pageSettings").toggle(route.kind === "settings");
     $("#pageIO").toggle(route.kind === "io");
     $(".ruleOnly").toggle(route.kind === "rule" && !empty);

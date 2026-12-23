@@ -51,16 +51,22 @@ after(async () => {
 
 const comments = async (ruleID, ip) => find(await zx.whitelist(ruleID), ip).map(e => e.Comment);
 const ruleState = async ruleID => (await k.state()).rules.find(r => r.rule_id === ruleID);
+// The server's order is not what these tests are about (it is pinned by the
+// Go tests): lists are compared sorted, so a different order is not a failure.
+const byCIDR = (a, b) => (a.cidr < b.cidr ? -1 : a.cidr > b.cidr ? 1 : 0);
 const viewEntry = async (ruleID, ip) => (await k.view(ruleID)).entries.find(e => e.ip === ip);
 
 // adoptManual previews and confirms, as the dialog does, and waits for the
 // adopt job the confirmation queued.
-async function adoptManual(ruleID, cidrs, notes = null) {
+// remove is what the panel's dialog listed as duplicate spellings, {ip,
+// comment} each; between: what happens after the preview, before Adopt.
+async function adoptManual(ruleID, cidrs, notes = null, remove = [], between = null) {
     const params = { rule_id: ruleID, cidrs: cidrs.join(",") };
     if (notes) params.notes = JSON.stringify(notes);
     const p = await k.preview({ op: "adopt_manual", ...params });
     assert.ok(p.entries, "the preview carries no entries fingerprint: " + JSON.stringify(p));
-    const res = await k.post("/api/adopt-manual", { ...params, revision: p.revision, entries: p.entries });
+    if (between) await between();
+    const res = await k.post("/api/adopt-manual", { ...params, revision: p.revision, entries: p.entries, remove: JSON.stringify(remove) });
     assert.strictEqual(res.ok, true, JSON.stringify(res));
     assert.ok(res.job, "the confirmation queued no job: " + JSON.stringify(res));
     return { preview: p, job: await k.waitJob(res.job) };
@@ -83,7 +89,7 @@ test("plain manual entries are adopted as statics of the rule; the wildcard is n
     assert.strictEqual(wild.not_candidate, "not an address or CIDR");
 
     const { preview, job } = await adoptManual(rule, ["10.40.0.9/32", "10.40.0.0/24"]);
-    assert.deepStrictEqual(preview.copy.added.static.map(s => [s.cidr, s.note]),
+    assert.deepStrictEqual([...preview.copy.added.static].sort(byCIDR).map(s => [s.cidr, s.note]),
         [["10.40.0.0/24", "lan"], ["10.40.0.9/32", "Mario & Co"]],
         "the preview does not announce the statics with their unescaped notes: " + JSON.stringify(preview.copy));
     assert.deepStrictEqual(job.outcomes.map(o => [o.cidr, o.result]).sort(),
@@ -94,7 +100,7 @@ test("plain manual entries are adopted as statics of the rule; the wildcard is n
     assert.deepStrictEqual(await comments(rule, "10.40.0.0/24"), [`${STATIC_MARKER} lan`]);
     assert.deepStrictEqual(await comments(rule, "192.168.1.*"), [""], "the wildcard was touched");
     // The statics are the rule's own, their notes unescaped.
-    assert.deepStrictEqual((await ruleState(rule)).static,
+    assert.deepStrictEqual([...(await ruleState(rule)).static].sort(byCIDR),
         [{ cidr: "10.40.0.0/24", note: "lan" }, { cidr: "10.40.0.9/32", note: "Mario & Co" }]);
     const v = await viewEntry(rule, "10.40.0.9/32");
     assert.strictEqual(v.managed, true);
@@ -149,8 +155,14 @@ test("two spellings of one address: adopting leaves one plugin entry and reports
     for (const ip of ["10.40.0.7", "10.40.0.7/32"]) {
         assert.strictEqual((await viewEntry(rule, ip)).static_candidate, true, `${ip} is not offered`);
     }
+    // Both spellings in one adoption are refused, naming them: adopting one
+    // removes the other.
+    await assert.rejects(
+        k.preview({ op: "adopt_manual", rule_id: rule, cidrs: "10.40.0.7,10.40.0.7/32" }),
+        /HTTP 400: .*10\.40\.0\.7 and 10\.40\.0\.7\/32 are two spellings of one address/);
 
-    const { job } = await adoptManual(rule, ["10.40.0.7"]);
+    // The dialog lists the other spelling, the one the job removes.
+    const { job } = await adoptManual(rule, ["10.40.0.7"], null, [{ ip: "10.40.0.7", comment: "front" }]);
     assert.strictEqual(job.outcomes.length, 1, JSON.stringify(job));
     const [o] = job.outcomes;
     assert.strictEqual(o.cidr, "10.40.0.7/32");
@@ -190,6 +202,19 @@ test("an entry whose key another source owns is not offered, and adopting it is 
         k.preview({ op: "adopt_manual", rule_id: rule, cidrs: "10.40.0.8" }),
         new RegExp(`HTTP 400: .*10\\.40\\.0\\.8: already authorised by ${OWNED_FQDN.replace(/\./g, "\\.")}`));
     assert.deepStrictEqual(await comments(rule, "10.40.0.8"), ["mine"]);
+
+    // The confirmation is refused too, not only the preview: a client that
+    // skipped the preview (or took it before the FQDN claimed the address)
+    // gets the 409 of an entry that changed, and nothing is saved or queued.
+    const revision = (await k.state()).revision;
+    await assert.rejects(
+        k.post("/api/adopt-manual", { rule_id: rule, cidrs: "10.40.0.8", revision, entries: "0000" }),
+        /HTTP 409: .*the rule's entries changed since the preview — review it again/);
+    assert.strictEqual((await k.state()).revision, revision, "the refused confirmation saved");
+    assert.ok(!(await ruleState(rule)).static.some(s => s.cidr === "10.40.0.8/32"), "the refused static was saved");
+    await k.cycle();
+    assert.deepStrictEqual(await comments(rule, "10.40.0.8"), ["mine"], "the refused confirmation touched the entry");
+    assert.deepStrictEqual(await comments(rule, "10.40.0.8/32"), [`fqdn-sync:${OWNED_FQDN}`]);
 });
 
 // Plain Adopt on an address already a static of the rule: the job also
@@ -205,7 +230,10 @@ test("plain Adopt of a static's manual entry removes a duplicate spelling and re
         assert.strictEqual(e.adoptable, true, `${ip} is not offered for plain Adopt: ` + JSON.stringify(e));
     }
 
-    const res = await k.post("/api/adopt", { rule_id: rule, cidrs: "10.40.0.20/32", keep: "10.40.0.20" });
+    // As the panel sends it: the dialog named the other spelling, with the
+    // comment it showed (remove).
+    const res = await k.post("/api/adopt", { rule_id: rule, cidrs: "10.40.0.20/32", keep: "10.40.0.20",
+        remove: JSON.stringify([{ ip: "10.40.0.20", comment: "front" }]) });
     const job = await k.waitJob(res.job);
     assert.strictEqual(job.outcomes.length, 1, JSON.stringify(job));
     const [o] = job.outcomes;
@@ -235,7 +263,8 @@ test("plain Adopt without the canonical key keeps the spelling clicked", opts, a
         assert.strictEqual((await viewEntry(rule, ip)).adoptable, true, `${ip} is not offered for plain Adopt`);
     }
 
-    const res = await k.post("/api/adopt", { rule_id: rule, cidrs: "fd00:40::21/128", keep: "fd00:40:0::21/128" });
+    const res = await k.post("/api/adopt", { rule_id: rule, cidrs: "fd00:40::21/128", keep: "fd00:40:0::21/128",
+        remove: JSON.stringify([{ ip: "FD00:40::21/128", comment: "upper" }]) });
     const [o] = (await k.waitJob(res.job)).outcomes;
     assert.strictEqual(o.result, "done", JSON.stringify(o));
     assert.match(o.detail, /replacing fd00:40:0::21\/128/, o.detail);
@@ -243,6 +272,55 @@ test("plain Adopt without the canonical key keeps the spelling clicked", opts, a
     const left = (await zx.whitelist(rule)).filter(e => ["FD00:40::21/128", "fd00:40:0::21/128", "fd00:40::21/128"].includes(e.IP));
     assert.deepStrictEqual(left.map(e => [e.IP, e.Comment]), [["fd00:40::21/128", "fqdn-sync:static long"]],
         "the job did not keep the spelling clicked: " + JSON.stringify(left));
+});
+
+// Plain Adopt removes only the spellings its dialog named: one added after
+// the view loaded is not in remove, so the job reports it still listed and
+// leaves it, comment and all.
+test("plain Adopt keeps a spelling added after the view loaded", opts, async () => {
+    const CANONICAL = "fd00:40::22/128", NAMED = "FD00:40::22/128", LATE = "fd00:40:0::22/128";
+    await zx.addIP(CANONICAL, "canonical", rule);
+    await zx.addIP(NAMED, "named", rule);
+    await k.post("/api/source/add", { rule_id: rule, kind: "static", value: CANONICAL, note: "lab" });
+    await k.cycle();
+    // The view the dialog is drawn from: the canonical key and one duplicate.
+    const view = await k.view(rule);
+    assert.deepStrictEqual(view.entries.filter(e => e.canonical === CANONICAL).map(e => e.ip).sort(), [CANONICAL, NAMED].sort(),
+        "the view does not list the two spellings: " + JSON.stringify(view.entries));
+    // Then a third spelling, which the dialog never saw.
+    await zx.addIP(LATE, "late", rule);
+
+    const res = await k.post("/api/adopt", { rule_id: rule, cidrs: CANONICAL, keep: CANONICAL,
+        remove: JSON.stringify([{ ip: NAMED, comment: "named" }]) });
+    const [o] = (await k.waitJob(res.job)).outcomes;
+    assert.strictEqual(o.result, "done", JSON.stringify(o));
+    assert.match(o.detail, /removed duplicate spelling FD00:40::22\/128/, o.detail);
+    assert.match(o.detail, /the duplicate spelling fd00:40:0::22\/128 is still listed: the adoption did not name it/, o.detail);
+    const left = (await zx.whitelist(rule)).filter(e => [CANONICAL, NAMED, LATE].includes(e.IP))
+        .map(e => [e.IP, e.Comment]).sort();
+    assert.deepStrictEqual(left, [[CANONICAL, "fqdn-sync:static canonical"], [LATE, "late"]].sort(),
+        "the late spelling did not survive, or the named one stayed: " + JSON.stringify(left));
+    await k.cycle();
+    assert.deepStrictEqual(find(await zx.whitelist(rule), LATE).map(e => e.Comment), ["late"], "a cycle touched the manual spelling");
+});
+
+// Adopting as a static removes only the spellings its dialog listed too: one
+// added after the preview keeps its entry and its comment.
+test("adopting as a static keeps a spelling added after the view loaded", opts, async () => {
+    const CANONICAL = "fd00:40::40/128", NAMED = "FD00:40::40/128", LATE = "fd00:40:0::40/128";
+    await zx.addIP(CANONICAL, "canonical", rule);
+    await zx.addIP(NAMED, "named", rule);
+    await k.cycle();
+    assert.strictEqual((await viewEntry(rule, CANONICAL)).static_candidate, true, "the canonical key is not offered");
+    const { job } = await adoptManual(rule, [CANONICAL], null, [{ ip: NAMED, comment: "named" }],
+        () => zx.addIP(LATE, "late", rule));
+    const [o] = job.outcomes;
+    assert.strictEqual(o.result, "done", JSON.stringify(o));
+    assert.match(o.detail, /removed duplicate spelling FD00:40::40\/128/, o.detail);
+    assert.match(o.detail, /the duplicate spelling fd00:40:0::40\/128 is still listed: the adoption did not name it/, o.detail);
+    const left = (await zx.whitelist(rule)).filter(e => [CANONICAL, NAMED, LATE].includes(e.IP)).map(e => [e.IP, e.Comment]).sort();
+    assert.deepStrictEqual(left, [[CANONICAL, "fqdn-sync:static canonical"], [LATE, "late"]].sort(),
+        "the late spelling did not survive with its comment, or the named one stayed: " + JSON.stringify(left));
 });
 
 // Manual entries often carry no description: the dialog lets the operator
@@ -254,7 +332,7 @@ test("a note written while adopting and edited afterwards stays in the plugin; Z
 
     // The override names the stored form; the entry without one keeps its comment as note.
     const { preview, job } = await adoptManual(rule, ["10.40.0.30/32", "10.40.0.31/32"], { "10.40.0.31/32": "printer" });
-    assert.deepStrictEqual(preview.copy.added.static.map(s => [s.cidr, s.note]),
+    assert.deepStrictEqual([...preview.copy.added.static].sort(byCIDR).map(s => [s.cidr, s.note]),
         [["10.40.0.30/32", "front desk"], ["10.40.0.31/32", "printer"]],
         "the preview does not announce the operator's note: " + JSON.stringify(preview.copy));
     assert.deepStrictEqual(job.outcomes.map(o => [o.cidr, o.result]).sort(),
@@ -286,4 +364,25 @@ test("a note written while adopting and edited afterwards stays in the plugin; Z
     assert.deepStrictEqual(await zoraxyComments(), adopted, "editing a note wrote to Zoraxy");
     await k.cycle();
     assert.deepStrictEqual(await zoraxyComments(), adopted, "the cycle after a note edit wrote to Zoraxy");
+});
+
+// Zoraxy lists a rule's countries beside its addresses, and the panel shows
+// them as flags. The plugin neither adds nor removes them: they come back in
+// the rule view as Zoraxy stores them, the comment decoded, and the cycles
+// leave them alone.
+test("a rule's country entries come back in the entries view, and a cycle leaves them", opts, async () => {
+    const flagged = await zx.createAccessRule("e2e-adopt-flags");
+    await zx.post("/api/whitelist/country/add", { cc: "IT", comment: "Italia & isole", id: flagged });
+    await zx.post("/api/whitelist/country/add", { cc: "de", comment: "", id: flagged });
+    await zx.addIP("10.40.0.40/32", "beside", flagged);
+
+    const countries = async () => (await k.view(flagged)).countries;
+    assert.deepStrictEqual(await countries(), [{ cc: "de", comment: "" }, { cc: "it", comment: "Italia & isole" }],
+        "the view does not carry the rule's countries, lower case as Zoraxy stores them, sorted, comment decoded");
+    await k.cycle();
+    assert.deepStrictEqual(await countries(), [{ cc: "de", comment: "" }, { cc: "it", comment: "Italia & isole" }],
+        "a cycle changed the rule's countries");
+    assert.deepStrictEqual(await comments(flagged, "10.40.0.40/32"), ["beside"]);
+    // A rule without countries lists none, as an array.
+    assert.deepStrictEqual((await k.view(rule)).countries, []);
 });

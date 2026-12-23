@@ -586,3 +586,73 @@ func TestANewCycleIsRefusedBesideAnExistingOne(t *testing.T) {
 		t.Errorf("err = %v, want the new cycle D → E → D refused", err)
 	}
 }
+
+func TestAddStaticSeesAPaddedHandEditedTargetEntry(t *testing.T) {
+	cfg := &Config{Rules: []RuleConfig{{RuleID: "r", Static: []StaticEntry{{CIDR: " 203.0.113.7 ", Note: "hand"}}}}}
+	op, canonical := OpAddStatic(Target{Rule: "r"}, "203.0.113.7", "again")
+	if canonical != "203.0.113.7/32" {
+		t.Fatalf("canonical = %q", canonical)
+	}
+	err := op(cfg)
+	if err == nil || !strings.Contains(err.Error(), "already present") {
+		t.Fatalf("err = %v, want already present", err)
+	}
+	if len(cfg.Rules[0].Static) != 1 {
+		t.Errorf("statics = %+v, want the one entry", cfg.Rules[0].Static)
+	}
+}
+
+func TestCreateTemplateRefusesAClaimedID(t *testing.T) {
+	cfg := &Config{Templates: []TemplateConfig{{ID: "t_taken", Name: "A"}}}
+	err := createTemplateAs("B", "t_taken")(cfg)
+	if err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Errorf("err = %v", err)
+	}
+	if err := claimTemplateID(cfg, "t_free"); err != nil {
+		t.Errorf("free id refused: %v", err)
+	}
+}
+
+// The config holds at most MaxTemplates templates: a file is capped on its own
+// (MaxImportTemplates), so a series of imports, copies or new templates is
+// what this bounds, and with it what every later graph check walks. A config
+// already past the cap (a hand edit) keeps working: only growth is refused.
+func TestTemplatesInTheConfigAreCapped(t *testing.T) {
+	full := func(n int) *Config {
+		cfg := &Config{Schema: CurrentSchema}
+		for i := 0; i < n; i++ {
+			cfg.Templates = append(cfg.Templates, TemplateConfig{ID: fmt.Sprintf("t_%010d", i), Name: fmt.Sprintf("T%d", i)})
+		}
+		return cfg
+	}
+	want := fmt.Sprintf("the config is limited to %d templates", MaxTemplates)
+
+	cfg := full(MaxTemplates - 1)
+	createTemplate(t, cfg, "Last one")
+	op, _ := OpCreateTemplate("One too many")
+	if err := op(cfg); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("create past the cap: err = %v", err)
+	}
+
+	// An import that would cross the cap is refused whole.
+	cfg = full(MaxTemplates - 1)
+	file := importFile()
+	file.Templates = []TemplateConfig{
+		{ID: tid("a"), Name: "A", FQDNs: []string{"a.example.com"}},
+		{ID: tid("b"), Name: "B", FQDNs: []string{"b.example.com"}},
+	}
+	var rep ImportReport
+	if err := OpImportTemplates(file, nil, &rep)(cfg); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("import past the cap: err = %v", err)
+	}
+
+	// Past the cap already: an edit that adds no template still saves.
+	cfg = full(MaxTemplates + 1)
+	if err := OpRenameTemplate(cfg.Templates[0].ID, "Renamed")(cfg); err != nil {
+		t.Errorf("rename on an over-cap config: %v", err)
+	}
+	op, _ = OpCreateTemplate("Another")
+	if err := op(cfg); err == nil {
+		t.Error("create on an over-cap config was accepted")
+	}
+}

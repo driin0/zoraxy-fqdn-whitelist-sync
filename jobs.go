@@ -3,8 +3,10 @@ package main
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"strings"
 	"sync"
@@ -38,6 +40,23 @@ type Job struct {
 	// them that is a manual spelling of the address, and only then the first
 	// one in Zoraxy's order, so it keeps what the panel said it would.
 	Keep []string
+	// Remove, for adopt with RemoveNamedOnly, names the duplicate spellings
+	// the operator's dialog listed, each with the comment it showed: only
+	// those are removed, and only if the job's re-read still lists them as
+	// duplicates with that comment; any other duplicate is reported as still
+	// listed. Every adopt route sets RemoveNamedOnly: plain Adopt (Remove
+	// empty on the one-click path), the attach dialog's adoption and
+	// adopt-as-static. A job without it removes every duplicate spelling.
+	Remove          []NamedSpelling
+	RemoveNamedOnly bool
+}
+
+// NamedSpelling is a stored spelling a dialog listed for removal, with its
+// comment as the dialog showed it (decoded from Zoraxy's HTML-escaped form,
+// as the rule view shows it).
+type NamedSpelling struct {
+	IP      string `json:"ip"`
+	Comment string `json:"comment"`
 }
 
 // JobOutcome is what one CIDR of a job came to: done, skipped (nothing
@@ -366,6 +385,15 @@ func RunAdopt(client ZoraxyClient, cfg *Config, job Job) []JobOutcome {
 		return append(out, eachCIDR(Job{CIDRs: canonicalCIDRs(targets)}, OutcomeFailed, "listing the rule failed: "+err.Error())...)
 	}
 	entries = append([]WhitelistEntry(nil), entries...)
+	// The duplicate spellings the job may remove: those the dialog named, or
+	// every one (nil) when the job is not bound to names.
+	var named map[string]string // stored spelling -> the comment the dialog showed
+	if job.RemoveNamedOnly {
+		named = map[string]string{}
+		for _, n := range job.Remove {
+			named[n.IP] = n.Comment
+		}
+	}
 
 	type written struct {
 		target jobTarget
@@ -417,7 +445,7 @@ func RunAdopt(client ZoraxyClient, cfg *Config, job Job) []JobOutcome {
 			}
 		}
 		if w.failed == "" {
-			w.removed, w.dupeNotes = removeDuplicateSpellings(client, job.RuleID, entries, t.canonical, manual.IP)
+			w.removed, w.dupeNotes = removeDuplicateSpellings(client, job.RuleID, entries, t.canonical, manual.IP, named)
 		}
 		done = append(done, w)
 	}
@@ -485,9 +513,12 @@ func RunAdopt(client ZoraxyClient, cfg *Config, job Job) []JobOutcome {
 // shows the canonical key carrying the static marker: the same add, re-read,
 // remove-only-if-present rule as a legacy form, so the address is never
 // authorised by nobody. A spelling is removed only if the re-read still lists
-// it as manual. It returns the spellings whose remove was accepted (the
+// it as manual. named, when not nil, holds the only spellings that may go
+// (the ones the dialog listed) with the comment the dialog showed: any other
+// duplicate, and a named one whose comment changed since, is kept and said to
+// be still listed. It returns the spellings whose remove was accepted (the
 // caller checks them against its final listing) and notes on the others.
-func removeDuplicateSpellings(client ZoraxyClient, ruleID string, entries []WhitelistEntry, canonical, adopted string) (removed, notes []string) {
+func removeDuplicateSpellings(client ZoraxyClient, ruleID string, entries []WhitelistEntry, canonical, adopted string, named map[string]string) (removed, notes []string) {
 	// The stored form as it is, as MarkAdoptable and manualEntryFor read
 	// it: a padded spelling is not the address to the view or the dialog,
 	// so it is never deleted as a duplicate.
@@ -500,15 +531,20 @@ func removeDuplicateSpellings(client ZoraxyClient, ruleID string, entries []Whit
 	}
 	var dupes []string
 	for _, e := range entries {
-		if isDuplicate(e) {
-			dupes = append(dupes, e.IP)
+		if !isDuplicate(e) {
+			continue
 		}
+		if _, ok := named[e.IP]; named != nil && !ok {
+			notes = append(notes, fmt.Sprintf("the duplicate spelling %s is still listed: the adoption did not name it", e.IP))
+			continue
+		}
+		dupes = append(dupes, e.IP)
 	}
 	if len(dupes) == 0 {
-		return nil, nil
+		return nil, notes
 	}
 	kept := func(why string) []string {
-		return []string{fmt.Sprintf("the duplicate spelling %s was kept: %s", strings.Join(dupes, ", "), why)}
+		return append(notes, fmt.Sprintf("the duplicate spelling %s was kept: %s", strings.Join(dupes, ", "), why))
 	}
 	now, err := client.ListWhitelistIP(ruleID)
 	if err != nil {
@@ -525,6 +561,10 @@ func removeDuplicateSpellings(client ZoraxyClient, ruleID string, entries []Whit
 		}
 		if !isDuplicate(cur) {
 			notes = append(notes, fmt.Sprintf("the duplicate spelling %s was kept: it is no longer a manual entry", d))
+			continue
+		}
+		if shown, ok := named[d]; ok && html.UnescapeString(cur.Comment) != shown {
+			notes = append(notes, fmt.Sprintf("the duplicate spelling %s is still listed: its comment changed since the dialog", d))
 			continue
 		}
 		if err := client.RemoveWhitelistIP(ruleID, d); err != nil {
@@ -905,6 +945,26 @@ func storedForms(s string) []string {
 	return out
 }
 
+// removeOf reads an adopt route's optional remove: a JSON list of the
+// duplicate spellings the dialog listed, {ip, comment} each (the stored form
+// exactly, and the comment as shown). Empty or absent names none.
+func removeOf(r *http.Request) ([]NamedSpelling, error) {
+	raw := strings.TrimSpace(r.FormValue("remove"))
+	if raw == "" {
+		return nil, nil
+	}
+	var out []NamedSpelling
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, errors.New("remove must be a JSON list of {ip, comment}")
+	}
+	for _, n := range out {
+		if n.IP == "" {
+			return nil, errors.New("remove must not name an empty spelling")
+		}
+	}
+	return out, nil
+}
+
 var errJobsUnavailable = errors.New("the job queue is not available")
 
 // jobRequest reads rule_id and cidrs, answering 400 itself when either is
@@ -923,13 +983,22 @@ func (a *APIServer) jobRequest(w http.ResponseWriter, r *http.Request) (string, 
 	return ruleID, cidrs, true
 }
 
-// handleAdopt queues an adopt job. With attach_template it first saves the
+// handleAdopt queues an adopt job, bound to the duplicate spellings the
+// operator's dialog listed (remove, with the comments shown; none on plain
+// Adopt's one-click path; the attach dialog lists those of the adoptions
+// ticked, from the preview's adoptable): the job removes no other. With
+// attach_template it first saves the
 // attach under the previewed revision: config first, comment second — the
 // reverse, with a failed save, would leave a marked entry nothing desires,
 // and the next cycle would revoke it.
 func (a *APIServer) handleAdopt(w http.ResponseWriter, r *http.Request) {
 	ruleID, cidrs, ok := a.jobRequest(w, r)
 	if !ok {
+		return
+	}
+	remove, err := removeOf(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if tpl := r.FormValue("attach_template"); tpl != "" {
@@ -944,7 +1013,9 @@ func (a *APIServer) handleAdopt(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id := a.Jobs.Enqueue(Job{Kind: JobAdopt, RuleID: ruleID, CIDRs: cidrs, Keep: storedForms(r.FormValue("keep"))})
+	// Bound to the spellings the dialog named: none on the one-click path.
+	id := a.Jobs.Enqueue(Job{Kind: JobAdopt, RuleID: ruleID, CIDRs: cidrs, Keep: storedForms(r.FormValue("keep")),
+		Remove: remove, RemoveNamedOnly: true})
 	a.trigger()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": id})
 }

@@ -184,8 +184,11 @@ func AnalyseRuleVia(ruleID string, ips, countries []WhitelistEntry, res *Reconci
 			if pv.view.Managed && !wanted {
 				add("pending_removal", "")
 			}
-			// Only the canonical stored form, as the loop: 3a rewrites a
-			// legacy one under the wanting source's marker itself.
+			// Only the canonical stored form, as the loop: it relabels only
+			// the entry stored under the canonical key. A legacy spelling is
+			// never relabelled: 3a writes the canonical key under the wanting
+			// source's marker when only the legacy one is listed, and 3b
+			// removes it either way, so its row shows no relabel_to.
 			if pv.view.Managed && pv.view.IP == pv.view.Canonical {
 				if to, ok := relabelTarget(pv.view.Owner, pv.view.Canonical, res.wants); ok {
 					pv.view.RelabelTo = to

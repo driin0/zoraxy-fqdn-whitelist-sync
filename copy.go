@@ -39,7 +39,9 @@ type Skipped struct {
 }
 
 // CopyReport says what a copy did. Added and AlreadyPresent partition the
-// source; ShortenedNotes lists the statics whose note was cut (filled by the
+// source's entries, one report line per source entry: a value the source
+// itself lists twice is Added at its first occurrence and AlreadyPresent at
+// the next, since by then the target holds it. ShortenedNotes lists the statics whose note was cut (filled by the
 // manual-entry conversion, never by OpCopySources).
 type CopyReport struct {
 	Added          SourceSet      `json:"added"`
@@ -84,6 +86,9 @@ func (r CopyReport) MarshalJSON() ([]byte, error) {
 // ownSources returns deep copies of t's own lists. A rule the config does not
 // know has no sources; a missing template is an error.
 func ownSources(cfg *Config, t Target) (SourceSet, error) {
+	if t.Template == "" && strings.TrimSpace(t.Rule) == "" {
+		return SourceSet{}, errors.New("target is empty: name a rule or a template")
+	}
 	if t.Template == "" && t.Rule != "" {
 		known := false
 		for i := range cfg.Rules {
@@ -123,7 +128,17 @@ func OpCopySources(src SourceSet, to Target, report *CopyReport) Op {
 // normalisation, no unroutable check, deduplicated by staticKey) so a move
 // never drops or rewrites one.
 func copySources(src SourceSet, to Target, report *CopyReport, verbatim bool) Op {
-	op := func(next *Config) error {
+	op := copySourcesBare(src, to, report, verbatim)
+	if to.Template != "" || len(src.Templates) > 0 {
+		return graphChecked(op)
+	}
+	return op
+}
+
+// copySourcesBare is copySources without the template-graph check, for an Op
+// that runs its own check around the whole change.
+func copySourcesBare(src SourceSet, to Target, report *CopyReport, verbatim bool) Op {
+	return func(next *Config) error {
 		*report = CopyReport{}
 		refs, err := sourcesOf(next, to, true)
 		if err != nil {
@@ -194,15 +209,12 @@ func copySources(src SourceSet, to Target, report *CopyReport, verbatim bool) Op
 		}
 		return nil
 	}
-	if to.Template != "" || len(src.Templates) > 0 {
-		return graphChecked(op)
-	}
-	return op
 }
 
 // noteFromComment turns the comment Zoraxy stores into a note a static can
 // carry: Zoraxy keeps comments HTML-escaped, so it is unescaped first; control
-// characters become a space; the result is trimmed and cut to
+// characters and line breaks (breaksNoteLine) become a space; the result is
+// trimmed and cut to
 // MaxStaticNoteChars runes, the last one "…" when it was cut.
 func noteFromComment(stored string) (note string, shortened bool) {
 	return cleanNote(html.UnescapeString(stored))
@@ -213,7 +225,7 @@ func noteFromComment(stored string) (note string, shortened bool) {
 func cleanNote(s string) (note string, shortened bool) {
 	s = strings.ToValidUTF8(s, " ")
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || breaksNoteLine(r) {
 			return ' '
 		}
 		return r
@@ -258,19 +270,26 @@ type ManualEntry struct {
 // manualConvert is manualAsStatics, also listing every entry that converts,
 // in the same order, each spelling of an address apart.
 func manualConvert(entries []WhitelistEntry, unroutable *UnroutableSet) (statics []StaticEntry, skipped []Skipped, shortened []string, accepted []ManualEntry) {
-	seen := map[string]bool{}
+	seen, seenSkip := map[string]bool{}, map[string]bool{}
 	for _, e := range sortManualEntries(entries) {
 		if _, _, managed := parseMarker(e.Comment); managed {
 			continue
 		}
 		entry := strings.TrimSpace(e.IP)
-		skip := func(reason string) { skipped = append(skipped, Skipped{Entry: entry, Reason: reason}) }
+		// One line per entry text: the same entry listed twice is one skip.
+		skip := func(reason string) {
+			if seenSkip[entry] {
+				return
+			}
+			seenSkip[entry] = true
+			skipped = append(skipped, Skipped{Entry: entry, Reason: reason})
+		}
 		prefix, ok := canonicalPrefix(entry)
 		if !ok {
 			skip("not an address or CIDR")
 			continue
 		}
-		if !zoraxyCanMatch(entry) {
+		if !zoraxyCanMatch(e.IP) {
 			if a, err := netip.ParseAddr(entry); err == nil && !a.Is4() {
 				skip(bareIPv6CopyReason)
 				continue
@@ -420,10 +439,10 @@ func unpackInto(next *Config, id string, parent Target, report *CopyReport) erro
 	}
 	// Statics move as they are: an unpack changes nothing in Zoraxy, so none
 	// may be rewritten or dropped (an unparseable one keeps suspending removals).
-	if err := copySources(src, parent, report, true)(next); err != nil {
+	if err := copySourcesBare(src, parent, report, true)(next); err != nil {
 		return err
 	}
-	return OpDetachTemplate(parent, id)(next)
+	return detachTemplate(parent, id)(next)
 }
 
 // OpUnpackHere replaces parent's reference to template id with the
@@ -452,7 +471,7 @@ func OpUnpackEverywhere(id string, report *CopyReport) Op {
 			}
 			mergeReports(report, one)
 		}
-		return OpDeleteTemplate(id)(next)
+		return deleteTemplate(id)(next)
 	})
 }
 
@@ -460,7 +479,9 @@ func OpUnpackEverywhere(id string, report *CopyReport) Op {
 // converted to statics), as a new template named name, and returns the new id
 // up front. The rule is not changed and gains no reference. It is a copy: a
 // static that fails validation is skipped with its reason in report, as in
-// OpCopySources. A rule with nothing to save is refused.
+// OpCopySources. A rule with nothing to save is refused. A rule the config
+// does not know is a Zoraxy rule with no sources of its own (intended): only
+// manual then goes into the template.
 func OpTemplateFromRule(ruleID, name string, manual []StaticEntry, report *CopyReport) (Op, string) {
 	id := newTemplateID()
 	return graphChecked(func(next *Config) error {
@@ -469,8 +490,8 @@ func OpTemplateFromRule(ruleID, name string, manual []StaticEntry, report *CopyR
 		if err != nil {
 			return err
 		}
-		if templateIndex(next, id) >= 0 {
-			return fmt.Errorf("template id %q already in use: try again", id)
+		if err := claimTemplateID(next, id); err != nil {
+			return err
 		}
 		src, err := ownSources(next, Target{Rule: ruleID})
 		if err != nil {

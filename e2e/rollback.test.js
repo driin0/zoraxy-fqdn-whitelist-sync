@@ -46,8 +46,16 @@ before(async () => {
     dns = await startFakeDNS(answers);
 });
 
+// stopZoraxy stops the instance in zx, if any, and forgets it. It clears zx
+// first: a stop that throws must not be tried twice, nor leave a stale handle.
+async function stopZoraxy() {
+    const z = zx;
+    zx = null;
+    if (z) await z.stop();
+}
+
 after(async () => {
-    if (zx) await zx.stop();
+    await stopZoraxy();
     if (dns) await dns.stop();
     if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
@@ -67,6 +75,17 @@ const comments = async (ruleID, ip) => find(await zx.whitelist(ruleID), ip).map(
 //     v1.2.1 decides by address, not by owner: it revokes 10.74.0.1.
 // It returns the second rule's id.
 async function setup() {
+    try {
+        return await buildSetup();
+    } catch (err) {
+        // A throw here fails the test, and the next test would start another
+        // Zoraxy over this one: stop it now, so none outlives the suite.
+        await stopZoraxy();
+        throw err;
+    }
+}
+
+async function buildSetup() {
     Object.assign(answers, { [TPL_FQDN]: "10.71.0.1", [OWN_FQDN]: "10.71.0.2", [SHARED_FQDN]: "10.74.0.1" });
     const config = {
         schema: 3,
@@ -134,8 +153,7 @@ async function snapshot(rules) {
 // started after the call): three cycles in all. It returns the last state v1.2.1 answered.
 async function swapToRollback() {
     const dir = zx.dir;
-    await zx.stop();
-    zx = null;
+    await stopZoraxy();
     zx = await start({ dir, plugin: { name: FOLDER, binary: old } });
     // v1.2.1's state has no revision; this tree's always does. Asserting the
     // absence proves the process answering is the old binary.
@@ -146,55 +164,59 @@ async function swapToRollback() {
 
 test("without prepare rollback, v1.2.1 revokes statics, template entries and adopted entries (control)", opts, async () => {
     const rule2 = await setup();
-    const st = await swapToRollback();
-    assert.deepStrictEqual(st.results.map(r => r.RuleID).sort(), [RULE, rule2].sort(),
-        "v1.2.1 did not reconcile both rules");
+    try {
+        const st = await swapToRollback();
+        assert.deepStrictEqual(st.results.map(r => r.RuleID).sort(), [RULE, rule2].sort(),
+            "v1.2.1 did not reconcile both rules");
 
-    for (const r of [RULE, rule2]) {
-        assert.deepStrictEqual(await comments(r, "10.70.0.0/24"), [], `v1.2.1 kept the template static on ${r}`);
-        assert.deepStrictEqual(await comments(r, "10.71.0.1/32"), [], `v1.2.1 kept the template fqdn on ${r}`);
+        for (const r of [RULE, rule2]) {
+            assert.deepStrictEqual(await comments(r, "10.70.0.0/24"), [], `v1.2.1 kept the template static on ${r}`);
+            assert.deepStrictEqual(await comments(r, "10.71.0.1/32"), [], `v1.2.1 kept the template fqdn on ${r}`);
+        }
+        assert.deepStrictEqual(await comments(RULE, "10.73.0.5/32"), []);
+        // The administrator's own entry, adopted, is lost with the rest: the harm
+        // prepare rollback exists to prevent.
+        assert.deepStrictEqual(await comments(RULE, "10.72.0.1/32"), []);
+        // The shared address goes too: v1.2.1 decides by address, and the FQDN
+        // that first wrote it no longer answers it.
+        assert.deepStrictEqual(await comments(RULE, "10.74.0.1/32"), [], "v1.2.1 kept the shared address");
+        // What v1.2.1 knows it keeps.
+        assert.deepStrictEqual(await comments(RULE, "10.71.0.2/32"), [`fqdn-sync:${OWN_FQDN}`]);
+        assert.deepStrictEqual(await comments(RULE, "10.74.0.2/32"), [`fqdn-sync:${SHARED_FQDN}`]);
+    } finally {
+        await stopZoraxy();
     }
-    assert.deepStrictEqual(await comments(RULE, "10.73.0.5/32"), []);
-    // The administrator's own entry, adopted, is lost with the rest: the harm
-    // prepare rollback exists to prevent.
-    assert.deepStrictEqual(await comments(RULE, "10.72.0.1/32"), []);
-    // The shared address goes too: v1.2.1 decides by address, and the FQDN
-    // that first wrote it no longer answers it.
-    assert.deepStrictEqual(await comments(RULE, "10.74.0.1/32"), [], "v1.2.1 kept the shared address");
-    // What v1.2.1 knows it keeps.
-    assert.deepStrictEqual(await comments(RULE, "10.71.0.2/32"), [`fqdn-sync:${OWN_FQDN}`]);
-    assert.deepStrictEqual(await comments(RULE, "10.74.0.2/32"), [`fqdn-sync:${SHARED_FQDN}`]);
-
-    await zx.stop();
-    zx = null;
 });
 
 test("after prepare rollback, v1.2.1 leaves every rule's whitelist unchanged", opts, async () => {
     const rule2 = await setup();
+    try {
+        const queued = await k.post("/api/prepare-rollback", {});
+        const job = await k.waitJob(queued.job);
+        assert.deepStrictEqual(job.outcomes.filter(o => o.result === "failed"), [], JSON.stringify(job));
+        // Released: the entries v1.2.1 would revoke, the adopted one with its
+        // original comment back, the shared address. Kept
+        // marked: the rule's own FQDNs' current addresses.
+        for (const r of [RULE, rule2]) {
+            assert.deepStrictEqual(await comments(r, "10.70.0.0/24"), ["released from fqdn-sync"]);
+            assert.deepStrictEqual(await comments(r, "10.71.0.1/32"), ["released from fqdn-sync"]);
+        }
+        assert.deepStrictEqual(await comments(RULE, "10.73.0.5/32"), ["released from fqdn-sync"]);
+        assert.deepStrictEqual(await comments(RULE, "10.72.0.1/32"), ["Mario &amp; Co"]);
+        assert.deepStrictEqual(await comments(RULE, "10.71.0.2/32"), [`fqdn-sync:${OWN_FQDN}`]);
+        assert.deepStrictEqual(await comments(RULE, "10.74.0.1/32"), ["released from fqdn-sync"]);
+        assert.deepStrictEqual(await comments(RULE, "10.74.0.2/32"), [`fqdn-sync:${SHARED_FQDN}`]);
 
-    const queued = await k.post("/api/prepare-rollback", {});
-    const job = await k.waitJob(queued.job);
-    assert.deepStrictEqual(job.outcomes.filter(o => o.result === "failed"), [], JSON.stringify(job));
-    // Released: the entries v1.2.1 would revoke, the adopted one with its
-    // original comment back, the shared address. Kept
-    // marked: the rule's own FQDNs' current addresses.
-    for (const r of [RULE, rule2]) {
-        assert.deepStrictEqual(await comments(r, "10.70.0.0/24"), ["released from fqdn-sync"]);
-        assert.deepStrictEqual(await comments(r, "10.71.0.1/32"), ["released from fqdn-sync"]);
+        const before = await snapshot([RULE, rule2]);
+        const st = await swapToRollback();
+        assert.deepStrictEqual(st.results.map(r => r.RuleID).sort(), [RULE, rule2].sort(),
+            "v1.2.1 did not reconcile both rules");
+        for (const res of st.results) {
+            assert.deepStrictEqual(res.Removed || [], [], `v1.2.1 removed entries from ${res.RuleID}`);
+        }
+        assert.deepStrictEqual(await snapshot([RULE, rule2]), before,
+            "a whitelist changed across the rollback to v1.2.1");
+    } finally {
+        await stopZoraxy();
     }
-    assert.deepStrictEqual(await comments(RULE, "10.73.0.5/32"), ["released from fqdn-sync"]);
-    assert.deepStrictEqual(await comments(RULE, "10.72.0.1/32"), ["Mario &amp; Co"]);
-    assert.deepStrictEqual(await comments(RULE, "10.71.0.2/32"), [`fqdn-sync:${OWN_FQDN}`]);
-    assert.deepStrictEqual(await comments(RULE, "10.74.0.1/32"), ["released from fqdn-sync"]);
-    assert.deepStrictEqual(await comments(RULE, "10.74.0.2/32"), [`fqdn-sync:${SHARED_FQDN}`]);
-
-    const before = await snapshot([RULE, rule2]);
-    const st = await swapToRollback();
-    assert.deepStrictEqual(st.results.map(r => r.RuleID).sort(), [RULE, rule2].sort(),
-        "v1.2.1 did not reconcile both rules");
-    for (const res of st.results) {
-        assert.deepStrictEqual(res.Removed || [], [], `v1.2.1 removed entries from ${res.RuleID}`);
-    }
-    assert.deepStrictEqual(await snapshot([RULE, rule2]), before,
-        "a whitelist changed across the rollback to v1.2.1");
 });

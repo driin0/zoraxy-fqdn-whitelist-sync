@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -141,7 +142,18 @@ func main() {
 
 	addr := fmt.Sprintf("127.0.0.1:%d", runtimeCfg.Port)
 	fmt.Printf("FQDN Whitelist Sync running on %s\n", addr)
-	http.ListenAndServe(addr, nil)
+	os.Exit(serve(addr, os.Stderr))
+}
+
+// serve runs the plugin's HTTP server on addr and returns the exit status
+// once it stops, which it does only on failure (a port already taken, most
+// often). The failure goes to stderr, which Zoraxy logs, and the status is
+// 1: exiting 0 would look like an ordinary stop, and the plugin would stop
+// syncing with nothing anywhere to say so.
+func serve(addr string, stderr io.Writer) int {
+	err := http.ListenAndServe(addr, nil)
+	fmt.Fprintf(stderr, "FQDN Whitelist Sync: listen on %s failed: %v\n", addr, err)
+	return 1
 }
 
 // waitForZoraxyAPI blocks until Zoraxy's plugin API answers, or timeout

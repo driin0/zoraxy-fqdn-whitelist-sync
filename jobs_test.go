@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1182,5 +1183,120 @@ func TestReleaseRestoresTheCommentOfARelabelledEntry(t *testing.T) {
 	wantOutcome(t, out, "203.0.114.7/32", "done")
 	if e, _ := entryOf(c, "r1", "203.0.114.7/32"); e.Comment != "Mario &amp; Co" {
 		t.Errorf("comment after release = %q, want the original", e.Comment)
+	}
+}
+
+// Plain Adopt (api/adopt) removes only the duplicate spellings its dialog
+// named (Job.Remove, with RemoveNamedOnly): a spelling listed when the job
+// runs but not named, such as one added after the view loaded, is reported as
+// still listed and never deleted. One-click Adopt names none.
+func TestPlainAdoptRemovesOnlyTheNamedSpellings(t *testing.T) {
+	const canonical = "2001:db8::7/128"
+	three := func() *fakeClient {
+		c := newFakeClient()
+		c.entries["r1"] = []WhitelistEntry{
+			{EntryType: 1, IP: canonical, Comment: "canonical"},
+			{EntryType: 1, IP: "2001:DB8::7/128", Comment: "named"},
+			{EntryType: 1, IP: "2001:db8:0::7/128", Comment: "late"},
+		}
+		return c
+	}
+	c := three()
+	job := adoptJob(canonical)
+	job.Remove, job.RemoveNamedOnly = []NamedSpelling{{IP: "2001:DB8::7/128", Comment: "named"}}, true
+	o := wantOutcome(t, RunAdopt(c, jobCfg(canonical), job), canonical, OutcomeDone)
+	if !reflect.DeepEqual(c.removedCopy(), []string{"2001:DB8::7/128"}) {
+		t.Errorf("removed %v, want only the named spelling", c.removedCopy())
+	}
+	if e, ok := entryOf(c, "r1", "2001:db8:0::7/128"); !ok || e.Comment != "late" {
+		t.Errorf("the unnamed spelling = %+v, %v; want it kept as it was", e, ok)
+	}
+	if !strings.Contains(o.Detail, "removed duplicate spelling 2001:DB8::7/128") ||
+		!strings.Contains(o.Detail, "the duplicate spelling 2001:db8:0::7/128 is still listed: the adoption did not name it") {
+		t.Errorf("detail = %q", o.Detail)
+	}
+
+	// One click: nothing named, nothing removed, both reported.
+	c = three()
+	job = adoptJob(canonical)
+	job.RemoveNamedOnly = true
+	o = wantOutcome(t, RunAdopt(c, jobCfg(canonical), job), canonical, OutcomeDone)
+	if len(c.removedCopy()) != 0 || len(c.entries["r1"]) != 3 {
+		t.Errorf("removed %v, left %+v; want nothing removed", c.removedCopy(), c.entries["r1"])
+	}
+	for _, ip := range []string{"2001:DB8::7/128", "2001:db8:0::7/128"} {
+		if !strings.Contains(o.Detail, "the duplicate spelling "+ip+" is still listed: the adoption did not name it") {
+			t.Errorf("detail = %q, want %s reported", o.Detail, ip)
+		}
+	}
+	if e, _ := entryOf(c, "r1", canonical); e.Comment != "fqdn-sync:static canonical" {
+		t.Errorf("canonical comment = %q", e.Comment)
+	}
+
+	// A name that is not a duplicate when the job runs removes nothing.
+	c = three()
+	job = adoptJob(canonical)
+	job.Remove, job.RemoveNamedOnly = []NamedSpelling{{IP: "10.40.0.7/32"}, {IP: canonical, Comment: "canonical"}}, true
+	RunAdopt(c, jobCfg(canonical), job)
+	if len(c.removedCopy()) != 0 {
+		t.Errorf("removed %v for names that are no duplicate", c.removedCopy())
+	}
+}
+
+// A spelling the dialog named is removed only with the comment the dialog
+// showed (decoded, as the view shows it): one whose comment changed since is
+// kept and said to be.
+func TestPlainAdoptKeepsANamedSpellingWhoseCommentChanged(t *testing.T) {
+	const canonical = "2001:db8::7/128"
+	c := newFakeClient()
+	c.entries["r1"] = []WhitelistEntry{
+		{EntryType: 1, IP: canonical, Comment: "canonical"},
+		{EntryType: 1, IP: "2001:DB8::7/128", Comment: "Mario &amp; Co"},
+		{EntryType: 1, IP: "2001:db8:0::7/128", Comment: "edited since"},
+	}
+	job := adoptJob(canonical)
+	job.Remove = []NamedSpelling{{IP: "2001:DB8::7/128", Comment: "Mario & Co"}, {IP: "2001:db8:0::7/128", Comment: "as shown"}}
+	job.RemoveNamedOnly = true
+	o := wantOutcome(t, RunAdopt(c, jobCfg(canonical), job), canonical, OutcomeDone)
+	if !reflect.DeepEqual(c.removedCopy(), []string{"2001:DB8::7/128"}) {
+		t.Errorf("removed %v, want only the spelling whose comment is as shown", c.removedCopy())
+	}
+	if !strings.Contains(o.Detail, "the duplicate spelling 2001:db8:0::7/128 is still listed: its comment changed since the dialog") {
+		t.Errorf("detail = %q", o.Detail)
+	}
+}
+
+// api/adopt carries remove, a JSON list of {ip, comment} (exact stored forms
+// and the comments shown), and always binds the job to it: no remove is
+// "remove none"; a malformed one is refused before anything is queued.
+func TestAdoptRouteCarriesTheNamedSpellings(t *testing.T) {
+	api, _ := newAPIServer(t, `{"rules":[{"rule_id":"r1","static":[{"cidr":"2001:db8::7/128"}]}]}`, &fakeLister{})
+	api.Jobs = NewJobQueue()
+	for _, c := range []struct {
+		remove string
+		want   []NamedSpelling
+	}{
+		{`[{"ip":"2001:DB8::7/128","comment":"a, b"},{"ip":" 2001:db8:0::7/128","comment":""}]`,
+			[]NamedSpelling{{IP: "2001:DB8::7/128", Comment: "a, b"}, {IP: " 2001:db8:0::7/128"}}},
+		{"", nil}, {"[]", nil},
+	} {
+		form := url.Values{"rule_id": {"r1"}, "cidrs": {"2001:db8::7/128"}}
+		if c.remove != "" {
+			form.Set("remove", c.remove)
+		}
+		rec, body := post(api.handleAdopt, form)
+		wantOK(t, rec, body, api)
+		var job Job
+		api.Jobs.drain(func(j Job) []JobOutcome { job = j; return nil }, nil)
+		if !job.RemoveNamedOnly || len(job.Remove) != len(c.want) || (len(c.want) > 0 && !reflect.DeepEqual(job.Remove, c.want)) {
+			t.Errorf("remove %q: job RemoveNamedOnly %v Remove %+v", c.remove, job.RemoveNamedOnly, job.Remove)
+		}
+	}
+	for _, bad := range []string{"2001:DB8::7/128", `[{"ip":""}]`, `{"ip":"x"}`} {
+		rec, body := post(api.handleAdopt, url.Values{"rule_id": {"r1"}, "cidrs": {"2001:db8::7/128"}, "remove": {bad}})
+		wantRefused(t, rec, http.StatusBadRequest, api)
+		if s, _ := body["error"].(string); !strings.Contains(s, "remove") {
+			t.Errorf("remove %q: error %q", bad, s)
+		}
 	}
 }

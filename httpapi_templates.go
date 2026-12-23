@@ -619,30 +619,42 @@ func (a *APIServer) handleDuplicates(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
-// handleCopy serves copy_sources, copy_manual, unpack and unpack_all. A
-// picked manual entry the source rule no longer holds is the 409 of changed
-// entries: the preview it follows accepted it.
-func (a *APIServer) handleCopy(op string) http.HandlerFunc {
-	if op != "copy_manual" {
-		return a.handleAttach(op)
+// requireRevision answers 400 and reports false when the confirmation names
+// no revision. The handlers that list a rule's whitelist call it first, so a
+// request that cannot be saved is refused before Zoraxy is read (400, never a
+// 502 from the listing).
+func requireRevision(w http.ResponseWriter, r *http.Request) bool {
+	if r.FormValue("revision") == "" {
+		writeErr(w, http.StatusBadRequest, errRevisionRequired.Error())
+		return false
 	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		c, err := a.changeOf(r, op)
-		var refused entryRefusal
-		switch {
-		case err == nil:
-			a.writeChange(w, c, nil)
-		case !errors.As(err, &refused):
-			writeChangeErr(w, err)
-		case r.FormValue("revision") == "":
-			writeErr(w, http.StatusBadRequest, errRevisionRequired.Error())
-		default:
-			writeErr(w, http.StatusConflict, entriesChangedMessage)
-		}
+	return true
+}
+
+// handleCopyManual serves copy_manual. A picked manual entry the source rule
+// no longer holds is the 409 of changed entries: the preview it follows
+// accepted it.
+func (a *APIServer) handleCopyManual(w http.ResponseWriter, r *http.Request) {
+	if !requireRevision(w, r) {
+		return
+	}
+	c, err := a.changeOf(r, "copy_manual")
+	var refused entryRefusal
+	switch {
+	case err == nil:
+		a.writeChange(w, c, nil)
+	case !errors.As(err, &refused):
+		writeChangeErr(w, err)
+	default:
+		writeErr(w, http.StatusConflict, entriesChangedMessage)
 	}
 }
 
 func (a *APIServer) handleTemplateFromRule(w http.ResponseWriter, r *http.Request) {
+	// Only with_manual lists the rule's whitelist.
+	if r.FormValue("with_manual") != "" && !requireRevision(w, r) {
+		return
+	}
 	c, err := a.changeOf(r, "template_from_rule")
 	if err != nil {
 		writeChangeErr(w, err)
@@ -667,7 +679,11 @@ func (a *APIServer) handleTemplateDelete(w http.ResponseWriter, r *http.Request)
 
 // adoptManualOf builds adopt_manual: the stored entries named in cidrs, read
 // live from rule_id, become statics of the rule itself. Every requested entry
-// must be a candidate (see staticCandidacy), or the whole request is refused.
+// must be a candidate (see staticCandidacy), or the whole request is refused;
+// so is a request naming two spellings of one address (one static, whose note
+// and kept comment would come from different entries: adopt one, and the job
+// removes the other as a duplicate). Every note must find its entry (by the
+// stored form, or its canonical form), or the request is refused naming it.
 // The confirmation is bound to the chosen entries' canonical forms and stored
 // comments; the notes and the never-authorise list follow from them and from
 // the revision.
@@ -680,7 +696,7 @@ func (a *APIServer) adoptManualOf(r *http.Request, c change) (change, error) {
 	if len(asked) == 0 {
 		return c, errors.New("cidrs is required")
 	}
-	overrides, err := noteOverrides(r.FormValue("notes"), asked)
+	overrides, err := noteOverrides(r.FormValue("notes"))
 	if err != nil {
 		return c, err
 	}
@@ -700,7 +716,7 @@ func (a *APIServer) adoptManualOf(r *http.Request, c change) (change, error) {
 	}
 	var chosen []WhitelistEntry
 	var bound []StaticEntry
-	byCanonical := map[string]string{} // canonical form -> the operator's note
+	spelledAs := map[string]string{} // canonical form -> the spelling chosen for it
 	seen := map[string]bool{}
 	for _, ip := range asked {
 		if seen[ip] {
@@ -720,11 +736,16 @@ func (a *APIServer) adoptManualOf(r *http.Request, c change) (change, error) {
 		case m.static:
 			return c, entryRefusal{fmt.Sprintf("%s is already a static of this rule: adopt it with Adopt", ip)}
 		}
+		if other, twice := spelledAs[m.canonical]; twice {
+			return c, fmt.Errorf("%s and %s are two spellings of one address: adopt one of them, and the other is removed as a duplicate", other, ip)
+		}
+		spelledAs[m.canonical] = ip
 		chosen = append(chosen, e)
 		bound = append(bound, StaticEntry{CIDR: m.canonical, Note: e.Comment})
-		if n, ok := overrides[ip]; ok {
-			byCanonical[m.canonical] = n
-		}
+	}
+	byCanonical, err := placeNotes(overrides, spelledAs)
+	if err != nil {
+		return c, err
 	}
 	statics, _, shortened := manualAsStatics(chosen, u)
 	for i := range statics {
@@ -747,11 +768,47 @@ func (a *APIServer) adoptManualOf(r *http.Request, c change) (change, error) {
 	return c, nil
 }
 
+// placeNotes keys each note by the canonical form of the entry it is for:
+// the note's key is the stored form chosen, or its canonical form. A key that
+// matches no chosen entry is refused (a note dropped without a word reads as
+// saved), and so are two keys for one entry. chosen maps each canonical form
+// to the stored form chosen for it.
+func placeNotes(notes map[string]string, chosen map[string]string) (map[string]string, error) {
+	keys := make([]string, 0, len(notes))
+	for k := range notes {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	stored := map[string]string{} // stored form -> canonical form
+	for canonical, ip := range chosen {
+		stored[ip] = canonical
+	}
+	out := map[string]string{}
+	notedAs := map[string]string{} // canonical form -> the key its note came under
+	for _, k := range keys {
+		canonical, ok := stored[k]
+		if !ok {
+			if _, isChosen := chosen[canonicalEntry(k)]; isChosen {
+				canonical, ok = canonicalEntry(k), true
+			}
+		}
+		if !ok {
+			return nil, fmt.Errorf("note for %s: not one of the entries to adopt", k)
+		}
+		if other, twice := notedAs[canonical]; twice {
+			return nil, fmt.Errorf("notes name %s and %s for one address: give the note once", other, k)
+		}
+		notedAs[canonical] = k
+		out[canonical] = notes[k]
+	}
+	return out, nil
+}
+
 // noteOverrides reads adopt_manual's optional notes: a JSON object from a
-// stored form to the note the operator wrote. Only the forms in asked count;
-// each goes through validateNote, and a refused one is a plain error (400),
-// whose message names the form.
-func noteOverrides(raw string, asked []string) (map[string]string, error) {
+// stored form (or its canonical form) to the note the operator wrote. Each
+// goes through validateNote, and a refused one is a plain error (400), whose
+// message names the form; placeNotes then finds each one its entry.
+func noteOverrides(raw string) (map[string]string, error) {
 	out := map[string]string{}
 	if strings.TrimSpace(raw) == "" {
 		return out, nil
@@ -760,16 +817,17 @@ func noteOverrides(raw string, asked []string) (map[string]string, error) {
 	if err := json.Unmarshal([]byte(raw), &all); err != nil {
 		return nil, errors.New("notes must be a JSON object from address to note")
 	}
-	for _, ip := range asked {
-		n, ok := all[ip]
-		if !ok {
-			continue
-		}
-		clean, err := validateNote(n)
+	ips := make([]string, 0, len(all))
+	for ip := range all {
+		ips = append(ips, ip)
+	}
+	sort.Strings(ips)
+	for _, ip := range ips {
+		clean, err := validateNote(all[ip])
 		if err != nil {
 			return nil, fmt.Errorf("note for %s: %v", ip, err)
 		}
-		out[ip] = clean
+		out[strings.TrimSpace(ip)] = clean
 	}
 	return out, nil
 }
@@ -808,17 +866,24 @@ func adoptAsStatic(ruleID string, chosen []StaticEntry, report *CopyReport) Op {
 
 // handleAdoptManual saves adopt_manual under the previewed revision and
 // entries, then queues the adopt job for the same canonical CIDRs: config
-// first, comment second (see handleAdopt). Without a job queue the save
-// stands and the answer is 503.
+// first, comment second (see handleAdopt). The job removes only the duplicate
+// spellings the dialog listed (remove, read before anything is saved).
+// Without a job queue the save stands and the answer is 503.
 func (a *APIServer) handleAdoptManual(w http.ResponseWriter, r *http.Request) {
+	if !requireRevision(w, r) {
+		return
+	}
+	remove, err := removeOf(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	c, err := a.changeOf(r, "adopt_manual")
 	if err != nil {
 		var refused entryRefusal
 		switch {
 		case !errors.As(err, &refused):
 			writeChangeErr(w, err)
-		case r.FormValue("revision") == "":
-			writeErr(w, http.StatusBadRequest, errRevisionRequired.Error())
 		default:
 			// The preview accepted every entry, so one refused now has
 			// changed since.
@@ -834,7 +899,8 @@ func (a *APIServer) handleAdoptManual(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, errJobsUnavailable.Error())
 		return
 	}
-	id := a.Jobs.Enqueue(Job{Kind: JobAdopt, RuleID: r.FormValue("rule_id"), CIDRs: c.CIDRs, Keep: c.Keep})
+	id := a.Jobs.Enqueue(Job{Kind: JobAdopt, RuleID: r.FormValue("rule_id"), CIDRs: c.CIDRs, Keep: c.Keep,
+		Remove: remove, RemoveNamedOnly: true})
 	a.trigger()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": id})
 }
@@ -887,11 +953,11 @@ func (a *APIServer) registerTemplates(uiPath string) {
 	http.HandleFunc(uiPath+"/api/source/add", postOnly(a.handleSourceChange("source_add")))
 	http.HandleFunc(uiPath+"/api/source/remove", postOnly(a.handleSourceChange("source_remove")))
 	http.HandleFunc(uiPath+"/api/static/note", postOnly(a.handleStaticNote))
-	http.HandleFunc(uiPath+"/api/copy/sources", postOnly(a.handleCopy("copy_sources")))
-	http.HandleFunc(uiPath+"/api/copy/manual", postOnly(a.handleCopy("copy_manual")))
+	http.HandleFunc(uiPath+"/api/copy/sources", postOnly(a.handleAttach("copy_sources")))
+	http.HandleFunc(uiPath+"/api/copy/manual", postOnly(a.handleCopyManual))
 	http.HandleFunc(uiPath+"/api/template/from-rule", postOnly(a.handleTemplateFromRule))
-	http.HandleFunc(uiPath+"/api/template/unpack", postOnly(a.handleCopy("unpack")))
-	http.HandleFunc(uiPath+"/api/template/unpack-all", postOnly(a.handleCopy("unpack_all")))
+	http.HandleFunc(uiPath+"/api/template/unpack", postOnly(a.handleAttach("unpack")))
+	http.HandleFunc(uiPath+"/api/template/unpack-all", postOnly(a.handleAttach("unpack_all")))
 	http.HandleFunc(uiPath+"/api/sources/to-template", postOnly(a.handleSourcesToTemplate))
 	http.HandleFunc(uiPath+"/api/sources/remove", postOnly(a.handleSourcesRemove))
 	http.HandleFunc(uiPath+"/api/template/absorb", postOnly(a.handleAbsorb))

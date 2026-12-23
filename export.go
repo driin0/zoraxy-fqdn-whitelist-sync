@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ExportFormat and ExportVersion identify the file; import refuses anything
@@ -121,6 +122,18 @@ func exportRule(r RuleConfig, name string) ExportRule {
 	}
 }
 
+// maxEchoedRunes bounds how much of a request value an error message repeats.
+const maxEchoedRunes = 64
+
+// clipID cuts s to maxEchoedRunes runes, ending in "…" when it was cut, so an
+// error never echoes an unbounded request value back.
+func clipID(s string) string {
+	if utf8.RuneCountInString(s) <= maxEchoedRunes {
+		return s
+	}
+	return string([]rune(s)[:maxEchoedRunes-1]) + "…"
+}
+
 // BuildExport assembles the file for scope "all", "templates" or "rule" from a
 // config snapshot. Every slice in the result is a copy. names maps a rule id to
 // its Zoraxy name and may be nil.
@@ -159,7 +172,7 @@ func BuildExport(cfg *Config, scope, ruleID, templateID string, names map[string
 			}
 		} else {
 			if templateIndex(cfg, templateID) < 0 {
-				return ExportFile{}, fmt.Errorf("unknown template %q", templateID)
+				return ExportFile{}, fmt.Errorf("unknown template %q", clipID(templateID))
 			}
 			ids = []string{templateID}
 		}
@@ -173,9 +186,9 @@ func BuildExport(cfg *Config, scope, ruleID, templateID string, names map[string
 			f.Templates = exportTemplates(cfg, templateClosure(cfg, r.Templates))
 			return f, nil
 		}
-		return ExportFile{}, fmt.Errorf("unknown rule %q", ruleID)
+		return ExportFile{}, fmt.Errorf("unknown rule %q", clipID(ruleID))
 	default:
-		return ExportFile{}, fmt.Errorf("unknown scope %q", scope)
+		return ExportFile{}, fmt.Errorf("unknown scope %q", clipID(scope))
 	}
 	return f, nil
 }
@@ -198,6 +211,24 @@ func ExportFilename(scope, label string, at time.Time) string {
 	return fmt.Sprintf("fqdn-sync-%s-%s-%s.json", scope, slug, at.Format("2006-01-02-1504"))
 }
 
+// exportLabel is the name the download is filed under: a rule's name (its id
+// when Zoraxy gave none) or the one template's name; "" otherwise, and for a
+// template that is not there.
+func exportLabel(cfg *Config, scope, ruleID, templateID string, names map[string]string) string {
+	switch scope {
+	case "rule":
+		if names[ruleID] != "" {
+			return names[ruleID]
+		}
+		return ruleID
+	case "templates":
+		if i := templateIndex(cfg, templateID); templateID != "" && i >= 0 {
+			return cfg.Templates[i].Name
+		}
+	}
+	return ""
+}
+
 func (a *APIServer) handleExport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	scope, ruleID, templateID := q.Get("scope"), q.Get("rule_id"), q.Get("template_id")
@@ -214,18 +245,13 @@ func (a *APIServer) handleExport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	label := ""
-	switch scope {
-	case "rule":
-		label = names[ruleID]
-		if label == "" {
-			label = ruleID
-		}
-	case "templates":
-		if templateID != "" {
-			label = cfg.Templates[templateIndex(cfg, templateID)].Name
-		}
+	// check=1: the panel asks before it downloads through the parent
+	// document, where a refusal would only show as a failed file.
+	if q.Get("check") == "1" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
 	}
+	label := exportLabel(cfg, scope, ruleID, templateID, names)
 	// The file holds the whole configuration: no browser or proxy keeps it.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, ExportFilename(scope, label, now)))

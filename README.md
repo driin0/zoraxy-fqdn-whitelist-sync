@@ -120,8 +120,9 @@ each with where it is used, and **Settings**. Under it, when the last cycle ran
 and when the next one is due, with a button to run one now. The page shown is
 kept in the address, so a reload stays where it was.
 
-- **A rule's page** has a header with its counts (sources, addresses
-  authorised, and anything offline, failed or to review) and, under them, the
+- **A rule's page** has a header with its counts (the sources, each counted
+  once, the templates' own included; the addresses authorised; and anything
+  offline, failed or to review) and, under them, the
   text of any sync error no source accounts for — Zoraxy refusing an add or a
   remove, a template cycle — so a red dot can always be read. One **Add a source**
   box — a hostname is added as an FQDN, an IP or CIDR as a static address —
@@ -129,7 +130,9 @@ kept in the address, so a reload stays where it was.
   one row per source with its addresses and status (a template's row unfolds
   into the sources it brings), and **Effective whitelist**, every entry Zoraxy
   holds on the rule (see [The rule view](#the-rule-view)). Each row's **⋯**
-  holds its actions: open or detach a template, remove a source.
+  holds its actions: open or detach a template, remove a source, add or move
+  it to a template. To act on several rows at once, select them (see
+  [Selecting rows](#selecting-rows)).
 - **A template's page** has the same layout: its sources, the rules it
   reaches, and the same add box. Every change made there is previewed against
   those rules before it is saved.
@@ -147,6 +150,38 @@ a filled grey dot, pending, until the rule's sources have been checked for the
 first time. Entries to tidy up (a manual duplicate, a removal pending) are not
 faults: they are counted on the rule's own page, never in the dot. Below 760 px of width the
 sidebar becomes a Rules / Templates / Settings switcher above the page.
+
+### Selecting rows
+
+The three tables that act on many rows at once — a rule's **Sources**, a
+template's sources, and the **Effective whitelist** — select rows the same
+way.
+
+- **The first column is the selection.** The whole cell is the target, at
+  least 40×40 px however tall the row, so you do not have to aim for the box.
+  Every row has the column, so the table stays aligned; a row that cannot be
+  selected leaves it empty (a template's row, an entry the plugin manages),
+  or shows a greyed box whose reason is its
+  tooltip (a second spelling of an address already selected for adoption).
+- **The header's box** selects every row the filter shows, or clears them;
+  it is half-filled when only some are selected.
+- **Shift+click** gives every row between the last one you clicked and this
+  one the state this one takes: all selected, or all cleared. It never selects
+  the rows' text.
+- **Esc** clears the selection of the table you are in, unless a menu, a
+  dialog or a note being edited is open: then it closes that first.
+- **The bar above the table** says how many rows are selected, and how many
+  of them the filter hides, and holds the actions: **Add to template**,
+  **Move to template** and **Remove** on a sources table, **Adopt** on the
+  effective whitelist. An action that cannot apply is greyed, with its reason
+  as the tooltip. **Clear** empties the selection and puts the focus back on
+  the header's box. The bar keeps its height whether or not anything is
+  selected, so selecting never moves the table under the pointer; below
+  700 px the actions show short labels and Clear is an icon.
+
+A selection belongs to the page's rule or template: it is kept while the panel
+refreshes, loses the rows that disappear, and is cleared when you open another
+rule or template.
 
 The plugin writes `config.json` next to its binary on first start:
 
@@ -217,7 +252,8 @@ optional note, or put it in `rules[].static`.
   too. When the source the marker names stops wanting the address (removed from
   the rule, resolving elsewhere or answering NXDOMAIN, a static removed) and
   another source of the rule does, the next cycle rewrites the marker to name
-  that one: a single write under the same key, so the entry never leaves the
+  that one (a source known to want it comes before an FQDN that only keeps it
+  through its grace window): a single write under the same key, so the entry never leaves the
   whitelist, and only the owner changes (an adopted entry's original comment
   stays after the marker). The rewrite happens in the cycle that sees the
   change (the one that runs right after a save, or the periodic one for a
@@ -226,7 +262,8 @@ optional note, or put it in `rules[].static`.
   updated on the next cycle.*, and the next cycle retries it. A marker naming a source whose state
   is unknown (a lookup that failed other than NXDOMAIN, in or out of its grace)
   is left alone, and nothing is relabelled on a rule whose removals are
-  suspended.
+  suspended. Each relabel is written to the plugin's log, and the rule's header
+  says the last cycle's relabels beside what that cycle added and removed.
 - **A static that does not parse** (possible only by editing `config.json` by
   hand) is shown as "cannot be read" and is not authorised, and the rule's
   removals are suspended until it is fixed or removed, because the cycle cannot
@@ -307,6 +344,38 @@ what you now see. A change to a rule's own sources moves only that rule and is
 saved directly, as before; a note on a static changes no address and needs no
 preview either.
 
+### Add, move and remove sources
+
+A rule's or a template's own sources can be handed to a template without
+retyping them: from a row's **⋯** for one, or from the selection bar for many
+(see [Selecting rows](#selecting-rows)). Each is one change and one
+confirmation, previewed and bound to the revision like every other.
+
+- **Add to template** copies the selected sources into a template you pick,
+  or into a new one you name. The owner keeps them. Every rule the template
+  reaches gains their addresses, and the preview lists those rules; a source
+  the template already has is reported as already there, and when a static is
+  on both sides with different notes, the template's note is kept and the
+  preview names the one dropped. A new template made this way is not attached
+  anywhere.
+- **Move to template** copies them in the same way and removes them from the
+  owner, in one save. It only offers the templates the owner already uses,
+  directly or through another template, or a new one, which is attached to
+  the owner in the same save. That is what makes a move safe: the sources
+  keep applying to the owner through the template, so its addresses do not
+  change. Its Zoraxy entries stay as they are, same keys and same comments,
+  because a marker names the source and never the template it comes through.
+  The preview lists only the *other* rules the template reaches, which gain
+  the addresses. Statics move with their notes, verbatim.
+- **Remove** takes the selected sources off the owner in one save, all or
+  nothing. The preview lists the addresses that go; each entry is revoked on
+  the next cycle, unless another source of the rule still wants it.
+- **Remove duplicates of a template's sources.** When a template is attached
+  and the owner also has some of the same sources as its own, the template
+  row's **⋯** offers to remove them from the owner's own list; attaching a
+  template that brings sources the owner already has offers the same in the
+  attach dialog. The template still brings them, so no whitelist changes.
+
 ## Adoption and release
 
 **Adopt** and **Release** move a static's entry between you and the plugin.
@@ -325,8 +394,8 @@ entries.
   When applying a template finds manual entries equal to its statics, the
   preview offers to adopt them in the same confirmation.
 - **Any manual entry the plugin could manage can be adopted directly**, with no
-  static to add first. On the rule view, **Adopt** on such an entry — or tick
-  several and use **Adopt selected** — previews the change and, once you
+  static to add first. On the rule view, **Adopt** on such an entry — or
+  select several and use **Adopt** in the selection bar — previews the change and, once you
   confirm, makes each entry a static of the rule itself (never of a template),
   and then adopts it as above. The dialog has a note field for each entry,
   filled in with the entry's comment as you read it (`Mario & Co`): keep it,
@@ -342,17 +411,21 @@ entries.
   never-authorise list, and an address another source of the rule already
   holds ("already authorised by" that FQDN or provider).
 - **Duplicate spellings.** When the address is also listed by hand in another
-  form (`10.40.0.7` beside `10.40.0.7/32`), both plain Adopt and adopting as a
-  static remove that other manual spelling, but only after a re-read shows the
-  adopted entry carrying the plugin's marker. Adopting as a static names, in its
-  confirmation, the spellings it will remove; either outcome then says
-  "removed duplicate spelling 10.40.0.7". Plain Adopt, otherwise one click,
-  asks for confirmation when it will remove a duplicate spelling, naming each
-  one with its comment. One entry is left for the address:
-  the canonical one, which keeps its own comment behind the marker. The removed
-  spelling's comment survives only when adopting as a static, as the static's
-  note, and only if that spelling was the entry you chose to adopt; otherwise
-  it is gone with the entry.
+  form (`10.40.0.7` beside `10.40.0.7/32`), adopting it removes that other
+  manual spelling, but only after a re-read shows the adopted entry carrying
+  the plugin's marker, and only if the confirmation named it: plain Adopt
+  (otherwise one click) asks first and names each spelling it will remove with
+  its comment, adopting as a static names them in its confirmation, and
+  attaching a template lists, under the adoptions you tick, the spellings each
+  removes. A spelling added in Zoraxy after the dialog was drawn, or one whose
+  comment changed since, stays, and the outcome says it is still listed; the
+  others are reported as "removed duplicate spelling 10.40.0.7". One entry is
+  left for the address: the canonical one, which keeps its own comment behind
+  the marker. The removed spelling's comment survives only when adopting as a
+  static, as the static's note, and only if that spelling was the entry you
+  chose to adopt; otherwise it is gone with the entry. Choose one spelling:
+  once one is ticked, the others of the same address cannot be, and the server
+  refuses two spellings of one address in the same adoption, naming both.
 - **What adoption means afterwards:** the entry now follows the static. When
   nothing wants the address any more — the static removed, or the template
   that brought it detached from the rule — the plugin revokes it on the next
@@ -390,6 +463,13 @@ there, and what was skipped, and nothing is saved until you confirm.
 - **Copying is a union.** Nothing is removed from the target: what it already
   holds stays, and a source it already has is reported as already there. The
   source rule is read, never changed.
+- **Pick what to copy.** The preview of *Add sources from another rule* lists
+  that rule's sources with a box each, all ticked; untick what you do not
+  want, and the preview and the button (*Add 2 sources*) follow. A source the
+  target already has is listed as already here, with no box. The same goes for
+  *Add another rule's manual entries as statics*, entry by entry. **Review
+  again** after a refused confirmation keeps your ticks. While a copy is being
+  confirmed, the rule picker and the boxes are frozen.
 - **The target's note wins.** When a static is already in the target with a
   different note, the target keeps its note; the preview names the note that
   was dropped.
@@ -471,7 +551,10 @@ before you confirm, and nothing already here is removed.
   from another rule*: the target keeps what it has, and its note wins when a
   static is on both sides with different notes. The review shows the rule's
   sources in three columns: only in the file (added), only here (kept), in
-  both.
+  both. Above them, *Sources of the rule* lists the file rule's own FQDNs,
+  providers and statics with a box each, all ticked: untick one and it is
+  left out, and the review is previewed again before **Import** is enabled.
+  The templates the rule uses always come.
 - **Global settings are imported only when you tick *Also import global
   settings***, and only from a full export (*Download configuration*). The
   review lists each one as current → file. They include the never-authorise
@@ -488,18 +571,20 @@ before you confirm, and nothing already here is removed.
   not JSON or not an export of this plugin, an unknown format version,
   one written by a newer version of the plugin, and a file whose templates
   refer to each other in a cycle.
-- **Bound to what you reviewed.** Import carries the preview's revision and a
-  hash of the exact file previewed, and nothing is saved if either moved in
-  between. A configuration changed meanwhile (another tab, another operator)
-  answers *the configuration changed since the preview — review it again*; a
-  different file answers *the file changed since the preview — review it
-  again*.
+- **Bound to what you reviewed.** Import carries the preview's revision, a
+  hash of the exact file previewed and a hash of the choices it was taken
+  with (scope, source rule, target, settings, what was ticked), and nothing is
+  saved if any of them moved in between. A configuration changed meanwhile
+  (another tab, another operator) answers *the configuration changed since the
+  preview — review it again*; a different file answers *the file changed since
+  the preview — review it again*; other choices *the choices changed since the
+  preview — review it again*.
 
 The download is started through Zoraxy's own page, since its plugin frame
-blocks downloads. A refused export (a rule or template that no longer exists,
-after another tab changed the configuration) shows up only as a failed
-download in the browser, not as a message in the panel: reload the page and
-export again.
+blocks downloads. The panel asks first whether the export would be given: a
+refused one (a rule or template that no longer exists, after another tab
+changed the configuration) is said in the panel with the reason, and nothing
+is downloaded.
 
 ## Rolling back to v1.2.x
 
@@ -651,9 +736,17 @@ as released at `v1.2.1` themselves, from the tag (`git archive`), so the clone
 needs its tags. Remove a worktree with
 `git -C <zoraxy checkout> worktree remove <dir>/zoraxy-v3.3.5` when you are done.
 
-Without `ZORAXY_BIN` every test is skipped and the run exits 0. Each run leaves
-its Zoraxy directory, logs included, under `$TMPDIR/fqdn-sync-e2e/`; runs older
-than a day are swept.
+Without `ZORAXY_BIN` every test is skipped and the run exits 0. Each run works
+in its own Zoraxy directory under `$TMPDIR/fqdn-sync-e2e/` and deletes it when
+it exits, after stopping Zoraxy and every plugin process Zoraxy started: also
+when a test fails, setup throws or the run is interrupted. A failed run keeps
+only its Zoraxy log, as `<run>.zoraxy.log` beside the directories;
+`FQDN_E2E_KEEP=1` keeps the whole directory. A run killed outright (SIGKILL)
+cannot clean up: the next run removes its directory and stops what it left
+running. `e2e/harness.test.js` checks all of this. Finding a leftover process
+by its working directory reads `/proc`, so it works on Linux only: elsewhere
+the cleanup relies on the process-group kill alone, and the cases of
+`e2e/harness.test.js` that read `/proc` are skipped with a message.
 
 ## Licence
 

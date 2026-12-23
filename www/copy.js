@@ -120,7 +120,7 @@ function copyConfirmable(preview) {
 
 // The confirmation's parameters: the preview's, and the fingerprint of the
 // manual entries it was built from, when it has one. revision is added by
-// confirmChange.
+// confirmOrReview.
 function copyConfirmParams(params, preview) {
     const out = Object.assign({}, params);
     if (preview && preview.entries) out.entries = preview.entries;

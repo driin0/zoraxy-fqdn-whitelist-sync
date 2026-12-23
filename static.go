@@ -48,13 +48,27 @@ func normaliseStatic(raw string) (string, error) {
 	return canonical, nil
 }
 
-// validateNote trims a note and refuses one that is too long or carries
-// control characters, which would break the panel's one-line rendering.
+// breaksNoteLine is a line or paragraph separator (U+2028, U+2029: Unicode
+// categories Zl and Zp). Not a control character, yet it breaks a line as a
+// newline does, so a note folds it to a space: here, in cleanNote, and in the
+// panel's noteText.
+func breaksNoteLine(r rune) bool {
+	return unicode.In(r, unicode.Zl, unicode.Zp)
+}
+
+// validateNote folds line separators to a space, trims the note and refuses
+// one that is too long or carries control characters, which would break the
+// panel's one-line rendering.
 func validateNote(note string) (string, error) {
-	note = strings.TrimSpace(note)
 	if !utf8.ValidString(note) {
 		return "", fmt.Errorf("note is not valid UTF-8")
 	}
+	note = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if breaksNoteLine(r) {
+			return ' '
+		}
+		return r
+	}, note))
 	if n := utf8.RuneCountInString(note); n > MaxStaticNoteChars {
 		return "", fmt.Errorf("note is %d characters, the limit is %d", n, MaxStaticNoteChars)
 	}

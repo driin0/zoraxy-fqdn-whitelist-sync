@@ -20,15 +20,22 @@
  */
 
 const { spawn } = require("node:child_process");
-const { mkdirSync, rmSync, readdirSync, existsSync, statSync, writeFileSync, appendFileSync, copyFileSync, chmodSync } = require("node:fs");
+const { mkdirSync, rmSync, readdirSync, readFileSync, readlinkSync, existsSync, statSync, writeFileSync, appendFileSync, copyFileSync, chmodSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const net = require("node:net");
 
-// Every run keeps its own directory under here. The current run's directory is
-// always left behind, and runs older than a day are swept at startup.
+// Every run gets its own directory under here, and deletes it when its process
+// exits, whatever the outcome. A failed run keeps only its Zoraxy logs, as
+// <run>.zoraxy.log beside the directories; FQDN_E2E_KEEP=1 keeps the whole
+// directory. The sweep at startup removes what a killed run could not: the
+// directory of a run whose process is gone, and anything older than a day.
+//
+// Measured on 2026-12-20, before this: /tmp/fqdn-sync-e2e had reached 6.4 GB
+// in 624 directories, and a plugin process had outlived its Zoraxy by 1.5 h.
 const RUNS = join(tmpdir(), "fqdn-sync-e2e");
 const KEEP_MS = 24 * 60 * 60 * 1000;
+const KEEP = process.env.FQDN_E2E_KEEP === "1";
 
 const USERNAME = "e2e";
 const PASSWORD = "e2e-test-password";
@@ -51,15 +58,151 @@ function skipOpts() {
     return reason ? { skip: reason } : {};
 }
 
+function alive(pid) {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (err) {
+        return err.code === "EPERM";
+    }
+}
+
+// groupAlive tells whether any process is left in the process group `pgid`.
+function groupAlive(pgid) {
+    try {
+        process.kill(-pgid, 0);
+        return true;
+    } catch (err) {
+        return err.code === "EPERM";
+    }
+}
+
+function killGroup(pgid, signal) {
+    try { process.kill(-pgid, signal); } catch { /* gone */ }
+}
+
+// killUnder SIGKILLs every process whose working directory is inside `dir`:
+// Zoraxy runs in the run's directory and each plugin in its own folder below
+// it, so this finds an orphan even after its group leader is gone. Linux only
+// (it reads /proc); elsewhere it does nothing, and the process-group kill in
+// stop() is all there is. The harness.test.js cases that read /proc skip there.
+function killUnder(dir) {
+    let pids;
+    try { pids = readdirSync("/proc").filter(n => /^\d+$/.test(n)); } catch { return; }
+    for (const pid of pids) {
+        let cwd;
+        try { cwd = readlinkSync(`/proc/${pid}/cwd`); } catch { continue; }
+        if (cwd === dir || cwd.startsWith(dir + "/")) {
+            try { process.kill(Number(pid), "SIGKILL"); } catch { /* gone */ }
+        }
+    }
+}
+
 function sweepOldRuns() {
     if (!existsSync(RUNS)) return;
     const now = Date.now();
     for (const name of readdirSync(RUNS)) {
+        if (name === ".boot.lock") continue;
         const path = join(RUNS, name);
         try {
-            if (now - statSync(path).mtimeMs > KEEP_MS) rmSync(path, { recursive: true, force: true });
+            const owner = Number(name.split("-")[0]);
+            const orphan = statSync(path).isDirectory() && Number.isInteger(owner) && owner !== process.pid && !alive(owner);
+            if (orphan || now - statSync(path).mtimeMs > KEEP_MS) {
+                if (statSync(path).isDirectory()) killUnder(path);
+                rmSync(path, { recursive: true, force: true });
+            }
         } catch { /* a run being swept by a parallel invocation is not our problem */ }
     }
+}
+
+// Zoraxy picks each plugin's port at random in 5800-6000, after checking it
+// is free, and the plugin binds it a few milliseconds later; this plugin exits
+// silently when the bind fails. Two instances booting at once in parallel
+// suites can pick the same port: seen on 2026-12-20, the plugin was gone
+// before the test looked for it. So boots are serialised across processes,
+// from spawn until Zoraxy answers (its plugins are bound by then), with a
+// lock directory under RUNS. A lock whose owner is dead is broken.
+const LOCK = join(RUNS, ".boot.lock");
+let lockHeld = false;
+
+async function bootLock(timeoutMs = 120000) {
+    mkdirSync(RUNS, { recursive: true });
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+        try {
+            mkdirSync(LOCK);
+            writeFileSync(join(LOCK, "pid"), String(process.pid));
+            lockHeld = true;
+            return;
+        } catch (err) {
+            if (err.code !== "EEXIST") throw err;
+        }
+        let owner = NaN;
+        let age = 0;
+        try { owner = Number(readFileSync(join(LOCK, "pid"), "utf8")); } catch { /* being written */ }
+        try { age = Date.now() - statSync(LOCK).mtimeMs; } catch { /* just released */ }
+        const dead = Number.isInteger(owner) && owner > 0 ? !alive(owner) : age > 10000;
+        if (dead) {
+            try { rmSync(LOCK, { recursive: true, force: true }); } catch { /* raced */ }
+            continue;
+        }
+        if (Date.now() > deadline) throw new Error(`boot lock ${LOCK} held for ${timeoutMs}ms`);
+        await sleep(50);
+    }
+}
+
+function bootUnlock() {
+    if (!lockHeld) return;
+    lockHeld = false;
+    try { rmSync(LOCK, { recursive: true, force: true }); } catch { /* gone */ }
+}
+
+// What this process started, for the exit handler: every run directory it
+// created, every process group not yet seen empty, and every instance not
+// stopped (its log is still only in memory).
+const ownDirs = new Set();
+const ownGroups = new Set();
+const unstopped = new Set();
+let failed = false;
+
+// cleanup runs once, synchronously, as the process exits: normal end, a thrown
+// before(), a failed test, or a signal. SIGKILL is the only way past it, and
+// the next run's sweep covers that.
+//
+// A run failed when a signal stopped it, or when it exits non-zero: node:test
+// sets process.exitCode for a failed test before the process exits, and an
+// uncaught error exits 1; the exit event's own code is consulted as well.
+// Then each instance's log is kept, the stopped ones' from disk and the
+// unstopped ones' from memory, written out first.
+let cleaned = false;
+function cleanup(code) {
+    if (cleaned) return;
+    cleaned = true;
+    const runFailed = failed || Boolean(code) || Boolean(process.exitCode);
+    bootUnlock();
+    for (const pgid of ownGroups) killGroup(pgid, "SIGKILL");
+    if (runFailed || KEEP) {
+        for (const inst of unstopped) {
+            try { appendFileSync(join(inst.dir, "zoraxy.log"), inst.log); } catch { /* best effort */ }
+        }
+    }
+    for (const dir of ownDirs) {
+        killUnder(dir);
+        if (KEEP) continue;
+        if (runFailed) {
+            const log = join(dir, "zoraxy.log");
+            try { if (existsSync(log)) copyFileSync(log, `${dir}.zoraxy.log`); } catch { /* best effort */ }
+        }
+        try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
+}
+process.on("exit", code => cleanup(code));
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.once(sig, () => {
+        failed = true;
+        cleanup();
+        process.exit(128 + (sig === "SIGINT" ? 2 : sig === "SIGTERM" ? 15 : 1));
+    });
 }
 
 function freePort() {
@@ -85,6 +228,8 @@ class Instance {
         this.jar = new Map();
         this.csrf = null;
         this.exited = new Promise(r => proc.once("exit", r));
+        this.stopping = null;
+        unstopped.add(this);
     }
 
     // ---- cookies ------------------------------------------------------------
@@ -202,28 +347,41 @@ class Instance {
     }
 
     // Kill the process GROUP, not just Zoraxy: it starts each enabled plugin as
-    // its own process, and SIGTERM to Zoraxy does not reliably take them with
-    // it. The group exists because spawn() is passed detached: true; killing by
-    // name would take a developer's own running plugin too.
+    // its own process, which stays in Zoraxy's group (exec.Command, no
+    // Setpgid), and SIGTERM to Zoraxy does not reliably take them with it. The group exists because
+    // spawn() is passed detached: true; killing by name would take a
+    // developer's own running plugin too.
     //
-    // Resolves once Zoraxy has exited, so the run's log is complete when it is
-    // written. The plugin process is in the same group and gets the same
-    // signal.
-    async stop() {
+    // Resolves once Zoraxy has exited AND the group is empty, so the run's log
+    // is complete when it is written and no plugin outlives its Zoraxy: what
+    // is still in the group a few seconds after Zoraxy is gone gets SIGKILL.
+    //
+    // Only the first call does anything; a later one waits for it. Once the
+    // group is empty its pid may be recycled by an unrelated process, so a
+    // second round of signals could reach a stranger.
+    stop() {
+        if (!this.stopping) this.stopping = this.stopOnce();
+        return this.stopping;
+    }
+
+    async stopOnce() {
+        const pgid = this.proc.pid;
         if (this.proc.exitCode === null && this.proc.signalCode === null) {
-            try {
-                process.kill(-this.proc.pid, "SIGTERM");
-            } catch {
-                this.proc.kill("SIGTERM");
-            }
-            const timer = setTimeout(() => {
-                try { process.kill(-this.proc.pid, "SIGKILL"); } catch { /* gone */ }
-            }, 10000);
+            killGroup(pgid, "SIGTERM");
+            const timer = setTimeout(() => killGroup(pgid, "SIGKILL"), 10000);
             await this.exited;
             clearTimeout(timer);
         }
+        const deadline = Date.now() + 6000;
+        while (groupAlive(pgid) && Date.now() < deadline) await sleep(100);
+        if (groupAlive(pgid)) {
+            killGroup(pgid, "SIGKILL");
+            while (groupAlive(pgid)) await sleep(20);
+        }
+        ownGroups.delete(pgid);
         // Appended: an instance started again in the same directory adds its own.
         appendFileSync(join(this.dir, "zoraxy.log"), this.log);
+        unstopped.delete(this);
     }
 }
 
@@ -248,6 +406,7 @@ async function start({ plugin = null, dir = null } = {}) {
         sweepOldRuns();
         dir = join(RUNS, `${process.pid}-${process.hrtime.bigint()}`);
         mkdirSync(dir, { recursive: true });
+        ownDirs.add(dir);
     }
 
     if (plugin) {
@@ -260,29 +419,47 @@ async function start({ plugin = null, dir = null } = {}) {
         }
     }
 
-    const port = await freePort();
-    const proc = spawn(bin, [
-        `-port=:${port}`,
-        "-mdns=false",                    // no multicast chatter from a test run
-        "-enablelog=false",               // logs to stdout, captured below
-        "-default_inbound_enabled=false", // never contend for :443
-        "-fastgeoip=false",               // skips loading the geoip table into memory
-    ], { cwd: dir, stdio: ["ignore", "pipe", "pipe"], detached: true });
-
-    const inst = new Instance(dir, port, proc);
-    proc.stdout.on("data", d => { inst.log += d; });
-    proc.stderr.on("data", d => { inst.log += d; });
-
+    // The lock is taken inside the try whose finally releases it: whatever
+    // throws while it is held (the port lookup, the spawn, the wait) releases
+    // it, or every later boot would wait on a live owner until it timed out.
+    let inst = null;
     try {
-        await inst.waitUntilUp();
+        try {
+            await bootLock();
+            const port = await freePort();
+            const proc = spawn(bin, [
+                `-port=:${port}`,
+                "-mdns=false",                    // no multicast chatter from a test run
+                "-enablelog=false",               // logs to stdout, captured below
+                "-default_inbound_enabled=false", // never contend for :443
+                "-fastgeoip=false",               // skips loading the geoip table into memory
+            ], { cwd: dir, stdio: ["ignore", "pipe", "pipe"], detached: true });
+
+            if (proc.pid !== undefined) ownGroups.add(proc.pid);
+            const started = new Instance(dir, port, proc);
+            inst = started;
+            proc.on("error", err => { started.log += `spawn failed: ${err.message}\n`; });
+            proc.stdout.on("data", d => { started.log += d; });
+            proc.stderr.on("data", d => { started.log += d; });
+            // Zoraxy alone does not keep this process alive: a failed test
+            // that never reaches stop() would otherwise hang the run forever,
+            // its exit handler (which stops Zoraxy and keeps the log) never
+            // reached. Every wait on Zoraxy holds a request or a timer.
+            proc.unref();
+            proc.stdout.unref();
+            proc.stderr.unref();
+            await inst.waitUntilUp();
+        } finally {
+            bootUnlock();
+        }
         await inst.refreshCsrf();
         if (!reuse) await inst.post("/api/auth/register", { username: USERNAME, password: PASSWORD });
         await inst.post("/api/auth/login", { username: USERNAME, password: PASSWORD });
     } catch (err) {
-        await inst.stop();
+        if (inst) await inst.stop();
         throw err;
     }
     return inst;
 }
 
-module.exports = { start, skipReason, skipOpts, sleep, RUNS };
+module.exports = { start, skipReason, skipOpts, sleep, groupAlive, RUNS };

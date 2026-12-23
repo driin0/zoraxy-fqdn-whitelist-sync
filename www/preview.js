@@ -43,7 +43,11 @@ function noChangeHTML(p, opts) {
     const rules = (p && p.rules) || [];
     const where = rules.length === 1 ? previewRuleName(rules[0].rule_id, o) : "every rule it reaches";
     let html;
-    if (rules.length === 0) {
+    if (rules.length === 0 && o.op === "absorb") {
+        // The template is attached, so it reaches the owner: what absorb
+        // takes from the own list the template still brings.
+        html = "<p><b>✓ Whitelist unchanged.</b> The template still brings every source removed here: nothing to add or remove.</p>";
+    } else if (rules.length === 0) {
         html = "<p><b>✓ Whitelist unchanged.</b> This reaches no rule yet: nothing to add or remove.</p>";
     } else if (REMOVING_OPS.indexOf(o.op) >= 0) {
         html = "<p><b>✓ Whitelist unchanged.</b> Every address stays on " + escPrev(where) + ": another source still wants it.</p>";
@@ -117,7 +121,9 @@ function renderPreview(p, opts) {
                     '<label class="adoptChoice" style="display:block;margin:0.3em 0;cursor:pointer;"><input type="checkbox" class="adoptCidr" data-cidr="' +
                     escPrev(a.cidr) + '" checked> ' + escPrev(a.cidr) +
                     (a.comment ? ' <span class="muted">' + escPrev(a.comment) + "</span>" : "") + "</label>"
-                ).join("") + "</div>";
+                ).join("") +
+                // Every box starts ticked; app.js redraws this on a tick.
+                '<div class="attachDupes">' + attachDupesHTML(adoptable, adoptable.map(a => a.cidr)) + "</div></div>";
         }
         html += "</div>";
     });
@@ -195,6 +201,19 @@ function collapseItems(items) {
     return out;
 }
 
+// The sentence for a report that adds nothing. Two operations over-claimed:
+// Save as template without its "with manual entries" box never looks at
+// manual entries (opts.withManual), and unpacking a template that holds no
+// sources (opts.templateEmpty) has none "already here" -- only the reference
+// goes.
+function copyNoneText(words, anyPresent, opts) {
+    const o = opts || {};
+    if (anyPresent && words.nonePresent) return words.nonePresent;
+    if (o.op === "template_from_rule" && !o.withManual) return "<b>Nothing to save.</b> The rule has no sources.";
+    if (o.op === "unpack" && o.templateEmpty && !anyPresent) return "<b>Nothing to move.</b> The template has no sources: only the reference goes.";
+    return words.none;
+}
+
 function renderCopyReport(report, opts) {
     if (!report) return "";
     const words = COPY_WORDS[(opts && opts.op) || ""] || COPY_WORDS_DEFAULT;
@@ -210,7 +229,7 @@ function renderCopyReport(report, opts) {
         ? "<div><b>" + words.added + " (" + added.length + ")</b></div>" + copyItemsList(added, opts)
         // Nothing added because everything is there already is not the
         // same as nothing that could be added (nonePresent, when an op has it).
-        : "<p>" + (present.length > 0 && words.nonePresent ? words.nonePresent : words.none) + "</p>";
+        : "<p>" + copyNoneText(words, present.length > 0, opts) + "</p>";
     if (present.length > 0) {
         html += '<div class="muted">' + words.present + " (" + present.length + ")</div>" + copyItemsList(present);
     }
@@ -280,6 +299,44 @@ function duplicateSpellingsHTML(dupes) {
         "</ul>";
 }
 
+// --- the attach dialog's adoption ---------------------------------------------
+//
+// An attach to a rule can adopt, in the same confirmation, the manual entries
+// equal to the template's statics (the preview's adoptable, each
+// {cidr, stored, comment, duplicates}). stored is the spelling the job keeps,
+// duplicates the other manual spellings it would remove: the dialog lists
+// those of the adoptions ticked, and Confirm sends them as remove, with the
+// kept spellings as keep, so the job removes no other.
+
+// The adoptions the preview offers on ruleId.
+function attachAdoptable(preview, ruleId) {
+    const r = ((preview && preview.rules) || []).find(x => x.rule_id === ruleId);
+    return (r && r.adoptable) || [];
+}
+
+function attachTickedDupes(adoptable, ticked) {
+    const on = new Set(ticked || []);
+    const out = [];
+    (adoptable || []).forEach(a => { if (on.has(a.cidr)) (a.duplicates || []).forEach(d => out.push(d)); });
+    return out;
+}
+
+// The list of the duplicate spellings the ticked adoptions remove ("" when
+// none), drawn under the boxes.
+function attachDupesHTML(adoptable, ticked) {
+    return duplicateSpellingsHTML(attachTickedDupes(adoptable, ticked));
+}
+
+// What Confirm adds to api/adopt for the ticked adoptions: keep, the spellings
+// kept, and remove, their duplicates with the comments shown, as JSON.
+function attachAdoptParams(adoptable, ticked) {
+    const on = new Set(ticked || []);
+    return {
+        keep: (adoptable || []).filter(a => on.has(a.cidr)).map(a => a.stored).join(","),
+        remove: JSON.stringify(attachTickedDupes(adoptable, ticked).map(d => ({ ip: d.ip, comment: d.comment || "" }))),
+    };
+}
+
 // Plain Adopt of cidr, an address already a static, goes straight to the job
 // unless the job will also remove other manual spellings of it (dupes, from
 // adoptDuplicateSpellings): then it asks first, since those entries and their
@@ -332,5 +389,6 @@ if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         renderPreview, renderCopyReport, renderJobOutcomes, renderRollbackConfirm, adoptManualTitle, renderAdoptManual, plainAdoptDialog,
         copySetItems, noteConflictsHTML, skippedHTML, shortenedHTML,
+        attachAdoptable, attachDupesHTML, attachAdoptParams,
     };
 }

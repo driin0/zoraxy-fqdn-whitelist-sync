@@ -6,8 +6,10 @@
  * revision (and, for the two that read manual entries, the entries
  * fingerprint) the preview answered.
  *
- * The tests share one instance and run in order: each starts from the
- * whitelists and the config the previous one left.
+ * The tests share one instance but not its contents: each makes the access
+ * rules it needs (fresh() below) and builds the entries it reads, so any one
+ * can run alone and in any order. What a test leaves behind (statics, a
+ * template) is on its own rules or is named, never read by another.
  */
 
 const { test, before, after } = require("node:test");
@@ -23,7 +25,6 @@ const opts = skipOpts();
 const answers = { [SHARED_FQDN]: "10.52.0.1" };
 let dns = null;
 let zx = null;
-const rules = {}; // name -> access rule id, created in Zoraxy
 const k = kit(() => zx);
 
 before(async () => {
@@ -41,7 +42,6 @@ before(async () => {
     });
     await k.ensureEnabled();
     await k.firstCycle();
-    for (const name of ["A", "B", "C", "D"]) rules[name] = await zx.createAccessRule(`e2e-copy-${name}`);
 });
 
 after(async () => {
@@ -49,12 +49,28 @@ after(async () => {
     if (dns) await dns.stop();
 });
 
+// fresh makes an access rule of its own for one test: a name no other test uses.
+let freshCount = 0;
+const fresh = label => zx.createAccessRule(`e2e-copy-${label}-${++freshCount}`);
+
+const ENTRIES_CHANGED = "the source rule's entries changed since the preview — review it again";
+
+// refusedWith checks a refusal whole: the status and the exact error the route
+// answered, not a pattern that any other refusal of the same family would match.
+const refusedWith = (status, message) => err => {
+    const m = /HTTP (\d+): (.*)$/s.exec(err.message);
+    assert.ok(m, "not an HTTP refusal: " + err.message);
+    assert.strictEqual(Number(m[1]), status, err.message);
+    assert.deepStrictEqual(JSON.parse(m[2]), { error: message });
+    return true;
+};
+
 const comments = async (ruleID, ip) => find(await zx.whitelist(ruleID), ip).map(e => e.Comment);
 const sorted = list => [...list].sort((a, b) => (a.IP + a.Comment).localeCompare(b.IP + b.Comment));
 const ruleState = async ruleID => (await k.state()).rules.find(r => r.rule_id === ruleID);
 
 test("copying a rule's manual entries makes them plugin-owned statics on the target", opts, async () => {
-    const { A, B } = rules;
+    const [A, B] = [await fresh("src"), await fresh("dst")];
     await zx.addIP("10.40.0.1/32", "Mario & Co", A);
     await zx.addIP("192.168.1.*", "", A);
     const before = sorted(await zx.whitelist(A));
@@ -86,14 +102,15 @@ test("copying a rule's manual entries makes them plugin-owned statics on the tar
 });
 
 test("a manual entry added to the source between preview and confirmation answers 409", opts, async () => {
-    const { A, C } = rules;
+    const [A, C] = [await fresh("src"), await fresh("dst")];
+    await zx.addIP("10.40.0.3/32", "early", A);
     const params = { from_rule: A, rule_id: C };
     const p = await k.preview({ op: "copy_manual", ...params });
     await zx.addIP("10.40.0.2/32", "late", A);
 
     await assert.rejects(
         k.post("/api/copy/manual", { ...params, revision: p.revision, entries: p.entries }),
-        /HTTP 409: .*the source rule's entries changed since the preview — review it again/);
+        refusedWith(409, ENTRIES_CHANGED));
     // The revision was still current: the refusal is the fingerprint's.
     assert.strictEqual((await k.state()).revision, p.revision, "something was saved");
     await k.cycle();
@@ -102,11 +119,12 @@ test("a manual entry added to the source between preview and confirmation answer
     // Without the fingerprint the confirmation is refused the same way.
     await assert.rejects(
         k.post("/api/copy/manual", { ...params, revision: p.revision }),
-        /HTTP 409: .*the source rule's entries changed/);
+        refusedWith(409, ENTRIES_CHANGED));
+    assert.strictEqual((await k.state()).revision, p.revision, "the confirmation without a fingerprint saved");
 });
 
 test("unpacking a template everywhere leaves both rules' whitelists as they were", opts, async () => {
-    const { C, D } = rules;
+    const [C, D] = [await fresh("one"), await fresh("two")];
     const shared = (await k.post("/api/template/create", { name: "Shared" })).id;
     await k.previewAndApply("/api/source/add", "source_add",
         { template_id: shared, kind: "static", value: "10.50.0.0/24", note: "Lab & bench" });
@@ -145,7 +163,9 @@ test("unpacking a template everywhere leaves both rules' whitelists as they were
 });
 
 test("save as template takes the rule's sources and manual entries, and attaching it brings them to another rule", opts, async () => {
-    const { A, B } = rules;
+    const [A, B] = [await fresh("src"), await fresh("other")];
+    await zx.addIP("10.40.0.1/32", "Mario & Co", A);
+    await zx.addIP("10.40.0.2/32", "late", A);
     await k.post("/api/source/add", { rule_id: A, kind: "static", value: "10.41.0.0/28", note: "own" });
     await k.cycle();
     const ruleBefore = await ruleState(A);
@@ -171,7 +191,7 @@ test("save as template takes the rule's sources and manual entries, and attachin
         assert.deepStrictEqual(await comments(RULE, ip), [STATIC_MARKER], `${ip} did not reach the third rule`);
     }
     assert.deepStrictEqual(tpl.static.map(s => s.note).sort(), ["Mario & Co", "late", "own"]);
-    // B, which the template is not attached to, is as the first test left it.
+    // B, made empty above and never attached to the template, gains nothing.
     assert.deepStrictEqual(await comments(B, "10.40.0.2/32"), []);
     // The source rule's own whitelist did not move.
     assert.deepStrictEqual(sorted(await zx.whitelist(A)), listingBefore);

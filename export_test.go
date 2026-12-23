@@ -177,6 +177,22 @@ func TestExportRouteIsAnAttachment(t *testing.T) {
 		t.Errorf("unknown template: %d", rec.Code)
 	}
 
+	// One template: its name labels the file, and the file holds it with what it
+	// needs (t1 refers to nothing here; "My T" is slugged).
+	rec = httptest.NewRecorder()
+	api.handleExport(rec, httptest.NewRequest(http.MethodGet, "/api/export?scope=templates&template_id=t1", nil))
+	if rec.Code != 200 {
+		t.Fatalf("one template: %d %s", rec.Code, rec.Body)
+	}
+	cd = rec.Header().Get("Content-Disposition")
+	if !strings.HasPrefix(cd, `attachment; filename="fqdn-sync-templates-my-t-`) || !strings.HasSuffix(cd, `.json"`) {
+		t.Errorf("template disposition = %q", cd)
+	}
+	var tf ExportFile
+	if err := json.Unmarshal(rec.Body.Bytes(), &tf); err != nil || tf.Scope != "templates" || len(tf.Templates) != 1 || tf.Templates[0].ID != "t1" {
+		t.Errorf("template body = %s (%v)", rec.Body, err)
+	}
+
 	// Routed through getOnly.
 	api2.Register("/exportui")
 	rec = httptest.NewRecorder()
@@ -204,5 +220,73 @@ func TestExportIsADeepCopy(t *testing.T) {
 	f.Rules[0].Static[0].CIDR = "X"
 	if !reflect.DeepEqual(cfg, exportFixture()) {
 		t.Errorf("the export shares memory with the config: %+v", cfg)
+	}
+}
+
+func TestExportLabelSurvivesAnUnknownTemplate(t *testing.T) {
+	cfg := exportFixture()
+	if got := exportLabel(cfg, "templates", "", "zzz", nil); got != "" {
+		t.Errorf("label for an unknown template = %q, want empty", got)
+	}
+	if got := exportLabel(cfg, "templates", "", "t2", nil); got != "Two" {
+		t.Errorf("label = %q, want Two", got)
+	}
+	if got := exportLabel(cfg, "rule", "r1", "", map[string]string{"r1": "Office"}); got != "Office" {
+		t.Errorf("label = %q, want Office", got)
+	}
+	if got := exportLabel(cfg, "rule", "r2", "", nil); got != "r2" {
+		t.Errorf("label = %q, want the id", got)
+	}
+}
+
+func TestExportErrorsDoNotEchoALongInput(t *testing.T) {
+	long := strings.Repeat("é", 5000)
+	for name, call := range map[string]func() error{
+		"template": func() error { _, err := BuildExport(exportFixture(), "templates", "", long, nil, exportAt); return err },
+		"rule":     func() error { _, err := BuildExport(exportFixture(), "rule", long, "", nil, exportAt); return err },
+		"scope":    func() error { _, err := BuildExport(exportFixture(), long, "", "", nil, exportAt); return err },
+	} {
+		err := call()
+		if err == nil {
+			t.Fatalf("%s: no error", name)
+		}
+		if n := len([]rune(err.Error())); n > 120 {
+			t.Errorf("%s: error is %d runes, want it bounded", name, n)
+		}
+		if !strings.Contains(err.Error(), "…") {
+			t.Errorf("%s: error %q does not show the cut", name, err)
+		}
+	}
+	// A short id is echoed whole.
+	if _, err := BuildExport(exportFixture(), "rule", "nope", "", nil, exportAt); err == nil || !strings.Contains(err.Error(), `"nope"`) {
+		t.Errorf("short id error = %v", err)
+	}
+}
+
+// check=1 asks whether the export would be given, without the file: the panel
+// asks first, because a refusal answered to the parent document's download
+// is only a failed file there. A refusal is the same 400 as the export's; an
+// export that would be given answers {"ok":true}, and no attachment.
+func TestExportCheckAnswersWithoutTheFile(t *testing.T) {
+	cfgJSON := `{"schema":3,"interval_seconds":60,"unroutable_cidrs":[],"templates":[{"id":"t1","name":"My T","fqdns":["a.example.com"]}],"rules":[{"rule_id":"r1","fqdns":["x.example.com"]}]}`
+	api, _ := newAPIServer(t, cfgJSON, &fakeLister{})
+	for _, q := range []string{"scope=all", "scope=templates", "scope=templates&template_id=t1", "scope=rule&rule_id=r1"} {
+		rec := httptest.NewRecorder()
+		api.handleExport(rec, httptest.NewRequest(http.MethodGet, "/api/export?"+q+"&check=1", nil))
+		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"ok":true}` {
+			t.Errorf("%s: %d %s, want 200 {\"ok\":true}", q, rec.Code, rec.Body)
+		}
+		if cd := rec.Header().Get("Content-Disposition"); cd != "" {
+			t.Errorf("%s: a check answers an attachment: %q", q, cd)
+		}
+	}
+	for _, q := range []string{"scope=templates&template_id=zzz", "scope=rule&rule_id=nope", "scope=bogus"} {
+		plain := httptest.NewRecorder()
+		api.handleExport(plain, httptest.NewRequest(http.MethodGet, "/api/export?"+q, nil))
+		rec := httptest.NewRecorder()
+		api.handleExport(rec, httptest.NewRequest(http.MethodGet, "/api/export?"+q+"&check=1", nil))
+		if rec.Code != 400 || rec.Body.String() != plain.Body.String() {
+			t.Errorf("%s: check %d %s, export %d %s; want the same 400", q, rec.Code, rec.Body, plain.Code, plain.Body)
+		}
 	}
 }

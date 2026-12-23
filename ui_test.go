@@ -1062,8 +1062,8 @@ func TestPanelConfirmsWithThePreviewRevision(t *testing.T) {
 	if !strings.Contains(funcBody(t, src, "previewChange"), `"./api/preview"`) {
 		t.Error("previewChange does not ask api/preview")
 	}
-	if !strings.Contains(funcBody(t, src, "confirmChange"), "revision: revision") {
-		t.Error("confirmChange does not send the preview's revision")
+	if !strings.Contains(funcBody(t, src, "confirmOrReview"), "revision: revision") {
+		t.Error("confirmOrReview does not send the preview's revision")
 	}
 	// The sandbox has no allow-modals: confirm() answers false without asking.
 	if regexp.MustCompile(`[^.\w]confirm\(`).MatchString(funcBody(t, src, "openDialog")) {
@@ -1793,7 +1793,7 @@ func TestDialogReplacesTheInPagePanel(t *testing.T) {
 		t.Fatalf("reading embedded dialog.js: %v", err)
 	}
 	for _, want := range []string{
-		`dialogState.dismisses({ type: "keydown", key: ev.key })`,
+		`dialogState.dismisses({ type: "keydown", key: ev.key, composing: keyComposing(ev) })`,
 		`dialogState.dismisses({ type: "click", onOverlay: ev.target === ev.currentTarget })`,
 		"dialogState.show(", "dialogState.hide(", "contentHeight(", "dialogMaxHeight(",
 	} {
@@ -1841,7 +1841,9 @@ console.log(JSON.stringify({
 }
 
 // The browser half's decisions, driven through the controller dialog.js
-// wires to the DOM: who gets focus back, and what dismisses the dialog.
+// wires to the DOM: who gets focus back, and what dismisses the dialog. An
+// Escape that ends an IME composition drops the composed text: it does not
+// also close the dialog.
 func TestDialogControllerDismissAndFocus(t *testing.T) {
 	out := runDialogScript(t, `
 const body = { name: "body" }, btn = { name: "btn" }, inside = { name: "inside" }, gone = { name: "gone" };
@@ -1853,6 +1855,7 @@ r.closedEscape = c.dismisses({ type: "keydown", key: "Escape" });
 c.show(ctx(btn));
 r.open = c.isOpen();
 r.escape = c.dismisses({ type: "keydown", key: "Escape" });
+r.imeEscape = c.dismisses({ type: "keydown", key: "Escape", composing: true });
 r.enter = c.dismisses({ type: "keydown", key: "Enter" });
 r.overlay = c.dismisses({ type: "click", onOverlay: true });
 r.insideBox = c.dismisses({ type: "click", onOverlay: false });
@@ -1869,7 +1872,7 @@ r.goneReturn = c.hide(inDoc);
 c.show(ctx(body));
 r.bodyReturn = c.hide(inDoc);
 console.log(JSON.stringify(r));`)
-	want := `{"closedEscape":false,"open":true,"escape":true,"enter":false,"overlay":true,"insideBox":false,` +
+	want := `{"closedEscape":false,"open":true,"escape":true,"imeEscape":false,"enter":false,"overlay":true,"insideBox":false,` +
 		`"nestedReturn":"btn","closedAfterHide":true,"hideTwice":null,"goneReturn":null,"bodyReturn":null}`
 	if strings.TrimSpace(out) != want {
 		t.Errorf("controller:\n got %s\nwant %s", strings.TrimSpace(out), want)
@@ -2082,8 +2085,9 @@ func TestRulePageHasOneAddField(t *testing.T) {
 	if !strings.Contains(h, "addRequest(") {
 		t.Errorf("wiring: the Add handler does not ask addRequest:\n%s", h)
 	}
-	if !strings.Contains(funcBodyOfHandler(t, appJS(t), `"#sourceInput"`), "noteEnabled(") {
-		t.Error("wiring: the note is not enabled through noteEnabled")
+	// noteFieldAfterInput decides through noteEnabled (TestSourceNoteFieldFollowsTheInput).
+	if !strings.Contains(funcBodyOfHandler(t, appJS(t), `"#sourceInput"`), "noteFieldAfterInput(") {
+		t.Error("wiring: the note is not enabled through noteFieldAfterInput")
 	}
 }
 
@@ -2833,7 +2837,7 @@ func TestAdoptManualWiring(t *testing.T) {
 	for _, want := range []string{
 		`apiPost("./api/preview", { op: "adopt_manual", rule_id: rule, cidrs: ips.join(",") }`,
 		"adoptManualTitle(", "renderAdoptManual(", `"Adopt", function`,
-		`apiPost("./api/adopt-manual", { rule_id: rule, cidrs: ips.join(","), revision: preview.revision, entries: preview.entries, notes: adoptNotesJSON() }`,
+		`apiPost("./api/adopt-manual", { rule_id: rule, cidrs: ips.join(","), revision: preview.revision, entries: preview.entries, notes: adoptNotesJSON(),`,
 		"followJob(resp.job", `"Adopt failed", function (err, status)`,
 	} {
 		if !strings.Contains(f, want) {
@@ -2854,7 +2858,7 @@ func TestAdoptManualWiring(t *testing.T) {
 }
 
 // While an adopt-as-static preview is in flight, Adopt and Adopt selected are
-// drawn disabled: the flag lives in app.js and every redraw passes it, so the
+// drawn disabled: the flag lives in app.js, per rule, and every redraw passes it, so the
 // poll cannot make them clickable again; a second call returns at once, and
 // the flag drops (with a redraw) whether the preview is accepted or refused.
 func TestAdoptButtonsStayDisabledWhileThePreviewIsInFlight(t *testing.T) {
@@ -2871,15 +2875,16 @@ console.log("idle " + E.renderEntries(v, {selected:["192.0.2.7"]}));`)
 		t.Errorf("idle: a button is disabled:\n%s", lines[1])
 	}
 	app := appJS(t)
-	if !strings.Contains(funcBody(t, app, "drawEntries"), "busy: adoptPreviewInFlight") {
+	// The flag is per rule (TestAdoptPreviewBusyIsPerRule).
+	if !strings.Contains(funcBody(t, app, "drawEntries"), "busy: adoptPreviewBusy(adoptPreviewsInFlight, entriesShownFor)") {
 		t.Error("drawEntries does not pass the in-flight flag")
 	}
 	f := funcBody(t, app, "adoptManual")
-	guard, set, post := strings.Index(f, "if (adoptPreviewInFlight) return;"), strings.Index(f, "adoptPreviewInFlight = true;"), strings.Index(f, `apiPost("./api/preview"`)
+	guard, set, post := strings.Index(f, "if (adoptPreviewsInFlight.has(rule)) return;"), strings.Index(f, "adoptPreviewsInFlight.add(rule);"), strings.Index(f, `apiPost("./api/preview"`)
 	if guard < 0 || set < 0 || post < 0 || !(guard < set && set < post) {
 		t.Errorf("adoptManual does not guard and set the flag before the preview:\n%s", f)
 	}
-	if !strings.Contains(f, "adoptPreviewInFlight = false;") || !strings.Contains(f, `"Preview failed", settled)`) {
+	if !strings.Contains(f, "adoptPreviewsInFlight.delete(rule);") || !strings.Contains(f, `"Preview failed", settled)`) {
 		t.Errorf("the flag is not dropped on both answers:\n%s", f)
 	}
 }
@@ -3800,9 +3805,12 @@ const LIGHT = declared("body");
 const DARK = Object.assign({}, LIGHT, declared("body.darkTheme"));
 
 // Zoraxy v3.3.5's grounds (see the Go comment above).
+// secondary is not a ground: it is Zoraxy's --text_color_secondary, the ink of
+// .muted, which the panel uses as it is and never repaints (identical in
+// v3.3.6-rc1); it is measured where the panel draws text it chose to put in it.
 const GROUND = {
-  light: { panel: "#ffffff", cell: "#ffffff", highlight: "#543ab7" },
-  dark:  { panel: "#121214", cell: "#2a2a2d", highlight: "#5583ee" },
+  light: { panel: "#ffffff", cell: "#ffffff", highlight: "#543ab7", secondary: "#4b4b4b" },
+  dark:  { panel: "#121214", cell: "#2a2a2d", highlight: "#5583ee", secondary: "#94959c" },
 };
 // The dialog's overlay, read from the sheet: the dimmed page is the ground
 // the dialog's boundary is seen against.
@@ -3852,6 +3860,9 @@ const PAIRS = [
   // the links in a refused delete's dialog: text on the dialog's fill, which
   // is the panel's own ground
   ["refusal link, text", TEXT, "--fqdn-link", ["panel", "cell"]],
+  // a country's comment on its own line: Zoraxy's secondary
+  // ink, on the panel, and on a cell as the darkest ground it could sit on
+  ["country comment, Zoraxy's secondary text", TEXT, "secondary", ["panel", "cell"]],
 ];
 
 function measure(name, P) {
@@ -4429,8 +4440,8 @@ func TestCopyAndUnpackWiring(t *testing.T) {
 	if !strings.Contains(app, "const PICK_DEBOUNCE_MS = 300;") {
 		t.Error("wiring: the pick is not previewed after 300 ms")
 	}
-	if !strings.Contains(funcBody(t, app, "confirmChange"), "done(resp)") {
-		t.Error("wiring: confirmChange does not hand the answer to done (Save as template needs the new id)")
+	if !strings.Contains(funcBody(t, app, "confirmOrReview"), "done(resp)") {
+		t.Error("wiring: confirmOrReview does not hand the answer to done (Save as template needs the new id)")
 	}
 	choice := funcBody(t, app, "rowMenuChoice")
 	for _, want := range []string{"unpackRequest(", "openCopyDialog(", "unpackEverywhere("} {
@@ -4583,12 +4594,12 @@ func TestRefusalLinksKeepAMeasuredColour(t *testing.T) {
 	if !strings.Contains(string(page), "a.refusalLink { color: var(--fqdn-link, #0b5cad) !important;") {
 		t.Error("index.html has no rule painting a.refusalLink with var(--fqdn-link, <light value>)")
 	}
-	if !strings.Contains(ui_testSource(t), `"--fqdn-link", ["panel", "cell"]`) {
+	if !strings.Contains(uiTestSource(t), `"--fqdn-link", ["panel", "cell"]`) {
 		t.Error("the contrast guard's PAIRS do not measure --fqdn-link")
 	}
 }
 
-func ui_testSource(t *testing.T) string {
+func uiTestSource(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile("ui_test.go")
 	if err != nil {
@@ -4784,7 +4795,7 @@ console.log("params " + JSON.stringify([
   IO.importParams(Object.assign({}, st, {scope: "templates", info: f("templates")})),
   IO.importParams(Object.assign({}, st, {target: "x", info: f("rule", [{rule_id: "r1"}])})),
   IO.importParams(Object.assign({}, st, {scope: ""}))]));
-console.log("confirm " + JSON.stringify(IO.importConfirmParams({scope: "templates"}, {revision: "rv", file_hash: "fh"})));
+console.log("confirm " + JSON.stringify(IO.importConfirmParams({scope: "templates"}, {revision: "rv", file_hash: "fh", params_hash: "ph"})));
 const html = IO.renderImportBody(Object.assign({}, st, {scope: "rule"}), {targets: [{id: "x", name: "X"}]});
 const box = html.match(/<input type="checkbox"[^>]*>/)[0];
 console.log("box-all " + box);
@@ -4796,7 +4807,7 @@ console.log("note " + (html.indexOf("Includes the never-authorise list, which de
 		"enabled [true,true,false,false,false,false]",
 		`bad [{"error":"the file is not valid JSON"},{"error":"the file is not an fqdn-whitelist-sync export"},{"error":"the file is not an fqdn-whitelist-sync export"}]`,
 		`params [null,{"scope":"rule","from_rule":"r1","rule_id":"x","with_settings":"1"},{"scope":"templates","with_settings":"1"},{"scope":"templates"},{"scope":"templates"},{"scope":"rule","from_rule":"r1","rule_id":"x"},null]`,
-		`confirm {"scope":"templates","revision":"rv","file_hash":"fh"}`,
+		`confirm {"scope":"templates","revision":"rv","file_hash":"fh","params_hash":"ph"}`,
 		"note true",
 	} {
 		if !strings.Contains(out, want+"\n") {
@@ -4897,6 +4908,37 @@ console.log("fallback " + IO.ioDownload("./api/export?scope=all", lone) + " " + 
 	}
 }
 
+// A refused export is said in the panel: the export is checked first
+// (check=1, JSON), and only an accepted one is downloaded through the parent
+// document; a refusal is reported with the server's words and nothing is
+// downloaded. Every export of the panel goes through exportDownload.
+func TestExportIsCheckedBeforeTheDownload(t *testing.T) {
+	out := runIOScript(t, `
+const log = [];
+const get = answer => (url, ok, fail) => { log.push("get " + url); if (answer) { fail("unknown template \"zzz\""); } else { fail(null); ok({ok: true}); } };
+const download = url => log.push("download " + url);
+const report = msg => log.push("report " + msg);
+IO.exportChecked("./api/export?scope=templates&template_id=zzz", get(true), download, report);
+console.log("refused " + JSON.stringify(log.splice(0)));
+IO.exportChecked("./api/export?scope=all", get(false), download, report);
+console.log("given " + JSON.stringify(log.splice(0)));`)
+	for _, want := range []string{
+		`refused ["get ./api/export?scope=templates&template_id=zzz&check=1","report unknown template \"zzz\""]`,
+		`given ["get ./api/export?scope=all&check=1","download ./api/export?scope=all"]`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	app := appJS(t)
+	if n := strings.Count(app, "ioDownload("); n != 0 {
+		t.Errorf("ioDownload( is called %d times in app.js, want none: every export goes through exportDownload", n)
+	}
+	if g := funcBody(t, app, "exportDownload"); !strings.Contains(g, "exportChecked(") || !strings.Contains(g, "apiGet") || !strings.Contains(g, "ioDownload") {
+		t.Errorf("wiring: exportDownload does not check through apiGet before ioDownload:\n%s", g)
+	}
+}
+
 // The sidebar has Import / export after Settings, the compact switcher too,
 // the route #io parses and resolves, and leaving unsaved settings for it asks.
 func TestNavHasImportExport(t *testing.T) {
@@ -4958,7 +5000,7 @@ console.log(C.ruleMenuHTML());`)
 		t.Errorf("Export this rule is not under Reuse:\n%s", out)
 	}
 	choice := funcBody(t, appJS(t), "rowMenuChoice")
-	for _, want := range []string{"exportRuleRequest(", "ioDownload(", `exportURL("templates", { template_id: id })`} {
+	for _, want := range []string{"exportRuleRequest(", "exportDownload(", `exportURL("templates", { template_id: id })`} {
 		if !strings.Contains(choice, want) {
 			t.Errorf("wiring: rowMenuChoice lacks %s:\n%s", want, choice)
 		}
@@ -5026,7 +5068,7 @@ const busy = IO.renderImportBody(st, {targets: [{id: "r1", name: "Ufficio"}, {id
 console.log("busy " + JSON.stringify([/class="importTarget"[^>]*disabled/.test(busy), /importFromRule"[^>]*disabled/.test(busy),
   /importBackBtn"[^>]*disabled/.test(busy), (busy.match(/name="importScope"[^>]*disabled/g) || []).length]));
 st = IO.importPick(st, {target: "r2"});
-const preview = {revision: "rv", file_hash: "fh", rules: [], no_whitelist_change: true, import: {templates: [], rule: null, kept: null, settings: [], skipped: [], shortened_notes: []}};
+const preview = {revision: "rv", file_hash: "fh", params_hash: "ph", rules: [], no_whitelist_change: true, import: {templates: [], rule: null, kept: null, settings: [], skipped: [], shortened_notes: []}};
 const late = IO.importPreviewAnswer(st, start.seq, start.params, preview, []);
 console.log("late " + JSON.stringify([late === st, late.step, late.busy, late.params, late.target]));
 // The preview of the new pick, answered: step 3, the headline from its params.
@@ -5047,7 +5089,7 @@ console.log("importing " + JSON.stringify([/importBackBtn"[^>]*disabled/.test(in
 		`late [true,2,false,null,"r2"]`,
 		`done [3,{"scope":"rule","from_rule":"src","rule_id":"r2"}]`,
 		"headline Rule <b>Source</b> from the file → onto <b>Casa</b>",
-		`confirm {"scope":"rule","from_rule":"src","rule_id":"r2","revision":"rv","file_hash":"fh"}`,
+		`confirm {"scope":"rule","from_rule":"src","rule_id":"r2","revision":"rv","file_hash":"fh","params_hash":"ph"}`,
 		"importing [true,true]",
 	} {
 		if !strings.Contains(out, want) {
@@ -5068,6 +5110,30 @@ console.log("importing " + JSON.stringify([/importBackBtn"[^>]*disabled/.test(in
 			if !strings.Contains(body, w) {
 				t.Errorf("wiring: %s lacks %s", fn, w)
 			}
+		}
+	}
+}
+
+// The review's headline carries names that are not ours: a rule's name in the
+// file, the file's own name, the target rule's name from Zoraxy. Every one is
+// escaped, in both scopes.
+func TestImportHeadlineEscapesHostileNames(t *testing.T) {
+	out := runIOScript(t, `
+const hostile = '<img src=x onerror=alert(1)>';
+const preview = {revision: "rv", file_hash: "fh", rules: [], no_whitelist_change: true, import: {templates: [], rule: null, kept: null, settings: [], skipped: [], shortened_notes: []}};
+const names = {ruleName: id => hostile + id};
+const rule = {step: 3, fileName: hostile + ".json", info: {scope: "all", rules: [{id: "src", name: hostile + "src"}]}, params: {scope: "rule", from_rule: "src", rule_id: "r1"}, preview: preview};
+console.log("rule " + IO.renderImportBody(rule, names).match(/<div class="importWhat">(.*?)<\/div>/)[1]);
+const tpl = {step: 3, fileName: hostile + ".json", info: {scope: "all", rules: []}, params: {scope: "templates"}, preview: preview};
+console.log("templates " + IO.renderImportBody(tpl, names).match(/<div class="importWhat">(.*?)<\/div>/)[1]);
+console.log("whole " + IO.renderImportBody(rule, names).includes("<img") + " " + IO.renderImportBody(tpl, names).includes("<img"));`)
+	for _, want := range []string{
+		"rule Rule <b>&lt;img src=x onerror=alert(1)&gt;src</b> from the file → onto <b>&lt;img src=x onerror=alert(1)&gt;r1</b>",
+		"templates The templates of <b>&lt;img src=x onerror=alert(1)&gt;.json</b>",
+		"whole false false",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
 		}
 	}
 }
@@ -5278,9 +5344,9 @@ console.log(P.plainAdoptDialog("10.40.0.7/32", [{ip:"10.40.0.7", comment:x}, {ip
 	h = h[:strings.Index(h, "\n    });")]
 	for _, want := range []string{
 		"adoptDuplicateSpellings(entriesViewCache, [ip])",
-		"plainAdoptDialog(cidr, ",
+		"plainAdoptDialog(cidr, dupes)",
 		`"Adopt", send`,
-		"keep: ip",
+		"plainAdoptParams(rule, cidr, ip, dupes)",
 	} {
 		if !strings.Contains(h, want) {
 			t.Errorf("the Adopt handler lacks %s:\n%s", want, h)
@@ -5492,12 +5558,13 @@ console.log(P.renderAdoptManual(p, {ruleName, stored:{}}));`)
 }
 
 // A pasted tab or newline in a note is not a refusal: the panel turns every
-// control character into a space before posting, as noteFromComment does
-// server side, both in the adopt dialog and in the Sources note editor.
+// control character, and U+2028/U+2029, into a space before posting, as
+// noteFromComment does server side, both in the adopt dialog and in the
+// Sources note editor.
 func TestNoteTextFoldsControlCharacters(t *testing.T) {
 	out := runNodeScript(t, `const { noteText } = require("./www/html.js");
-console.log(JSON.stringify([noteText("a\tb"), noteText("x\r\ny"), noteText("p\u0085q\u007fr\u0001s"), noteText("plain é"), noteText(null)]));`)
-	if strings.TrimSpace(out) != `["a b","x  y","p q r s","plain é",""]` {
+console.log(JSON.stringify([noteText("a\tb"), noteText("x\r\ny"), noteText("p\u0085q\u007fr\u0001s"), noteText("plain é"), noteText(null), noteText("l\u2028p\u2029e")]));`)
+	if strings.TrimSpace(out) != `["a b","x  y","p q r s","plain é","","l p e"]` {
 		t.Errorf("noteText = %s", out)
 	}
 	app := appJS(t)
@@ -5996,7 +6063,7 @@ func TestSelectionWiring(t *testing.T) {
 		}
 	}
 	esc := funcBody(t, app, "escClearsSelection")
-	for _, want := range []string{`"Escape"`, "dialogState.isOpen()", ".rowMenu.active", "data-sel-table", "clearSelection("} {
+	for _, want := range []string{`"Escape"`, "keyComposing(ev)", "dialogState.isOpen()", ".rowMenu.active", "data-sel-table", "clearSelection("} {
 		if !strings.Contains(esc, want) {
 			t.Errorf("escClearsSelection lacks %s:\n%s", want, esc)
 		}
@@ -7075,7 +7142,7 @@ func TestImportReviewPick(t *testing.T) {
 const C = require("./www/copy.js");
 const rule = {added: {templates:["t_bbbbbbbbbb"], fqdns:["new.example.com"], providers:["cf"], static:[{cidr:"198.51.100.4/32", note:"<lab>"}]},
   already_present: {templates:[], fqdns:["own.example.com"], providers:[], static:[]}, note_conflicts:[], skipped:[], shortened_notes:[]};
-const preview = {revision:"r", file_hash:"h", rules:[], import:{templates:[], rule: rule, kept:{}, settings:[], skipped:[], shortened_notes:[]}};
+const preview = {revision:"r", file_hash:"h", params_hash:"p", rules:[], import:{templates:[], rule: rule, kept:{}, settings:[], skipped:[], shortened_notes:[]}};
 const items = C.pickItems(rule, {kinds:["fqdn","provider","static"]});
 const params = {scope:"rule", from_rule:"src", rule_id:"r2"};
 let st = {step:2, seq:4, busy:true, fileName:"f.json", info:{scope:"rule", rules:[{id:"src", name:"Source"}]}, scope:"rule", fromRule:"src", target:"r2"};
@@ -7100,7 +7167,7 @@ console.log("PARAMS " + JSON.stringify(IO.importConfirmParams(fresh.params, prev
 		"PENDING 5 true",
 		"LATE true",
 		`FRESH false [] false`,
-		`PARAMS {"fqdns":"[]","scope":"rule","from_rule":"src","rule_id":"r2","revision":"r","file_hash":"h"}`,
+		`PARAMS {"fqdns":"[]","scope":"rule","from_rule":"src","rule_id":"r2","revision":"r","file_hash":"h","params_hash":"p"}`,
 	} {
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("lacks %q:\n%s", want, out)
@@ -7278,5 +7345,883 @@ console.log("R " + failed.pickPending + " " + /<button[^>]*importPickRetryBtn[^>
 				t.Errorf("wiring: %s lacks %s", fn, want)
 			}
 		}
+	}
+}
+
+// An empty result says what is true of this request: Save as template without
+// "with manual entries" never names manual entries, and unpacking a template
+// that has no sources does not claim "every source is already here".
+func TestCopyReportEmptyWordingFollowsTheRequest(t *testing.T) {
+	out := runCopyScript(t, `
+const empty = {templates:[], fqdns:[], providers:[], static:[]};
+const none = {added:empty, already_present:empty, note_conflicts:[], skipped:[], shortened_notes:[]};
+const present = Object.assign({}, none, {already_present:{templates:[], fqdns:["a.example.net"], providers:[], static:[]}});
+const say = (k, r, o) => console.log(k + " " + JSON.stringify(P.renderCopyReport(r, o)));
+say("TFR_PLAIN", none, {op:"template_from_rule"});
+say("TFR_MANUAL", none, {op:"template_from_rule", withManual:true});
+say("UNPACK_EMPTY", none, {op:"unpack", templateEmpty:true});
+say("UNPACK_HELD", present, {op:"unpack"});
+say("UNPACK_PLAIN", none, {op:"unpack"});`)
+	line := func(k string) string {
+		return strings.SplitN(strings.SplitN(out, k+" ", 2)[1], "\n", 2)[0]
+	}
+	if l := line("TFR_PLAIN"); !strings.Contains(l, "Nothing to save.") || strings.Contains(strings.ToLower(l), "manual") {
+		t.Errorf("Save as template without manual entries names them:\n%s", l)
+	}
+	if l := line("TFR_MANUAL"); !strings.Contains(l, "none of its manual entries could be taken") {
+		t.Errorf("with manual entries ticked the wording must still say so:\n%s", l)
+	}
+	if l := line("UNPACK_EMPTY"); strings.Contains(l, "already here") || !strings.Contains(l, "has no sources") || !strings.Contains(l, "only the reference goes") {
+		t.Errorf("unpacking an empty template claims its sources are here:\n%s", l)
+	}
+	if l := line("UNPACK_HELD"); !strings.Contains(l, "Every source of the template is already here") {
+		t.Errorf("unpack with sources all present lost its wording:\n%s", l)
+	}
+	app := appJS(t)
+	if !strings.Contains(funcBody(t, app, "previewNames"), "withManual") || !strings.Contains(funcBody(t, app, "previewNames"), "templateEmpty") {
+		t.Error("wiring: previewNames does not hand the request's facts to the report")
+	}
+}
+
+// The line beside Import counts "before" the way the preview does: the
+// removals already due are not in entries_after, so they are put back.
+func TestImportEffectSummaryCountsDueRemovals(t *testing.T) {
+	out := runIOScript(t, `
+console.log("S " + IO.importEffectSummary({rules: [{rule_id: "r1", added: ["10.1.0.1/32"], removed: [], pending_removals: ["10.1.0.2/32", "10.1.0.3/32"], entries_after: 3}]}));`)
+	if !strings.Contains(out, "S r1: +1 address, none removed, 4 → 3 entries") {
+		t.Errorf("before count ignores the due removals:\n%s", out)
+	}
+}
+
+// What Tab can reach in the dialog: every branch of the selector leaves out
+// tabindex=-1, summary and contenteditable are in, and a hidden element is out
+// unless it holds focus already.
+func TestDialogFocusableSelectorAndVisibility(t *testing.T) {
+	out := runDialogScript(t, `
+console.log("SEL " + JSON.stringify(D.DIALOG_FOCUSABLE.split(", ")));
+console.log("VIS " + JSON.stringify([
+  D.focusableVisible({offsetParent: {}}, null),
+  D.focusableVisible({offsetParent: null}, null),
+  (function () { const el = {offsetParent: null}; return D.focusableVisible(el, el); })(),
+]));`)
+	if !strings.Contains(out, "VIS [true,false,true]") {
+		t.Errorf("visibility filter:\n%s", out)
+	}
+	var sel []string
+	if err := json.Unmarshal([]byte(strings.TrimSpace(strings.SplitN(strings.SplitN(out, "SEL ", 2)[1], "\n", 2)[0])), &sel); err != nil {
+		t.Fatalf("selector output: %v\n%s", err, out)
+	}
+	hasSummary, hasEditable := false, false
+	for _, b := range sel {
+		if !strings.Contains(b, `:not([tabindex="-1"])`) {
+			t.Errorf("branch %q does not exclude tabindex=-1", b)
+		}
+		hasSummary = hasSummary || strings.HasPrefix(b, "summary")
+		hasEditable = hasEditable || strings.HasPrefix(b, "[contenteditable")
+	}
+	if !hasSummary || !hasEditable {
+		t.Errorf("selector lacks summary (%v) or contenteditable (%v): %v", hasSummary, hasEditable, sel)
+	}
+}
+
+// The parent page scrolls under the frame: the band the dialog is placed in
+// moves with it, so the placement listens to the parent's scroll too.
+func TestDialogFollowsTheParentScroll(t *testing.T) {
+	d, err := content.ReadFile("www/dialog.js")
+	if err != nil {
+		t.Fatalf("reading embedded dialog.js: %v", err)
+	}
+	if !strings.Contains(string(d), `window.parent.addEventListener("scroll", queuePlaceDialog)`) {
+		t.Error("dialog.js does not re-place the dialog when the parent scrolls")
+	}
+}
+
+// Tab's candidates come from the pure pieces the tests pin: the selector and
+// the visibility predicate, not a filter written again inline.
+func TestTrapDialogTabUsesThePinnedPieces(t *testing.T) {
+	d, err := content.ReadFile("www/dialog.js")
+	if err != nil {
+		t.Fatalf("reading embedded dialog.js: %v", err)
+	}
+	body := funcBody(t, string(d), "trapDialogTab")
+	for _, want := range []string{"focusableVisible(", "DIALOG_FOCUSABLE"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("trapDialogTab no longer uses %s", want)
+		}
+	}
+}
+
+// The listeners put on Zoraxy's window (the parent) must not outlive this
+// frame: a reloaded plugin frame would leave closures behind.
+func TestDialogDropsParentListenersOnPagehide(t *testing.T) {
+	d, err := content.ReadFile("www/dialog.js")
+	if err != nil {
+		t.Fatalf("reading embedded dialog.js: %v", err)
+	}
+	s := string(d)
+	for _, want := range []string{
+		`window.addEventListener("pagehide"`,
+		`window.parent.removeEventListener("scroll", queuePlaceDialog)`,
+		`window.parent.removeEventListener("resize", queuePlaceDialog)`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("dialog.js lacks %s", want)
+		}
+	}
+}
+
+// --- effective whitelist, notes and countries ---------
+
+// keydownBody returns the source of the jQuery keydown handler delegated to
+// child under the element sel ($(sel).on("keydown", child, ...)), or, with
+// child "", the one bound on sel itself.
+func keydownBody(t *testing.T, src, sel, child string) string {
+	t.Helper()
+	head := "$(" + sel + `).on("keydown", `
+	if child != "" {
+		head += `"` + child + `", `
+	}
+	start := strings.Index(src, head+"function")
+	if start < 0 {
+		t.Fatalf("no keydown handler %s %s", sel, child)
+	}
+	end := strings.Index(src[start:], "\n    });")
+	if end < 0 {
+		t.Fatalf("keydown handler %s %s does not end", sel, child)
+	}
+	return src[start : start+end]
+}
+
+// The note field never shows a note Add would not send. When the input
+// stops reading as an address the note is put aside and the field emptied;
+// when it reads as one again, the note put aside comes back, unless something
+// was typed meanwhile.
+func TestSourceNoteFieldFollowsTheInput(t *testing.T) {
+	out := runRulePageScript(t, `
+const show = (l, r) => console.log(l + " " + JSON.stringify(r));
+show("typed", R.noteFieldAfterInput("10.0.0.1", "office", ""));
+show("to-host", R.noteFieldAfterInput("10.0.0.1x", "office", ""));
+show("still-host", R.noteFieldAfterInput("host.example", "", "office"));
+show("back", R.noteFieldAfterInput("10.0.0.2", "", "office"));
+show("back-typed", R.noteFieldAfterInput("10.0.0.2", "new", "office"));
+show("empty", R.noteFieldAfterInput("", "", ""));`)
+	for _, want := range []string{
+		`typed {"enabled":true,"value":"office","aside":""}`,
+		`to-host {"enabled":false,"value":"","aside":"office"}`,
+		`still-host {"enabled":false,"value":"","aside":"office"}`,
+		`back {"enabled":true,"value":"office","aside":""}`,
+		`back-typed {"enabled":true,"value":"new","aside":""}`,
+		`empty {"enabled":false,"value":"","aside":""}`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %s:\n%s", want, out)
+		}
+	}
+	app := appJS(t)
+	if h := funcBodyOfHandler(t, app, `"#sourceInput"`); !strings.Contains(h, "noteFieldAfterInput(") || !strings.Contains(h, ".val(") {
+		t.Errorf("wiring: the input does not set the note through noteFieldAfterInput:\n%s", h)
+	}
+	if h := funcBodyOfHandler(t, app, `"#addSourceBtn"`); !strings.Contains(h, `sourceNoteAside = ""`) {
+		t.Errorf("wiring: a successful Add leaves the note put aside behind:\n%s", h)
+	}
+}
+
+// A refresh that fails while the rule's view is on screen keeps the view
+// and says the refresh failed; only with nothing drawn yet is the error the
+// whole tab.
+func TestEntriesKeepTheViewOnAFailedRefresh(t *testing.T) {
+	out := runEntriesModule(t, `
+console.log("KEEP " + E.entriesKeepOnFailure(fixture) + " " + E.entriesKeepOnFailure(null));
+console.log("VIEW " + E.renderEntries(fixture, {refreshError: "HTTP 502: <bad>"}));
+console.log("PLAIN " + E.renderEntries(fixture));`)
+	if !strings.Contains(out, "KEEP true false") {
+		t.Errorf("decision:\n%s", out)
+	}
+	view := out[strings.Index(out, "VIEW "):strings.Index(out, "PLAIN ")]
+	if !strings.Contains(view, `class="muted entriesStale"`) || !strings.Contains(view, "HTTP 502: &lt;bad&gt;") ||
+		!strings.Contains(view, "entriesTable") || strings.Contains(view, "<bad>") {
+		t.Errorf("a failed refresh does not keep the table with an escaped notice:\n%s", view)
+	}
+	if strings.Contains(out[strings.Index(out, "PLAIN "):], "entriesStale") {
+		t.Error("the notice is drawn without a failed refresh")
+	}
+	app := appJS(t)
+	load := funcBody(t, app, "loadEntries")
+	for _, want := range []string{"entriesKeepOnFailure(entriesViewCache)", "entriesRefreshError = err", "entriesRefreshError = null"} {
+		if !strings.Contains(load, want) {
+			t.Errorf("loadEntries lacks %s:\n%s", want, load)
+		}
+	}
+	if !strings.Contains(funcBody(t, app, "drawEntries"), "refreshError: entriesRefreshError") {
+		t.Error("drawEntries does not pass the failed refresh")
+	}
+}
+
+// An adopt-as-static preview in flight holds back the Adopt buttons of
+// its own rule only.
+func TestAdoptPreviewBusyIsPerRule(t *testing.T) {
+	out := runEntriesModule(t, `
+const f = new Set(["r1"]);
+console.log("BUSY " + [E.adoptPreviewBusy(f, "r1"), E.adoptPreviewBusy(f, "r2"), E.adoptPreviewBusy(new Set(), "r1"), E.adoptPreviewBusy(f, null), E.adoptPreviewBusy(null, "r1")].join(","));`)
+	if !strings.Contains(out, "BUSY true,false,false,false,false") {
+		t.Errorf("busy:\n%s", out)
+	}
+	app := appJS(t)
+	if !strings.Contains(funcBody(t, app, "drawEntries"), "adoptPreviewBusy(adoptPreviewsInFlight, entriesShownFor)") {
+		t.Error("drawEntries does not ask whether this rule's preview is in flight")
+	}
+	adopt := funcBody(t, app, "adoptManual")
+	for _, want := range []string{"adoptPreviewsInFlight.has(rule)", "adoptPreviewsInFlight.add(rule)", "adoptPreviewsInFlight.delete(rule)"} {
+		if !strings.Contains(adopt, want) {
+			t.Errorf("adoptManual lacks %s", want)
+		}
+	}
+	if strings.Contains(app, "adoptPreviewInFlight") {
+		t.Error("the global adoptPreviewInFlight flag is still there")
+	}
+}
+
+// Enter (or Escape) that ends an IME composition commits the composed
+// text; it must not also save a note, add a source or submit a name.
+func TestIMECompositionNeverSavesOrSubmits(t *testing.T) {
+	out := runNodeScript(t, `const H = require("./www/html.js"); const S = require("./www/sources.js");
+console.log("COMP " + [{isComposing:true}, {originalEvent:{isComposing:true}}, {keyCode:229}, {originalEvent:{keyCode:229}},
+  {key:"Enter"}, {originalEvent:{isComposing:false, keyCode:13}}, null].map(H.keyComposing).join(","));
+console.log("NOTE " + [S.noteEditorKey("Enter", true), S.noteEditorKey("Escape", true), S.noteEditorKey("Enter", false), S.noteEditorKey("Escape")].join(","));`)
+	if !strings.Contains(out, "COMP true,true,true,true,false,false,false") {
+		t.Errorf("keyComposing:\n%s", out)
+	}
+	if !strings.Contains(out, "NOTE ,,save,cancel") {
+		t.Errorf("noteEditorKey:\n%s", out)
+	}
+	app := appJS(t)
+	for _, h := range []struct{ sel, child string }{
+		{`"#fqdnTable, #templateTable"`, ".noteInput"},
+		{`"#sourceInput, #sourceNoteInput"`, ""},
+		{`"#pageHeading"`, ".tplRenameInput"},
+		{`"#dialogBody"`, ".copyName"},
+		{`"#dialogBody"`, ".newTemplateName"},
+	} {
+		if body := keydownBody(t, app, h.sel, h.child); !strings.Contains(body, "keyComposing(ev)") {
+			t.Errorf("the keydown on %s %s ignores IME composition:\n%s", h.sel, h.child, body)
+		}
+	}
+}
+
+// An open note editor ends with its page: any other route — the
+// settings page, Import / export, another rule or template — closes it, so
+// coming back does not find it open.
+func TestNoteEditorEndsWithItsPage(t *testing.T) {
+	out := runSourcesScript(t, `
+const ed = {rule:"r1", cidr:"x"}, et = {template:"t1", cidr:"y"};
+const cases = [[ed, {kind:"rule", id:"r1", tab:null}], [ed, {kind:"rule", id:"r1", tab:"whitelist"}], [ed, {kind:"settings"}],
+  [ed, {kind:"io"}], [ed, {kind:"rule", id:"r2"}], [ed, {kind:"template", id:"r1"}], [et, {kind:"template", id:"t1"}],
+  [et, {kind:"rule", id:"t1"}], [null, {kind:"rule", id:"r1"}], [ed, null]];
+console.log("AFTER " + cases.map(([e, r]) => { const x = S.noteEditingAfterRoute(e, r); return x ? x.cidr : "-"; }).join(","));`)
+	if !strings.Contains(out, "AFTER x,x,-,-,-,-,y,-,-,x") {
+		t.Errorf("noteEditingAfterRoute:\n%s", out)
+	}
+	r, err := content.ReadFile("www/router.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(funcBody(t, string(r), "syncRoute"), "noteEditing = noteEditingAfterRoute(noteEditing, route)") {
+		t.Error("a route change does not end the note editor")
+	}
+	if !strings.Contains(funcBody(t, appJS(t), "noteEditingCidr"), "noteEditingAfterRoute(") {
+		t.Error("noteEditingCidr has a here-check of its own")
+	}
+}
+
+// Intl names an unknown region "Unknown Region" (ZZ); that is no name.
+func TestCountryNameOfAnUnknownRegion(t *testing.T) {
+	out := runEntriesModule(t, `
+console.log("NAMES " + JSON.stringify(["ZZ", "IT"].map(E.countryName)));
+console.log(E.renderEntries({...fixture, countries:[{cc:"zz", comment:""}]}));`)
+	if !strings.Contains(out, `NAMES ["","Italy"]`) || strings.Contains(out, "Unknown Region") ||
+		!strings.Contains(out, `<strong class="countryCode">ZZ</strong>`) {
+		t.Errorf("ZZ:\n%s", out)
+	}
+}
+
+// A country's comment sits on its own line under the name, quoted and
+// muted, so it does not read as part of the name; the line's ink is Zoraxy's
+// secondary text, measured in TestPanelColoursPassContrast.
+func TestCountryCommentOnItsOwnLine(t *testing.T) {
+	out := runEntriesModule(t, `
+console.log(E.renderEntries({...fixture, countries:[{cc:"it", comment:"<b>office</b>"}, {cc:"de", comment:""}]}));`)
+	if !strings.Contains(out, `<span class="countryName">Italy</span><span class="countryComment muted">“&lt;b&gt;office&lt;/b&gt;”</span>`) {
+		t.Errorf("comment markup:\n%s", out)
+	}
+	if strings.Count(out, "countryComment") != 1 {
+		t.Errorf("a country without a comment draws its line:\n%s", out)
+	}
+	b, _ := content.ReadFile("www/index.html")
+	if !strings.Contains(string(b), ".countriesRow .countryItem .countryComment { display: block;") {
+		t.Error("index.html does not put the comment on its own line")
+	}
+	if !strings.Contains(panelGuardScript, `"country comment, Zoraxy's secondary text"`) {
+		t.Error("the contrast guard does not measure the comment's ink")
+	}
+}
+
+// The adopt dialog keys each note by the stored form the
+// operator picked, read from the view they picked from, never from the view
+// on screen when the preview answers.
+func TestAdoptDialogKeysNotesFromThePickedView(t *testing.T) {
+	out := runEntriesModule(t, `
+const v = {entries:[{ip:"10.40.0.9", canonical:"10.40.0.9/32"}, {ip:"10.40.0.10/32", canonical:"10.40.0.10/32"}, {ip:"10.40.0.11", canonical:"10.40.0.11/32"}]};
+console.log("STORED " + JSON.stringify(E.adoptStoredForms(v, ["10.40.0.9", "10.40.0.10/32"])) + " " + JSON.stringify(E.adoptStoredForms(null, ["x"])));`)
+	if !strings.Contains(out, `STORED {"10.40.0.9/32":"10.40.0.9","10.40.0.10/32":"10.40.0.10/32"} {}`) {
+		t.Errorf("adoptStoredForms:\n%s", out)
+	}
+	adopt := funcBody(t, appJS(t), "adoptManual")
+	if !strings.Contains(adopt, "const view = entriesViewCache;") || !strings.Contains(adopt, "adoptStoredForms(view, ips)") ||
+		strings.Count(adopt, "entriesViewCache") != 1 {
+		t.Errorf("adoptManual reads the view again after the click:\n%s", adopt)
+	}
+}
+
+// --- the template page and the copy dialogs ---------
+
+// A small stand-in for jQuery over named elements, for the functions lifted
+// out of app.js below: each selector is one element that records its HTML,
+// its text, its jQuery data and the properties set on it.
+const jqStub = `
+const els = {};
+function el(sel) { return els[sel] || (els[sel] = { html: undefined, text: undefined, data: {}, props: {}, attrs: {}, classes: {} }); }
+const $ = function (sel) {
+  const e = el(String(sel));
+  const api = {
+    length: 1,
+    html(h) { if (h === undefined) return e.html; e.html = h; return api; },
+    empty() { e.html = ""; return api; },
+    text(t) { if (t === undefined) return e.text; e.text = t; return api; },
+    data(k, v) { if (v === undefined) return e.data[k]; e.data[k] = v; return api; },
+    removeData(k) { delete e.data[k]; return api; },
+    prop(k, v) { if (v === undefined) return e.props[k]; e.props[k] = v; return api; },
+    attr(k, v) { if (v === undefined) return e.attrs[k]; e.attrs[k] = v; return api; },
+    toggleClass(c, on) { e.classes[c] = !!on; return api; },
+    toggle() { return api; }, remove() { return api; }, trigger() { return api; },
+    find(s) { return $(String(sel) + " " + s); }, first() { return api; },
+    dropdown() { return api; }, removeClass() { return api; }, addClass() { return api; },
+  };
+  return api;
+};
+$.extend = function () { return Object.assign.apply(null, arguments); };
+function drawIfChanged($el, html) { if ($el.data("drawn") === html) return; $el.data("drawn", html); $el.html(html); }
+`
+
+// A template delete whose preview never reached the plugin (no answer,
+// the proxy's 200 with an error, a 5xx) is a toast, not the "Cannot delete"
+// dialog: that dialog explains a refusal the plugin made, which a transport
+// failure is not. deleteTemplate is lifted out of app.js and its onFail
+// called with each status.
+func TestTemplateDeleteFailureOpensTheRefusalDialogOnlyOnA4xx(t *testing.T) {
+	src := appJS(t)
+	out := runNodeScript(t, `const P = require("./www/templatepage.js");
+const deleteFailOpensDialog = P.deleteFailOpensDialog || (() => true);
+let onFail = null, dialogs = 0;
+function editedTemplate() { return { id: "t1", name: "Lavoro" }; }
+function previewChange(op, params, endpoint, title, done, fail) { onFail = fail; }
+function openDialog() { dialogs++; }
+function renderDeleteRefusal() { return ""; }
+function templateReferrerItems() { return []; }
+function cfgRules() { return []; } function stateTemplates() { return []; }
+const rulesCache = []; function deleteRefusalToast(e) { return e; } function unpackEverywhere() {}
+`+funcBody(t, src, "deleteTemplate")+`
+deleteTemplate();
+const got = {};
+[0, 200, 400, 404, 409, 422, 500, 502].forEach(s => { const before = dialogs; onFail("boom", s); got[s] = dialogs > before; });
+console.log(JSON.stringify(got));`)
+	want := `{"0":false,"200":false,"400":true,"404":true,"409":true,"422":true,"500":false,"502":false}`
+	if strings.TrimSpace(out) != want {
+		t.Errorf("refusal dialog per status = %s, want %s", strings.TrimSpace(out), want)
+	}
+}
+
+// A template route the state has not confirmed yet draws its
+// heading and a loading line, and never leaves under it the reaches, the
+// table or the table's selection bar and header box an earlier page drew.
+func TestTemplatePageWithNoTemplateClearsReachesAndTable(t *testing.T) {
+	src := appJS(t)
+	i := strings.Index(src, "const SEL_SLOTS = {")
+	if i < 0 {
+		t.Fatal("app.js has no SEL_SLOTS")
+	}
+	selSlots := src[i:i+strings.Index(src[i:], "};")+2] + "\n"
+	out := runNodeScript(t, `const P = require("./www/templatepage.js");
+const R = require("./www/rulepage.js");
+`+jqStub+`
+const renderPageHeading = R.renderPageHeading;
+const renderReachesLoading = P.renderReachesLoading || (() => "");
+const currentTemplate = "t1";
+function editedTemplate() { return null; }
+$("#templateReaches").html("OLD REACHES").data("drawn", "OLD REACHES");
+$("#templateTable").html("OLD ROWS").data("drawn", "OLD ROWS");
+$("#templateSelBar").html("OLD BAR").data("drawn", "OLD BAR");
+$("#templateSelHead").html("OLD HEAD").data("drawn", "OLD HEAD");
+`+selSlots+funcBody(t, src, "renderTemplatePage")+funcBody(t, src, "renderTemplateTable")+`
+renderTemplatePage();
+renderTemplateTable();
+console.log(JSON.stringify({ reaches: $("#templateReaches").html(), table: $("#templateTable").html(), heading: $("#pageHeading").html(),
+  bar: $("#templateSelBar").html(), head: $("#templateSelHead").html() }));`)
+	if strings.Contains(out, "OLD REACHES") || strings.Contains(out, "OLD ROWS") {
+		t.Errorf("an earlier page's reaches or rows stay under an unconfirmed template:\n%s", out)
+	}
+	// Nor its selection bar and header box.
+	if strings.Contains(out, "OLD BAR") || strings.Contains(out, "OLD HEAD") {
+		t.Errorf("an earlier template page's selection bar stays under an unconfirmed template:\n%s", out)
+	}
+	if !strings.Contains(out, "Loading") {
+		t.Errorf("no loading line while the state has not answered:\n%s", out)
+	}
+	if !strings.Contains(out, "t1") {
+		t.Errorf("the heading lost the template's id:\n%s", out)
+	}
+}
+
+// The empty-state routes (#rule, #template) say "No … yet" only once the
+// state has answered; before it, the page says it is loading.
+func TestEmptyPageTextWaitsForTheState(t *testing.T) {
+	out := runNavScript(t, `
+const f = N.emptyPageText || (() => "missing");
+console.log([f({kind:"rule", id:null}, false), f({kind:"template", id:null}, false), f({kind:"rule", id:null}, true), f({kind:"template", id:null}, true)].join("|"));`)
+	if strings.TrimSpace(out) != "Loading…|Loading…|No rules yet|No templates yet" {
+		t.Errorf("empty page texts = %q", strings.TrimSpace(out))
+	}
+	router, err := content.ReadFile("www/router.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(router), "emptyPageText(route, !!stateCache)") {
+		t.Error("wiring: syncRoute does not word #pageEmpty with emptyPageText(route, !!stateCache)")
+	}
+}
+
+// The empty attach menu uses its page's verb ("include" on a template),
+// and a page switch with nothing to offer on either side still redraws it.
+// populateAttachDropdown is lifted out of app.js.
+func TestEmptyAttachMenuSaysIncludeOnATemplate(t *testing.T) {
+	src := appJS(t)
+	out := runNodeScript(t, `const R = require("./www/rulepage.js");
+const { esc } = require("./www/html.js");
+`+jqStub+`
+const attachEmptyLabel = R.attachEmptyLabel || (() => "Nothing left to attach");
+function renderAttachMenu() { return "MENU"; }
+function attachChoice() {}
+let attachDropdownValues = [];
+let attachDropdownReady = false;
+`+funcBody(t, src, "populateAttachDropdown")+`
+populateAttachDropdown([], "rule");
+const onRule = $("#attachMenu").html();
+populateAttachDropdown([], "template");
+console.log(onRule + "|" + $("#attachMenu").html());`)
+	if strings.TrimSpace(out) != `<div class="disabled item">Nothing left to attach</div>|<div class="disabled item">Nothing left to include</div>` {
+		t.Errorf("empty attach menu, rule then template = %q", strings.TrimSpace(out))
+	}
+	if !strings.Contains(funcBody(t, src, "renderPage"), `populateAttachDropdown(attachChoices(refs, stateTemplates(), stateProviders(), tpl ? tpl.id : null), onTemplate ? "template" : "rule")`) {
+		t.Error("wiring: renderPage does not tell populateAttachDropdown which page it is on")
+	}
+}
+
+// The template's heading lists the cycles that name it, from the
+// results of the rules that reach it, once each; a cycle among other
+// templates, or a fault no template owns, is not this page's.
+func TestTemplateHeadingShowsTheCyclesThatNameIt(t *testing.T) {
+	out := runTemplatePageScript(t, templatePageFixture+`
+results.push({RuleID:"r5", Errors:["templates form a cycle: Cyc1 → Cyc2 → Cyc1 (each template applied once)"]});
+results.push({RuleID:"r7", Errors:["templates form a cycle: Cyc3 → Cyc4 → Cyc3 (each template applied once)", "templates form a cycle: Cyc3 → Cyc4 → Cyc3 (each template applied once)", "templates nested deeper than 8 (applied in full)"]});
+const f = P.templateSyncMessages || (() => []);
+const show = id => { const tpl = templates.find(x => x.id === id); return id + " " + JSON.stringify(f(tpl, cfgRules, templates, results)); };
+console.log(show("C1"));
+console.log(show("C4"));
+console.log(show("L"));
+console.log(show("Z"));
+const c1 = templates.find(x => x.id === "C1");
+console.log("h " + P.renderTemplateHeading(c1, P.templateSummary("C1", templates, cfgRules, results, available), { messages: f(c1, cfgRules, templates, results) }));`)
+	for _, want := range []string{
+		`C1 [{"text":"templates form a cycle: Cyc1 → Cyc2 → Cyc1 (each template applied once)","fault":true}]`,
+		`C4 [{"text":"templates form a cycle: Cyc3 → Cyc4 → Cyc3 (each template applied once)","fault":true}]`,
+		`L []`,
+		`Z []`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(out, "pageMessages") || !strings.Contains(out, "Cyc1 → Cyc2 → Cyc1") {
+		t.Errorf("the heading does not list the cycle:\n%s", out)
+	}
+	if !strings.Contains(funcBody(t, appJS(t), "renderTemplatePage"), "templateSyncMessages(tpl, cfgRules(), stateTemplates(), stateResults())") {
+		t.Error("wiring: renderTemplatePage does not pass the template's sync messages to its heading")
+	}
+}
+
+// A done that loads the state itself (Save as template: the route to
+// the new template resolves only once the state knows it) returns that load,
+// and the confirmation does not load the state a second time.
+func TestConfirmLoadsTheStateOnce(t *testing.T) {
+	src := appJS(t)
+	run := func(done string) string {
+		return runNodeScript(t, jqStub+`
+let loads = 0, dialogSeq = 1;
+function loadState() { loads++; return { done(f) { f(); return this; }, then(f) { f(); return this; } }; }
+function closeDialog() {} function notify() {} function offerReviewAgain() {}
+function apiPost(url, data, ok) { ok({ id: "t9" }); }
+`+funcBody(t, src, "confirmOrReview")+`
+confirmOrReview("./api/x", {}, "rev", `+done+`, null);
+console.log(loads);`)
+	}
+	if got := strings.TrimSpace(run(`function (resp) { return loadState(); }`)); got != "1" {
+		t.Errorf("a done that loads the state: %s loads, want 1", got)
+	}
+	if got := strings.TrimSpace(run(`function () {}`)); got != "1" {
+		t.Errorf("a done that does not: %s loads, want 1", got)
+	}
+	if got := strings.TrimSpace(run(`null`)); got != "1" {
+		t.Errorf("no done: %s loads, want 1", got)
+	}
+	if !strings.Contains(funcBody(t, src, "copyConfirm"), "return loadState().done(") {
+		t.Error("wiring: Save as template's done does not return its loadState")
+	}
+}
+
+// While a copy's confirmation is in flight, Preview, Enter in the name
+// and a changed pick do nothing: what is saved stays what the operator read.
+// The picker is frozen on screen too (freezeCopyPicker) and thawed on a
+// refusal.
+func TestCopyPreviewWaitsForAConfirmationInFlight(t *testing.T) {
+	src := appJS(t)
+	out := runNodeScript(t, jqStub+`
+let posts = 0, dialogSeq = 1, dialogConfirm = null;
+function apiPost() { posts++; }
+function copyParams() { return { rule_id: "r1", from_rule: "r2" }; }
+function copyPicked() { return {}; }
+function copyPicks() { return true; } function notify() {} function updateCopyConfirm() {} function copyConfirm() {}
+const preview = { revision: "x" };
+let copyFlow = { op: "copy_sources", rule: "r1", dialog: 1, seq: 0, params: {rule_id:"r1"}, preview: preview, base: {}, pick: null, timer: null, saving: true };
+const flow = copyFlow;
+`+funcBody(t, src, "copyRunPreview")+funcBody(t, src, "copyPreviewWhole")+funcBody(t, src, "copyPickerChanged")+`
+copyRunPreview();
+copyPickerChanged();
+console.log(JSON.stringify({ posts, kept: copyFlow.preview === preview }));`)
+	if strings.TrimSpace(out) != `{"posts":0,"kept":true}` {
+		t.Errorf("during a confirmation in flight: %s", strings.TrimSpace(out))
+	}
+	confirm := funcBody(t, src, "copyConfirm")
+	if !strings.Contains(confirm, "freezeCopyPicker(true)") || !strings.Contains(confirm, "freezeCopyPicker(false)") {
+		t.Errorf("wiring: copyConfirm does not freeze the picker while in flight and thaw it on a refusal:\n%s", confirm)
+	}
+}
+
+// A provider stale for more than a week is amber like any stale row: the
+// colour of the row agrees with the dot and the header, which say amber
+// (nav.js ruleDotFromResult); the age is in the label. No rule of the page
+// paints a stale row red.
+func TestAStaleRowStaysAmberPastAWeek(t *testing.T) {
+	out := runSourcesScript(t, `
+const now = Date.parse("2026-12-20T12:00:00Z");
+const res = age => ({Providers:[{id:"cf", error:"timeout", prefixes:["8.8.8.0/24"], stale_for:"8d", last_success: age}]});
+const p = r => S.providerStatus("cf", r, [], now);
+console.log("cls " + JSON.stringify([p(res("2026-12-19T12:00:00Z")).cls, p(res("2026-12-12T12:00:00Z")).cls, p(res("")).cls]));
+console.log("state " + JSON.stringify([p(res("2026-12-12T12:00:00Z")).state, p(res("")).state]));`)
+	if want := `cls ["status-stale","status-stale","status-stale"]`; !strings.Contains(out, want+"\n") {
+		t.Errorf("lacks %q:\n%s", want, out)
+	}
+	if want := `state ["stale","stale"]`; !strings.Contains(out, want+"\n") {
+		t.Errorf("lacks %q:\n%s", want, out)
+	}
+	b, _ := content.ReadFile("www/index.html")
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.Contains(line, "status-stale") && strings.Contains(line, "--fqdn-bad") {
+			t.Errorf("a stale row is painted red: %s", strings.TrimSpace(line))
+		}
+	}
+}
+
+// The last cycle's relabels are said under the rule's header, beside what the
+// same cycle added and removed: a note (no fault, no sync error), escaped,
+// naming the first five and counting the rest. A cycle that relabelled
+// nothing adds no line.
+func TestLastCycleRelabelsAreShown(t *testing.T) {
+	out := runSourcesScript(t, `
+const res = {RuleID:"r", Desired:{"10.42.0.5/32":"home.example"}, Added:["10.42.0.9/32"], Removed:[],
+  Relabelled:["10.42.0.5/32", "<b>x</b>"]};
+console.log("msgs " + JSON.stringify(R.ruleSyncMessages(res)));
+console.log("one " + JSON.stringify(R.ruleSyncMessages({RuleID:"r", Relabelled:["10.42.0.5/32"], Added:null, Removed:["10.42.0.7/32"]})));
+console.log("quiet " + JSON.stringify(R.ruleSyncMessages({RuleID:"r", Added:["10.42.0.9/32"], Removed:["10.42.0.7/32"]})));
+const many = Array.from({length: 8}, (_, i) => "10.42.1." + i + "/32");
+console.log("many " + JSON.stringify(R.ruleSyncMessages({RuleID:"r", Relabelled: many})));
+console.log("items " + JSON.stringify(R.ruleHeaderSummary({rule_id:"r"}, res, null, []).items));
+console.log("html " + R.renderRuleHeading("Office", "r", R.ruleHeaderSummary({rule_id:"r"}, res, null, []), R.ruleSyncMessages(res)));`)
+	for _, want := range []string{
+		`msgs [{"text":"Last cycle: 2 entries relabelled to the source that wants them now (10.42.0.5/32, <b>x</b>) · 1 added · 0 removed","fault":false}]`,
+		`one [{"text":"Last cycle: 1 entry relabelled to the source that wants it now (10.42.0.5/32) · 0 added · 1 removed","fault":false}]`,
+		"quiet []",
+		"items []",
+		`many [{"text":"Last cycle: 8 entries relabelled to the source that wants them now (10.42.1.0/32, 10.42.1.1/32, 10.42.1.2/32, 10.42.1.3/32, 10.42.1.4/32 and 3 more) · 0 added · 0 removed","fault":false}]`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(out, "(10.42.0.5/32, &lt;b&gt;x&lt;/b&gt;)") || strings.Contains(out, "<b>x</b>)</span>") {
+		t.Errorf("the relabel line is not escaped:\n%s", out)
+	}
+}
+
+// Plain Adopt sends the spellings its dialog named as remove, each with the
+// comment it showed, so the job deletes only those, and only unchanged (a
+// spelling added after the view loaded survives); the one-click path, with no
+// dialog, names none. keep is the spelling clicked.
+func TestPlainAdoptSendsTheNamedSpellings(t *testing.T) {
+	out := runEntriesModule(t, `
+console.log(JSON.stringify(E.plainAdoptParams("r1", "2001:db8::7/128", "2001:DB8::7/128", [{ip:"2001:db8::7/128", comment:"a"}, {ip:"2001:db8:0::7/128", comment:""}])));
+console.log(JSON.stringify(E.plainAdoptParams("r1", "10.40.0.7/32", "10.40.0.7/32", [])));
+console.log(JSON.stringify(E.plainAdoptParams("r1", "10.40.0.7/32", "10.40.0.7", null)));`)
+	for _, want := range []string{
+		`{"rule_id":"r1","cidrs":"2001:db8::7/128","keep":"2001:DB8::7/128","remove":"[{\"ip\":\"2001:db8::7/128\",\"comment\":\"a\"},{\"ip\":\"2001:db8:0::7/128\",\"comment\":\"\"}]"}`,
+		`{"rule_id":"r1","cidrs":"10.40.0.7/32","keep":"10.40.0.7/32","remove":"[]"}`,
+		`{"rule_id":"r1","cidrs":"10.40.0.7/32","keep":"10.40.0.7","remove":"[]"}`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %s:\n%s", want, out)
+		}
+	}
+}
+
+// One address, one spelling per adoption (the server refuses two): once a
+// spelling of an address is picked, every other spelling's box is drawn
+// disabled, with the reason in its title and to assistive technology, and a
+// click on it changes nothing. Select all, or a shift range, keeps one
+// spelling per address: the one adoptDuplicateSpellings keeps (the canonical
+// key when it is picked, otherwise the first in the view's order).
+func TestEntriesSelectionTakesOneSpellingPerAddress(t *testing.T) {
+	out := runEntriesModule(t, `
+const S = require("./www/selection.js");
+const v = {rule_id:"r", state:"analysed", analysed:true, entries:[
+  mk("10.40.0.7", {canonical:"10.40.0.7/32", static_candidate:true, comment:"front"}),
+  mk("10.40.0.7/32", {static_candidate:true, comment:"back"}),
+  mk("fd00:40::21/128", {canonical:"fd00:40::21/128", static_candidate:true}),
+  mk("FD00:40::22/128", {canonical:"fd00:40::22/128", static_candidate:true}),
+  mk("fd00:40:0::22/128", {canonical:"fd00:40::22/128", static_candidate:true})]};
+console.log("rows " + JSON.stringify(E.entriesSelRows(v, "all", new Set(["10.40.0.7"]))));
+const html = E.renderEntries(v, {filter:"all", selected:["10.40.0.7"]});
+console.log("cell " + html.match(/<td class="selCell">(?:(?!<\/td>).)*data-focus="sel:entries:10\.40\.0\.7\/32"(?:(?!<\/td>).)*<\/td>/)[0]);
+const all = S.selNew();
+S.selAllVisible(all, E.entriesSelRows(v, "all", all.keys), true);
+E.entriesSelNormalise(all, v);
+console.log("all " + JSON.stringify([...all.keys].sort()));
+const two = {keys: new Set(["10.40.0.7", "10.40.0.7/32", "fd00:40:0::22/128", "FD00:40::22/128"]), anchor: null};
+E.entriesSelNormalise(two, v);
+console.log("norm " + JSON.stringify([...two.keys].sort()));
+const click = {keys: new Set(["10.40.0.7"]), anchor: "10.40.0.7"};
+S.selToggle(click, "10.40.0.7/32", E.entriesSelRows(v, "all", click.keys), false);
+console.log("click " + JSON.stringify([...click.keys]));`)
+	for _, want := range []string{
+		`rows [{"key":"10.40.0.7","selectable":true},{"key":"10.40.0.7/32","selectable":false,"reason":"Another spelling of 10.40.0.7/32 is selected: an adoption takes one spelling per address"},` +
+			`{"key":"fd00:40::21/128","selectable":true},{"key":"FD00:40::22/128","selectable":true},{"key":"fd00:40:0::22/128","selectable":true}]`,
+		`all ["10.40.0.7/32","FD00:40::22/128","fd00:40::21/128"]`,
+		`norm ["10.40.0.7/32","FD00:40::22/128"]`,
+		`click ["10.40.0.7"]`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %s:\n%s", want, out)
+		}
+	}
+	cell := regexp.MustCompile(`(?m)^cell (.*)$`).FindStringSubmatch(out)
+	if cell == nil {
+		t.Fatalf("no disabled cell for the other spelling:\n%s", out)
+	}
+	for _, want := range []string{" disabled", `title="Another spelling of 10.40.0.7/32 is selected`, `class="selReason"`} {
+		if !strings.Contains(cell[1], want) {
+			t.Errorf("the other spelling's cell lacks %s:\n%s", want, cell[1])
+		}
+	}
+	app := appJS(t)
+	if g := funcBody(t, app, "selContext"); !strings.Contains(g, "entriesSelRows(entriesViewCache, entriesFilterChoice, sel.keys)") || !strings.Contains(g, "entriesSelNormalise(") {
+		t.Errorf("wiring: selContext does not give the entries rows the selection and its normaliser:\n%s", g)
+	}
+	h := app[strings.Index(app, `$(document).on("click", ".selHit"`):]
+	h = h[:strings.Index(h, "\n    });")]
+	if !strings.Contains(h, "ctx.after") {
+		t.Errorf("wiring: the selection click does not run the table's normaliser:\n%s", h)
+	}
+}
+
+// The note the add box put aside belongs to the page it was typed on: a route
+// change drops it, as it ends the note editor, so an address retyped on
+// another rule or template never brings back a note written for the first.
+func TestSourceNoteAsideEndsWithItsPage(t *testing.T) {
+	r, err := content.ReadFile("www/router.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sync := funcBody(t, string(r), "syncRoute")
+	if !strings.Contains(sync, `if (changed) sourceNoteAside = "";`) {
+		t.Errorf("a route change keeps the note put aside:\n%s", sync)
+	}
+}
+
+// The cycle's notes (ReconcileResult.Notes: no fault, such as a legacy
+// spelling's text not carried beside the operator's entry) are listed under
+// the rule's header as notes, escaped, and never count as sync errors.
+func TestCycleNotesAreShown(t *testing.T) {
+	out := runSourcesScript(t, `
+const res = {RuleID:"r", Desired:{}, Notes:["removed the marked spelling 10.43.0.7 beside <b>x</b>"]};
+console.log("msgs " + JSON.stringify(R.ruleSyncMessages(res)));
+console.log("items " + JSON.stringify(R.ruleHeaderSummary({rule_id:"r"}, res, null, []).items));
+console.log("html " + R.renderRuleHeading("Office", "r", R.ruleHeaderSummary({rule_id:"r"}, res, null, []), R.ruleSyncMessages(res)));
+console.log("null " + JSON.stringify(R.ruleSyncMessages({RuleID:"r", Notes:null})));`)
+	for _, want := range []string{
+		`msgs [{"text":"removed the marked spelling 10.43.0.7 beside <b>x</b>","fault":false}]`,
+		"items []",
+		"null []",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %s:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(out, "beside &lt;b&gt;x&lt;/b&gt;") {
+		t.Errorf("the note is not escaped:\n%s", out)
+	}
+}
+
+// Adopt as static sends the duplicate spellings its dialog listed, captured
+// with the view it was drawn from, as remove: the job removes no other.
+func TestAdoptManualSendsTheListedSpellings(t *testing.T) {
+	g := funcBody(t, appJS(t), "adoptManual")
+	for _, want := range []string{"const duplicates = adoptDuplicateSpellings(view, ips);", "remove: adoptRemoveParam(duplicates)"} {
+		if !strings.Contains(g, want) {
+			t.Errorf("adoptManual lacks %s:\n%s", want, g)
+		}
+	}
+}
+
+// The attach dialog's adoption lists the duplicate spellings it will remove
+// for the adoptions ticked, each with its comment, escaped, and sends them
+// back as remove with the spellings kept as keep: the job removes no other.
+// Unticking an adoption drops its duplicates from the list and from remove.
+func TestAttachAdoptionListsAndSendsItsDuplicates(t *testing.T) {
+	out := runPreviewScript(t, `
+const adoptable = [
+  {cidr:"10.40.0.1/32", stored:"10.40.0.1/32", comment:"a", duplicates:[{ip:"10.40.0.1", comment:"<b>bare</b>"}]},
+  {cidr:"10.40.0.2/32", stored:"10.40.0.2", comment:"", duplicates:null},
+  {cidr:"fd00::3/128", stored:"FD00::3/128", comment:"", duplicates:[{ip:"fd00:0::3/128", comment:""}]}];
+const p = {revision:"r", no_whitelist_change:true, rules:[{rule_id:"r1", added:[], removed:[], entries_after:3, adoptable: adoptable}]};
+console.log("of " + JSON.stringify(P.attachAdoptable(p, "r1").map(a => a.cidr)) + " " + JSON.stringify(P.attachAdoptable(p, "r9")));
+console.log("all " + JSON.stringify(P.attachAdoptParams(adoptable, ["10.40.0.1/32", "10.40.0.2/32", "fd00::3/128"])));
+console.log("some " + JSON.stringify(P.attachAdoptParams(adoptable, ["10.40.0.2/32", "fd00::3/128"])));
+console.log("html " + P.attachDupesHTML(adoptable, ["10.40.0.1/32", "10.40.0.2/32"]));
+console.log("none " + JSON.stringify(P.attachDupesHTML(adoptable, ["10.40.0.2/32"])));
+console.log("dialog " + P.renderPreview(p, {ruleName, adoption:{templateName:"T"}}));`)
+	for _, want := range []string{
+		`of ["10.40.0.1/32","10.40.0.2/32","fd00::3/128"] []`,
+		`all {"keep":"10.40.0.1/32,10.40.0.2,FD00::3/128","remove":"[{\"ip\":\"10.40.0.1\",\"comment\":\"<b>bare</b>\"},{\"ip\":\"fd00:0::3/128\",\"comment\":\"\"}]"}`,
+		`some {"keep":"10.40.0.2,FD00::3/128","remove":"[{\"ip\":\"fd00:0::3/128\",\"comment\":\"\"}]"}`,
+		`none ""`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %s:\n%s", want, out)
+		}
+	}
+	html := regexp.MustCompile(`(?m)^html (.*)$`).FindStringSubmatch(out)
+	if html == nil || !strings.Contains(html[1], "<li>10.40.0.1 <span class=\"muted\">“&lt;b&gt;bare&lt;/b&gt;”</span></li>") || strings.Contains(html[1], "fd00:0::3") {
+		t.Errorf("the ticked adoptions' duplicates are not listed, escaped, alone:\n%s", out)
+	}
+	dialog := regexp.MustCompile(`(?m)^dialog (.*)$`).FindStringSubmatch(out)
+	if dialog == nil || !strings.Contains(dialog[1], `<div class="attachDupes">`) || !strings.Contains(dialog[1], "fd00:0::3/128") {
+		t.Errorf("the dialog does not list every ticked adoption's duplicates at first:\n%s", out)
+	}
+	app := appJS(t)
+	op := funcBody(t, app, "openPreview")
+	for _, want := range []string{"attachAdoptParams(", "keep: ", "remove: ", "drawAttachDupes("} {
+		if !strings.Contains(op, want) {
+			t.Errorf("openPreview lacks %s:\n%s", want, op)
+		}
+	}
+	if !strings.Contains(app, `$("#dialogBody").on("change", ".adoptCidr", drawAttachDupes)`) {
+		t.Error("wiring: ticking an adoption does not redraw its duplicates")
+	}
+}
+
+// --- browser check on Zoraxy v3.3.5 -----------------------------------
+
+// A click on the cell around a selection box focuses nothing by itself (the
+// label's activation is cancelled), so Esc — which clears the table holding
+// the focus — did nothing after a mouse selection. The clicked box takes the
+// focus once the row is redrawn.
+func TestSelectionClickFocusesTheClickedBox(t *testing.T) {
+	app := appJS(t)
+	h := app[strings.Index(app, `"click", ".selHit"`):]
+	h = h[:strings.Index(h, "\n    });")]
+	key, redraw, focus := strings.Index(h, `$hit.find("input").attr("data-focus")`), strings.Index(h, "redrawSelection(table)"), strings.Index(h, "focusSelBox(focusKey)")
+	if key < 0 || redraw < 0 || focus < 0 || !(key < redraw && redraw < focus) {
+		t.Errorf("the .selHit handler does not focus the clicked box after the redraw:\n%s", h)
+	}
+	f := funcBody(t, app, "focusSelBox")
+	for _, want := range []string{`this.getAttribute("data-focus") === key`, "document.activeElement !== $box[0]", `.trigger("focus")`} {
+		if !strings.Contains(f, want) {
+			t.Errorf("focusSelBox lacks %s:\n%s", want, f)
+		}
+	}
+}
+
+// Clear is at least 32x32 CSS px to hit; the narrow frame's bare icon
+// measured 16x20 on v3.3.5.
+func TestSelClearTargetIsAtLeast32px(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)\.selBar \.selClear\s*\{([^}]*)\}`).FindStringSubmatch(string(b))
+	if m == nil {
+		t.Fatal("index.html has no .selBar .selClear rule")
+	}
+	for _, prop := range []string{"min-width", "min-height"} {
+		v := regexp.MustCompile(prop + `:\s*(\d+)px`).FindStringSubmatch(m[1])
+		if v == nil {
+			t.Errorf(".selClear has no %s in px: %s", prop, m[1])
+			continue
+		}
+		if n, _ := strconv.Atoi(v[1]); n < 32 {
+			t.Errorf(".selClear %s is %spx, want >= 32", prop, v[1])
+		}
+	}
+}
+
+// The header's messages (a relabel, a cycle note) keep their icon on the
+// message's line: Semantic's list rules make the item a list-item and the icon
+// a table-cell, and outrank a plain ".pageMessages .item".
+func TestPageMessagesKeepTheIconOnTheLine(t *testing.T) {
+	b, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(b)
+	item := regexp.MustCompile(`html body \.pageMessages\.ui\.list > \.item\s*\{([^}]*)\}`).FindStringSubmatch(css)
+	if item == nil || !strings.Contains(item[1], "display: flex") {
+		t.Errorf("the message item does not outrank .ui.list > .item with display: flex: %v", item)
+	}
+	icon := regexp.MustCompile(`html body \.pageMessages\.ui\.list > \.item > i\.icon\s*\{([^}]*)\}`).FindStringSubmatch(css)
+	if icon == nil || !strings.Contains(icon[1], "display: inline-block") {
+		t.Errorf("the message icon does not outrank .ui.list > .item > i.icon: %v", icon)
+	}
+}
+
+// Absorb leaves every whitelist as it is, and the template it absorbs into is
+// attached: the preview must not say the change reaches no rule.
+func TestAbsorbPreviewDoesNotSayItReachesNoRule(t *testing.T) {
+	out := runPreviewScript(t, `
+const p = {revision:"x-1", no_whitelist_change:true, rules:[]};
+console.log("absorb " + P.renderPreview(p, {ruleName, op:"absorb"}));
+console.log("other " + P.renderPreview(p, {ruleName, op:"source_add"}));`)
+	if a := lineWith(out, "absorb "); strings.Contains(a, "reaches no rule") || !strings.Contains(a, "✓ Whitelist unchanged.") ||
+		!strings.Contains(a, "The template still brings every source removed here") {
+		t.Errorf("absorb:\n%s", a)
+	}
+	if o := lineWith(out, "other "); !strings.Contains(o, "This reaches no rule yet") {
+		t.Errorf("an unattached change lost its wording:\n%s", o)
 	}
 }
