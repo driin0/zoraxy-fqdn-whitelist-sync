@@ -684,7 +684,7 @@ describe("the panel's wiring, in a browser", opts, () => {
 
     // A border, an inset shadow and a separator drawn outside are each an edge:
     // hovering must recolour the one a control has, never add another.
-    it("hovering never doubles a control's edge", () => Promise.all([false, true].flatMap(dark => [`#rule/${OFFICE}/sources`, `#rule/${OFFICE}/whitelist`, `#template/${TPL}`, "#settings", "#io"].map(route => on(route, { dark }, async p => {
+    for (const route of [`#rule/${OFFICE}/sources`, `#rule/${OFFICE}/whitelist`, `#template/${TPL}`, "#settings", "#io"]) it(`${route}: hovering never doubles a control's edge`, () => Promise.all([false, true].map(dark => on(route, { dark }, async p => {
         const edges = el => {
             const c = getComputedStyle(el), clear = x => x.includes(", 0)");
             const shadows = c.boxShadow === "none" ? [] : c.boxShadow.split(", rgb").filter(x => !clear(x) && !x.includes("0px 0px 0px 0px"));
@@ -704,7 +704,7 @@ describe("the panel's wiring, in a browser", opts, () => {
             assert.ok(over <= Math.max(1, rest), `${kind}, dark ${dark}: ${rest} edges, hovered ${over}`);
         }
         assert.ok(seen.size > 5, "no controls");
-    })))));
+    }))));
 
     it("the keyboard's focus is drawn on every kind of control", () => Promise.all([false, true].map(dark => on(`#rule/${OFFICE}/sources`, { dark }, async p => {
         const look = () => p.f.evaluate(() => { const c = getComputedStyle(document.activeElement); return [c.outlineStyle === "none" ? "" : c.outline, c.boxShadow, c.borderTopColor].join("|"); });
@@ -899,6 +899,32 @@ describe("the panel's wiring, in a browser", opts, () => {
         await eventually("the fields keep what was added", async () => await p.$("#sourceInput").inputValue() + await p.$("#sourceNoteInput").inputValue() === "");
     }));
 
+    it("a note belongs to the page it was typed on and to the source it was sent with", () => on(`#rule/${OFFICE}/sources`, {}, async p => {
+        const fields = async () => [await p.$("#sourceInput").inputValue(), await p.$("#sourceNoteInput").inputValue()];
+        const go = async (href, name) => {
+            await p.f.evaluate(h => { location.hash = h; }, href);
+            await eventually(`not on ${name}`, async () => (await p.$("#pageHeading").textContent()).includes(name));
+        };
+        await p.$("#sourceNoteInput").fill("Front desk");
+        await p.f.evaluate(h => { location.hash = h; }, `#rule/${OFFICE}/whitelist`);
+        await p.$("#tabWhitelist").waitFor({ state: "visible" });
+        assert.deepStrictEqual(await fields(), ["", "Front desk"], "another tab of the same rule");
+        await go(`#rule/${BRANCH}/sources`, "Branch");
+        assert.deepStrictEqual(await fields(), ["", ""], "another rule");
+        await p.$("#sourceInput").fill("desk.panel.test");
+        await p.$("#sourceNoteInput").fill("Front desk");
+        await go(`#rule/${OFFICE}/sources`, "Head office");
+        assert.deepStrictEqual(await fields(), ["desk.panel.test", "Front desk"], "a source with its note");
+        // The next source typed while the first is being saved.
+        let release;
+        p.stub.answer("/api/fqdn/add", () => new Promise(r => { release = () => r({ ok: true }); }));
+        await p.$("#sourceInput").press("Enter");
+        await eventually("not sent", async () => !!release);
+        await p.$("#sourceInput").fill("next.panel.test");
+        release();
+        await eventually("the saved note waits for the next source", async () => (await fields()).join() === "next.panel.test,");
+    }));
+
     it("Enter twice renames once", () => on(`#template/${TPL}`, {}, async p => {
         let release;
         p.stub.answer("/api/template/rename", () => new Promise(r => { release = () => r({ ok: true }); }));
@@ -1065,8 +1091,11 @@ describe("the panel's wiring, in a browser", opts, () => {
         await p.f.waitForFunction(r => rulesRun === r, run);
         // A manual entry removed in Zoraxy: the open rule follows its own view.
         view.entries.splice(view.entries.findIndex(e => !e.managed), 1);
+        view.countries = view.countries.filter(c => c.cc !== "fr");
         await p.poll();
         await shows(7, "7 addresses, 1 manual");
+        assert.deepStrictEqual(await p.$("#pageHeading .navMark").allTextContents(), ["CZ", "IT", "LAN"]);
+        rule.countries = view.countries.map(c => c.cc);
         // The other rules, and the marks, follow the next cycle.
         const other = p.stub.rules.find(r => r.id === BRANCH);
         Object.assign(other, { entries: 5, whitelist_enabled: true, countries: ["fr"] });

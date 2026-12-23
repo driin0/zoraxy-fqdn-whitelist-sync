@@ -668,7 +668,7 @@ function renderRulePage() {
     // entriesRuleGone): its whitelist tab is disabled.
     const gone = entriesRuleGone(currentRule, rulesLoaded && !rulesUnavailable, rulesCache);
     const tab = gone ? "sources" : currentRoute && currentRoute.kind === "rule" ? currentRoute.tab : null;
-    const toReview = entriesShownFor === currentRule ? entriesToReviewCount(entriesViewCache) : null;
+    const toReview = !gone && entriesShownFor === currentRule ? entriesToReviewCount(entriesViewCache) : null;
     const summary = ruleHeaderSummary(cfgRule(currentRule), resultFor(currentRule), toReview, stateTemplates());
     // Its counts are Zoraxy's list: nothing to count while that cannot be read.
     const listed = (resultFor(currentRule) || {}).ListFailed ? null : info;
@@ -743,11 +743,13 @@ function loadEntries() {
         entriesViewCache = view;
         entriesRefreshError = null;
         selPrune(selOf("entries", rule), entriesSelKeys(view));
-        // Newer than the rule list: its counts follow, in the sidebar too.
+        // Newer than the rule list: its counts and countries follow, in the
+        // heading and the sidebar too.
         const info = ruleInfo(rule);
         if (info) {
             info.entries = (view.entries || []).length;
             info.manual = (view.entries || []).filter(e => !e.managed).length;
+            info.countries = (view.countries || []).map(c => c.cc);
         }
         drawEntries();
         renderRulePage();
@@ -797,7 +799,7 @@ function loadState() {
         syncSettingsFromState(state);
         // The rule list is read again after every cycle: its counts, countries
         // and local network switch can change in Zoraxy at any time.
-        if (rulesRun !== null && (rulesRun !== state.last_run || rulesUnavailable)) loadRules();
+        if (rulesRun !== null && (rulesRun !== (state.last_run || "") || rulesUnavailable)) loadRules();
         else rulesRun = state.last_run || "";
         // The route is checked against the state on every answer: a template
         // deleted elsewhere, or a missing route on the first answer, moves the
@@ -2143,8 +2145,8 @@ $(function () {
     // route; the server validates, so anything it refuses comes back with its
     // own message. A template target is previewed first, as before.
     $("#addSourceBtn").on("click", function () {
-        const value = $("#sourceInput").val().trim();
-        const req = addRequest(value, $("#sourceNoteInput").val(), editTarget());
+        const value = $("#sourceInput").val().trim(), note = $("#sourceNoteInput").val();
+        const req = addRequest(value, note, editTarget());
         if (!req) { notify("Enter a hostname, an address or a CIDR", false); $("#sourceInput").trigger("focus"); return; }
         const clear = () => { $("#sourceInput, #sourceNoteInput").val(""); };
         if (req.preview) {
@@ -2155,8 +2157,9 @@ $(function () {
         sourceAdding = true;
         apiPost(req.endpoint, req.params, resp => {
             sourceAdding = false;
-            // Not what was typed since.
+            // Not what was typed since; but the note just saved is not the next source's.
             if ($("#sourceInput").val().trim() === value) clear();
+            else if ($("#sourceNoteInput").val() === note) $("#sourceNoteInput").val("");
             // The server stores a static address in canonical form; say so
             // when it is not what was typed, or the row would look like a
             // different entry.

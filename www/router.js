@@ -61,6 +61,10 @@ function syncRoute() {
     // A picker open on the page being left must not stay in the top layer
     // over the next one (selects.js).
     if (changed) { closeOpenSelects(); closeOpenMenus(); }
+    // A note with no source beside it was meant for the page being left: it
+    // must not go with the first source added to another rule or template.
+    if (currentRoute && (route.kind !== currentRoute.kind || route.id !== currentRoute.id) &&
+        !($("#sourceInput").val() || "").trim()) $("#sourceNoteInput").val("");
     currentRoute = route;
     if ((route.kind === "rule" || route.kind === "template") && route.id !== null) lastVisited[route.kind] = route.id;
     renamingTemplate = renamingAfterRoute(renamingTemplate, route);

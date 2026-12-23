@@ -3380,7 +3380,7 @@ console.log("unknown " + R.renderRuleTabs("r", null, 5, null, {entries:null}));`
 		t.Errorf("badge missing or not amber:\n%s", lines[0])
 	}
 	if strings.Contains(lines[1], "orange") || !strings.Contains(lines[1], `Effective whitelist <span class="ui mini label">0</span></a>`) || strings.Count(lines[2], "ui mini label") != 1 {
-		t.Errorf("nothing to review, still a badge:\n%s", lines[1])
+		t.Errorf("nothing to review, still a badge, or a count while it is unknown:\n%s\n%s", lines[1], lines[2])
 	}
 }
 
