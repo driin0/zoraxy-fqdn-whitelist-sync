@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -64,11 +65,31 @@ func TestLoadSchema3Config(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesInvalidFQDNInObject(t *testing.T) {
-	for _, bad := range []string{`{"name":"not a host"}`, `{"note":"no name"}`, `"not a host"`} {
-		p := writeTempConfig(t, `{"rules":[{"rule_id":"r1","fqdns":[`+bad+`]}]}`)
-		if _, err := LoadConfig(p); err == nil {
-			t.Errorf("%s was accepted", bad)
+// A name the panel would refuse, written by hand, neither stops the plugin nor
+// keeps the other sources from syncing: what the resolver accepts is resolved,
+// as v1.2.1 did, and the rest is an error of its own source.
+func TestHandWrittenNamesDoNotStopTheOthers(t *testing.T) {
+	cfg, err := LoadConfig(writeTempConfig(t, `{"unroutable_cidrs":[],"rules":[{"rule_id":"r1","fqdns":["nas","my_host.example.com","a.example.com.","not a host",{"note":"no name"},"b.example.com"]}]}`))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	var asked []string
+	client := newFakeClient()
+	r := NewReconciler(client, resolverFunc(func(name string) ([]string, error) {
+		asked = append(asked, name)
+		return []string{fmt.Sprintf("198.18.0.%d", len(asked))}, nil
+	}), time.Hour)
+	res := r.All(cfg, false)[0]
+	if want := []string{"nas", "my_host.example.com", "a.example.com.", "b.example.com"}; !reflect.DeepEqual(asked, want) {
+		t.Errorf("looked up %q, want %q", asked, want)
+	}
+	if len(res.Added) != 4 || len(res.Errors) != 2 {
+		t.Errorf("added %v, errors %v: want 4 and 2", res.Added, res.Errors)
+	}
+	view := AnalyseRule("r1", client.entries["r1"], nil, &res, cfg.Rules[0])
+	for _, e := range view.Entries {
+		if e.OwnerKind != "fqdn" {
+			t.Errorf("%s of %q: owner kind %q", e.IP, e.Owner, e.OwnerKind)
 		}
 	}
 }

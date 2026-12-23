@@ -818,7 +818,6 @@ func TestLoadRefusesStaticAsFQDNOrProvider(t *testing.T) {
 	for name, content := range map[string]string{
 		"fqdn":           `{"rules":[{"rule_id":"default","fqdns":["static"]}]}`,
 		"provider":       `{"rules":[{"rule_id":"default","fqdns":[],"providers":["static"]}]}`,
-		"invalid fqdn":   `{"rules":[{"rule_id":"default","fqdns":["not a name"]}]}`,
 		"empty provider": `{"rules":[{"rule_id":"default","fqdns":[],"providers":[""]}]}`,
 	} {
 		if _, err := LoadConfig(writeTempConfig(t, content)); err == nil {

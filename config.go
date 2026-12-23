@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 )
 
 // DefaultIntervalSeconds is used when the config omits an interval. 30s is
@@ -199,8 +200,12 @@ func LoadConfig(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-// validateSources refuses invalid FQDNs, and the reserved owner as an FQDN or
-// a provider id, on rules and templates alike, for the same reason unroutable_cidrs is validated at load. An
+// validateSources refuses the reserved owner as an FQDN or a provider id, on
+// rules and templates alike, for the same reason unroutable_cidrs is validated
+// at load. An FQDN the panel would refuse is not an error here: v1.2.1 loaded
+// whatever was written by hand and resolved it (a single label, a trailing dot,
+// an underscore), and one odd name must not stop the sync of every rule. What
+// cannot be looked up is reported on its own source (see lookupable). An
 // unknown provider id is not an error: the reconciler reports it like a failed
 // fetch, so a config naming a provider a later version added still loads.
 // LoadConfig skips this for a config too new to read, which a later version
@@ -226,9 +231,6 @@ func validateSources(cfg *Config) error {
 
 func validateSourceLists(fqdns, providers []string) error {
 	for _, fqdn := range fqdns {
-		if err := validateFQDN(fqdn); err != nil {
-			return err
-		}
 		if strings.EqualFold(strings.TrimSpace(fqdn), ReservedOwner) {
 			return fmt.Errorf("%q is reserved and cannot be an fqdn", fqdn)
 		}
@@ -283,6 +285,16 @@ func validateFQDN(fqdn string) error {
 		return fmt.Errorf("fqdn is empty")
 	}
 	if !fqdnPattern.MatchString(f) {
+		return fmt.Errorf("invalid fqdn: %q", fqdn)
+	}
+	return nil
+}
+
+// lookupable refuses a name that cannot be a source, from a hand-edited config:
+// empty, or with a space or a control character, which would also break the
+// marker its entries carry. Anything else is left to the resolver.
+func lookupable(fqdn string) error {
+	if fqdn == "" || strings.ContainsFunc(fqdn, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
 		return fmt.Errorf("invalid fqdn: %q", fqdn)
 	}
 	return nil

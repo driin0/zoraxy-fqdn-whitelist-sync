@@ -1032,7 +1032,9 @@ func (r *Reconciler) ask(answers map[string]fqdnAnswer, fqdn string) {
 	}
 	a := fqdnAnswer{}
 	a.last, a.hadLast = r.lastResolved[fqdn]
-	a.ips, a.err = r.Resolver.Resolve(fqdn)
+	if a.err = lookupable(fqdn); a.err == nil {
+		a.ips, a.err = r.Resolver.Resolve(fqdn)
+	}
 	answers[fqdn] = a
 }
 

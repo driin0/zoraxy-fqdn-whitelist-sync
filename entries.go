@@ -144,7 +144,7 @@ func AnalyseRuleVia(ruleID string, ips, countries []WhitelistEntry, res *Reconci
 				pv.view.OwnerKind = "static"
 			} else if _, isProv := LookupProvider(owner); isProv {
 				pv.view.OwnerKind = "provider"
-			} else if validateFQDN(owner) == nil {
+			} else if validateFQDN(owner) == nil || containsString(fqdnNames(rule.FQDNs), owner) {
 				pv.view.OwnerKind = "fqdn"
 			} else {
 				pv.view.OwnerKind = "unknown"

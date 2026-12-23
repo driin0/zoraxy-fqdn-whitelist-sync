@@ -359,10 +359,9 @@ func TestLoadToleratesACycleAndAnUnknownID(t *testing.T) {
 
 func TestLoadValidatesAndCanonicalisesTemplateSources(t *testing.T) {
 	for name, content := range map[string]string{
-		"fqdn":         `{"rules":[],"templates":[{"id":"t_aaaaaaaaaa","name":"A","fqdns":["static"]}]}`,
-		"invalid fqdn": `{"rules":[],"templates":[{"id":"t_aaaaaaaaaa","name":"A","fqdns":["not a name"]}]}`,
-		"provider":     `{"rules":[],"templates":[{"id":"t_aaaaaaaaaa","name":"A","providers":["static"]}]}`,
-		"empty":        `{"rules":[],"templates":[{"id":"t_aaaaaaaaaa","name":"A","providers":[" "]}]}`,
+		"fqdn":     `{"rules":[],"templates":[{"id":"t_aaaaaaaaaa","name":"A","fqdns":["static"]}]}`,
+		"provider": `{"rules":[],"templates":[{"id":"t_aaaaaaaaaa","name":"A","providers":["static"]}]}`,
+		"empty":    `{"rules":[],"templates":[{"id":"t_aaaaaaaaaa","name":"A","providers":[" "]}]}`,
 	} {
 		if _, err := LoadConfig(writeTempConfig(t, content)); err == nil {
 			t.Errorf("%s: load succeeded, want an error", name)
