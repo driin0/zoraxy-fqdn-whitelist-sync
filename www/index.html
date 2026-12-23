@@ -264,7 +264,9 @@
            filled with --fqdn-focus when ticked or partly ticked, the tick or
            the dash stroked in white light and the dark panel's #121214 dark
            ("selection box tick on its fill", 4.67 / 6.43). Hover darkens the
-           edge (--fqdn-hover); the keyboard's outline is every control's. */
+           edge (--fqdn-hover); the keyboard's outline is every control's. The
+           base's background shorthand also clears the image, so the marks'
+           rules below must outrank it. */
         html body .ui.table .selCell input.selBox[type="checkbox"] {
             -webkit-appearance: none; appearance: none; display: block;
             width: 16px; height: 16px; margin: 0; flex: none; box-sizing: border-box;
@@ -275,10 +277,10 @@
         html body .ui.table .selHit:hover input.selBox:not(:disabled) { border-color: var(--fqdn-hover, #595959); }
         html body .ui.table .selCell input.selBox:checked, html body .ui.table .selCell input.selBox:indeterminate { background-color: var(--fqdn-focus, #1678c2); border-color: var(--fqdn-focus, #1678c2); }
         html body .ui.table .selCell input.selBox:focus-visible:not(.selPointer) { outline: 2px solid var(--fqdn-focus, #1678c2); outline-offset: 1px; }
-        html body:not(.darkTheme) .selHit input.selBox:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.3l2.5 2.5 5-5.4' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
-        html body:not(.darkTheme) .selHit input.selBox:indeterminate { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6h7' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"); }
-        html body.darkTheme .selHit input.selBox:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.3l2.5 2.5 5-5.4' fill='none' stroke='%23121214' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
-        html body.darkTheme .selHit input.selBox:indeterminate { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6h7' fill='none' stroke='%23121214' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"); }
+        html body:not(.darkTheme) .ui.table .selCell .selHit input.selBox:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.3l2.5 2.5 5-5.4' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+        html body:not(.darkTheme) .ui.table .selCell .selHit input.selBox:indeterminate { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6h7' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"); }
+        html body.darkTheme .ui.table .selCell .selHit input.selBox:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.3l2.5 2.5 5-5.4' fill='none' stroke='%23121214' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+        html body.darkTheme .ui.table .selCell .selHit input.selBox:indeterminate { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6h7' fill='none' stroke='%23121214' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"); }
         /* The bar: above its table and outside the box that scrolls the table
            sideways, so a narrow frame scrolling the table keeps it in view
            (sticky inside that box did nothing: its containing block was the

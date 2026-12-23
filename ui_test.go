@@ -4719,10 +4719,10 @@ func TestEveryMenuTriggerStylesItsOpenState(t *testing.T) {
 	// The selection box's tick and dash are SVG strokes in the colours the
 	// guard measures as "checkmark": white in light, #121214 in dark.
 	for _, c := range []struct{ sel, stroke string }{
-		{"html body:not(.darkTheme) .selHit input.selBox:checked", "stroke='%23ffffff'"},
-		{"html body:not(.darkTheme) .selHit input.selBox:indeterminate", "stroke='%23ffffff'"},
-		{"html body.darkTheme .selHit input.selBox:checked", "stroke='%23121214'"},
-		{"html body.darkTheme .selHit input.selBox:indeterminate", "stroke='%23121214'"},
+		{"html body:not(.darkTheme) .ui.table .selCell .selHit input.selBox:checked", "stroke='%23ffffff'"},
+		{"html body:not(.darkTheme) .ui.table .selCell .selHit input.selBox:indeterminate", "stroke='%23ffffff'"},
+		{"html body.darkTheme .ui.table .selCell .selHit input.selBox:checked", "stroke='%23121214'"},
+		{"html body.darkTheme .ui.table .selCell .selHit input.selBox:indeterminate", "stroke='%23121214'"},
 	} {
 		ok := false
 		for _, r := range rules {

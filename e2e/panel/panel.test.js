@@ -124,6 +124,24 @@ describe("the panel's wiring, in a browser", opts, () => {
         }
     }
 
+    // Read from the computed style: the marks' rules were there, and lost to
+    // the box's own background shorthand.
+    for (const dark of [false, true]) {
+        it(`${dark ? "dark" : "light"}: a ticked box draws its tick, a partly ticked one its dash`, () => on(`#rule/${OFFICE}/sources`, { dark }, async p => {
+            const mark = sel => p.f.evaluate(s => getComputedStyle(document.querySelector(s)).backgroundImage, sel);
+            const row = "#fqdnTable .srcRow .selBox:not(:disabled)", head = "table:has(#fqdnTable) thead .selBox";
+            await p.$(row).first().waitFor();
+            assert.strictEqual(await mark(row), "none");
+            await p.$(row).first().click();
+            await eventually("the header is not partly ticked", () => p.f.evaluate(s => document.querySelector(s).indeterminate, head));
+            const ink = dark ? "%23121214" : "%23ffffff";
+            for (const sel of [row, head]) {
+                const image = await mark(sel);
+                assert.ok(image.includes("svg") && image.includes(ink), `${sel}: ${image.slice(0, 80)}`);
+            }
+        }));
+    }
+
     it("400px: a row's menu opens whole", () => on(`#rule/${OFFICE}/sources`, { width: 400 }, async p => {
         const key = "menu:static:10.96.0.0/24";
         await p.$(`[data-focus="${key}"]`).click();
