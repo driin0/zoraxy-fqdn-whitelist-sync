@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"net"
@@ -276,7 +277,10 @@ type Reconciler struct {
 	// Nil logs nothing.
 	Logf func(format string, args ...any)
 
-	now          func() time.Time
+	now func() time.Time
+	// failingSince is when each FQDN's current failure began: under its name
+	// for a lookup that failed whole, under familyClock for one that failed
+	// for one address family only.
 	failingSince map[string]time.Time
 	// lastResolved holds, per FQDN, the canonical routable addresses of its
 	// last successful resolution this run. It is what the grace path keeps:
@@ -298,6 +302,9 @@ type Reconciler struct {
 	// restored is the per-rule log behind ReconcileResult.Restored, oldest
 	// first.
 	restored map[string][]restoredRecord
+	// cycle holds the lookups already made on this cycle, by FQDN. Set by
+	// All for its own duration; nil when Rule is called on its own.
+	cycle map[string]fqdnAnswer
 }
 
 // restoredRecord is a RestoredEvent with its time kept as a time.Time, so
@@ -362,7 +369,23 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// static pass can also raise it for this cycle.
 	incomplete := rule.Incomplete
 
-	// 1. Read the current whitelist first: the grace path keeps only entries
+	// 0. Ask the network first: DNS answers and provider lists can take
+	// seconds, and the whitelist must be read after them. Read before, an
+	// entry the operator adds in Zoraxy meanwhile would be missing from the
+	// listing the writes below are decided on, and could be overwritten or
+	// removed.
+	answers := r.cycle
+	if answers == nil { // called outside All
+		answers = map[string]fqdnAnswer{}
+	}
+	for _, fqdn := range fqdnNames(rule.FQDNs) {
+		r.ask(answers, fqdn)
+	}
+	for _, id := range rule.Providers {
+		r.refreshProvider(id)
+	}
+
+	// 1. Read the current whitelist: the grace path keeps only entries
 	// we already own, and after a restart answers "what were this FQDN's last
 	// known IPs?" from their markers, which is what keeps the plugin free of
 	// its own persistent state.
@@ -431,9 +454,20 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	}
 	for _, fqdn := range fqdnNames(rule.FQDNs) {
 		wants.Sources[fqdn] = true
-		ips, err := r.Resolver.Resolve(fqdn)
-		if err == nil {
+		answer := answers[fqdn]
+		ips, err := answer.ips, answer.err
+		// One family answered with addresses and the other one failed: what
+		// was answered is used, what is missing is protected on its own.
+		var partial *PartialError
+		half := errors.As(err, &partial) && len(ips) > 0
+		if err == nil || half {
 			delete(r.failingSince, fqdn)
+			if half {
+				delete(r.failingSince, familyClock(fqdn, otherFamily(partial.Family)))
+			} else {
+				delete(r.failingSince, familyClock(fqdn, familyIPv4))
+				delete(r.failingSince, familyClock(fqdn, familyIPv6))
+			}
 			// Split the answer: an unroutable address is a statement that the
 			// device is down, not a location. It is dropped from the desired
 			// set, so whatever the device held before is revoked on this very
@@ -458,12 +492,52 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			// An all-offline answer is recorded too, as nothing: the DDNS
 			// reported the device unreachable, and a later failure must not
 			// revive the markers' older answer.
-			r.lastResolved[fqdn] = last
 			known := map[string]bool{}
 			for _, entry := range last {
 				known[entry] = true
 				wantedKnown(entry, fqdn)
 			}
+			// The device reported offline by one family is offline: there is
+			// no other half to protect.
+			if half && len(routable) > 0 {
+				missing := func(entries []string) []string { return entriesOfFamily(entries, partial.Family) }
+				kept := keepableOwned(r.Unroutable, missing(lastKnown(answer, managed, ownedBy[fqdn])))
+				left, inGrace := time.Duration(0), true
+				if len(kept) > 0 {
+					left, inGrace = r.graceLeft(familyClock(fqdn, partial.Family))
+				}
+				if inGrace {
+					// Unlimited by what this rule owns: another rule may
+					// hold more of them.
+					last = mergeEntries(last, missing(answer.last), missing(r.lastResolved[fqdn]), kept)
+				}
+				r.lastResolved[fqdn] = last
+				if inGrace && len(kept) > 0 {
+					for _, entry := range kept {
+						if _, exists := desired[entry]; !exists {
+							desired[entry] = fqdn
+						}
+					}
+					result.Resolved[fqdn] = append(routable, kept...)
+					result.Grace[fqdn] = left.Round(time.Minute).String()
+					result.addError(ErrorDetail{Kind: "fqdn", Owner: fqdn, Reason: err.Error(), Text: fmt.Sprintf(
+						"resolve %s: %v (keeping its last known %s addresses, %s of grace left)", fqdn, err, partial.Family, left.Round(time.Minute))})
+					// Not in wants.Known: half of its state is unknown, so no
+					// marker naming it is moved.
+					continue
+				}
+				// Nothing of that family to protect, or its window is over:
+				// the family that answers is the whole answer from here on,
+				// so a server that never answers for the other one does not
+				// leave the FQDN failing for good.
+				if len(kept) > 0 {
+					result.Notes = append(result.Notes, fmt.Sprintf(
+						"%s: %v, and its grace window is over: its last known %s addresses are no longer authorised", fqdn, err, partial.Family))
+				}
+				wants.Known[fqdn] = known
+				continue
+			}
+			r.lastResolved[fqdn] = last
 			wants.Known[fqdn] = known
 			continue
 		}
@@ -497,15 +571,10 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		// resolution this run (a restart) the marker is all that is left, so
 		// only entries naming this FQDN are kept: markers name a source that
 		// wanted the address at the last cycle.
-		var last []string
-		if resolved, ok := r.lastResolved[fqdn]; ok {
-			for _, entry := range resolved {
-				if _, owned := managed[entry]; owned {
-					last = append(last, entry)
-				}
-			}
-		} else {
-			last = ownedBy[fqdn]
+		last := lastKnown(answer, managed, ownedBy[fqdn])
+		if partial != nil {
+			// The other family did answer, with nothing.
+			last = entriesOfFamily(last, partial.Family)
 		}
 		kept := keepableOwned(r.Unroutable, last)
 		// An FQDN can legitimately keep nothing: its last resolution may hold
@@ -542,79 +611,8 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// — stays cheap.
 	for _, id := range rule.Providers {
 		wants.Sources[id] = true
-		st := r.providerStateFor(id)
-		provider, known := LookupProvider(id)
-		switch {
-		case !known:
-			// Reachable only from a hand-edited config or a downgraded binary.
-			// Treated exactly as a failed fetch with no new information: keep
-			// what is owned, say so. Revoking would take a site down over a
-			// downgrade.
-			st.lastErr = fmt.Sprintf("unknown provider %q", id)
-		case r.Fetcher == nil:
-			// Reachable today: main.go constructs the Reconciler with no
-			// Fetcher. No longer reachable from main.go, which wires one before the first cycle; four loop tests still construct it that way. An invariant that
-			// depends on the caller having wired a field is not an
-			// invariant — a hand-edited "providers" key must not panic the
-			// reconcile loop, it must fail like any other fetch.
-			st.lastErr = "no provider fetcher configured"
-		case r.shouldAttempt(st):
-			// Stamped before the fetch, not after: a forced cycle must count
-			// this as "attempted" whether the fetch that follows succeeds or
-			// fails, or a failing provider on N rules would be retried N
-			// times under force (it already can't happen on the schedule
-			// path, since nextAttempt itself blocks a same-cycle repeat).
-			if r.forceThisCycle {
-				st.lastForcedSeen = r.now()
-			}
-			prefixes, err := r.Fetcher.Fetch(provider)
-			// Shape and volume are checked here, on what the seam returned,
-			// rather than left to the implementation behind it. parsePrefixList
-			// does check every line it reads, but a guarantee that lives inside
-			// one implementation is not a guarantee of the plugin: this
-			// interface decides who may reach the proxied services, so its
-			// rules belong to the caller. Order matters — an entry that is not
-			// a CIDR would slip past validateAgainstUnroutable, which answers
-			// "no overlap" for anything it cannot parse.
-			if err == nil && len(prefixes) == 0 {
-				// An empty answer is a failure, never an instruction to
-				// authorise nothing. HTTPProviderFetcher refuses one of its own
-				// accord, but that is again a guarantee living in a single
-				// implementation: without this, any other fetcher returning
-				// nothing would have lastSuccess stamped and lastErr cleared,
-				// and the row would go green over a provider that authorises
-				// nothing at all.
-				err = fmt.Errorf("the fetch returned no prefixes")
-			}
-			if err == nil {
-				err = checkPrefixList(prefixes)
-			}
-			// From here on every prefix is in the one spelling `desired` and
-			// `managed` are keyed by — see canonicalPrefixList.
-			if err == nil {
-				prefixes, err = canonicalPrefixList(prefixes)
-			}
-			if err == nil {
-				err = validateAgainstUnroutable(prefixes, r.Unroutable)
-			}
-			if err != nil {
-				st.lastErr = err.Error()
-				st.nextAttempt = r.now().Add(providerRetryInterval)
-			} else {
-				st.prefixes = prefixes
-				st.lastSuccess = r.now()
-				st.lastErr = ""
-				// A zero ProviderPeriod — the field's own zero value before
-				// runReconcileLoop sets it from config before the first cycle, so this is not reachable from main.go — must not read as
-				// "due again immediately"; that would collapse the schedule
-				// into a fetch on every tick.
-				period := r.ProviderPeriod
-				if period <= 0 {
-					period = time.Duration(DefaultProviderIntervalSeconds) * time.Second
-				}
-				st.nextAttempt = r.now().Add(period)
-			}
-		}
+		st := r.providerStateFor(id) // refreshed at step 0
+		provider, _ := LookupProvider(id)
 
 		// What is actually authorised: the cache when there is one, otherwise
 		// the entries this provider already owns in the whitelist. That
@@ -937,6 +935,160 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	return result
 }
 
+// refreshProvider fetches a provider's list when it is due and records the
+// outcome in its state. What is authorised from that state is decided in Rule.
+func (r *Reconciler) refreshProvider(id string) {
+	st := r.providerStateFor(id)
+	provider, known := LookupProvider(id)
+	switch {
+	case !known:
+		// Reachable only from a hand-edited config or a downgraded binary.
+		// Treated exactly as a failed fetch with no new information: keep
+		// what is owned, say so. Revoking would take a site down over a
+		// downgrade.
+		st.lastErr = fmt.Sprintf("unknown provider %q", id)
+	case r.Fetcher == nil:
+		// Not reachable from main.go, which wires one before the first
+		// cycle; tests construct a Reconciler without. An invariant that
+		// depends on the caller having wired a field is not an
+		// invariant — a hand-edited "providers" key must not panic the
+		// reconcile loop, it must fail like any other fetch.
+		st.lastErr = "no provider fetcher configured"
+	case r.shouldAttempt(st):
+		// Stamped before the fetch, not after: a forced cycle must count
+		// this as "attempted" whether the fetch that follows succeeds or
+		// fails, or a failing provider on N rules would be retried N
+		// times under force (it already can't happen on the schedule
+		// path, since nextAttempt itself blocks a same-cycle repeat).
+		if r.forceThisCycle {
+			st.lastForcedSeen = r.now()
+		}
+		prefixes, err := r.Fetcher.Fetch(provider)
+		// Shape and volume are checked here, on what the seam returned,
+		// rather than left to the implementation behind it. parsePrefixList
+		// does check every line it reads, but a guarantee that lives inside
+		// one implementation is not a guarantee of the plugin: this
+		// interface decides who may reach the proxied services, so its
+		// rules belong to the caller. Order matters — an entry that is not
+		// a CIDR would slip past validateAgainstUnroutable, which answers
+		// "no overlap" for anything it cannot parse.
+		if err == nil && len(prefixes) == 0 {
+			// An empty answer is a failure, never an instruction to
+			// authorise nothing. HTTPProviderFetcher refuses one of its own
+			// accord, but that is again a guarantee living in a single
+			// implementation: without this, any other fetcher returning
+			// nothing would have lastSuccess stamped and lastErr cleared,
+			// and the row would go green over a provider that authorises
+			// nothing at all.
+			err = fmt.Errorf("the fetch returned no prefixes")
+		}
+		if err == nil {
+			err = checkPrefixList(prefixes)
+		}
+		// From here on every prefix is in the one spelling `desired` and
+		// `managed` are keyed by — see canonicalPrefixList.
+		if err == nil {
+			prefixes, err = canonicalPrefixList(prefixes)
+		}
+		if err == nil {
+			err = validateAgainstUnroutable(prefixes, r.Unroutable)
+		}
+		if err != nil {
+			st.lastErr = err.Error()
+			st.nextAttempt = r.now().Add(providerRetryInterval)
+		} else {
+			st.prefixes = prefixes
+			st.lastSuccess = r.now()
+			st.lastErr = ""
+			// A zero ProviderPeriod — the field's own zero value before
+			// runReconcileLoop sets it from config before the first cycle, so this is not reachable from main.go — must not read as
+			// "due again immediately"; that would collapse the schedule
+			// into a fetch on every tick.
+			period := r.ProviderPeriod
+			if period <= 0 {
+				period = time.Duration(DefaultProviderIntervalSeconds) * time.Second
+			}
+			st.nextAttempt = r.now().Add(period)
+		}
+	}
+}
+
+// fqdnAnswer is one FQDN's lookup, made once per cycle whatever number of
+// rules has it, with what was known of it when the cycle asked.
+type fqdnAnswer struct {
+	ips []string
+	err error
+	// last is lastResolved at that moment; hadLast is false when nothing has
+	// resolved since the plugin started. Rules of one cycle must all see the
+	// same, whichever comes first.
+	last    []string
+	hadLast bool
+}
+
+// ask fills answers with fqdn's lookup unless this cycle has already made it.
+func (r *Reconciler) ask(answers map[string]fqdnAnswer, fqdn string) {
+	if _, done := answers[fqdn]; done {
+		return
+	}
+	a := fqdnAnswer{}
+	a.last, a.hadLast = r.lastResolved[fqdn]
+	a.ips, a.err = r.Resolver.Resolve(fqdn)
+	answers[fqdn] = a
+}
+
+// lastKnown is what a failing FQDN last wanted on a rule: its last resolution
+// limited to managed, the entries the plugin owns there, or without one the
+// entries whose marker names it.
+func lastKnown(a fqdnAnswer, managed map[string]string, marked []string) []string {
+	if !a.hadLast {
+		return marked
+	}
+	var last []string
+	for _, entry := range a.last {
+		if _, owned := managed[entry]; owned {
+			last = append(last, entry)
+		}
+	}
+	return last
+}
+
+// familyClock keys failingSince for one family of an FQDN whose other family
+// still answers; the FQDN's own name keys a lookup that failed whole.
+func familyClock(fqdn, family string) string { return fqdn + "\x00" + family }
+
+func otherFamily(family string) string {
+	if family == familyIPv4 {
+		return familyIPv6
+	}
+	return familyIPv4
+}
+
+// entriesOfFamily keeps the canonical entries of one address family.
+func entriesOfFamily(entries []string, family string) []string {
+	var out []string
+	for _, e := range entries {
+		if strings.Contains(e, ":") == (family == familyIPv6) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// mergeEntries returns the lists' entries in order, each once.
+func mergeEntries(lists ...[]string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, l := range lists {
+		for _, e := range l {
+			if !seen[e] {
+				seen[e] = true
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
 // logRestored appends this cycle's restores to the rule's log, drops events
 // older than restoredRetention and all but the newest restoredCap, and returns
 // a fresh copy for publication. Restores found in the same cycle share a time
@@ -1022,6 +1174,11 @@ func (r *Reconciler) All(cfg *Config, force bool) []ReconcileResult {
 		r.lastForced = r.now()
 	}
 
+	// Each FQDN is looked up once per cycle: rules sharing one get the same
+	// answer, and a dead DNS server is waited for once.
+	r.cycle = map[string]fqdnAnswer{}
+	defer func() { r.cycle = nil }()
+
 	results := []ReconcileResult{}
 	configured := map[string]bool{}
 	configuredProviders := map[string]bool{}
@@ -1058,9 +1215,9 @@ func (r *Reconciler) All(cfg *Config, force bool) []ReconcileResult {
 	// Without this, an FQDN removed and later re-added would be judged against
 	// the timestamp of its old outage: the window would look long expired and
 	// the grace protection would be silently off for it.
-	for fqdn := range r.failingSince {
-		if !configured[fqdn] {
-			delete(r.failingSince, fqdn)
+	for key := range r.failingSince {
+		if fqdn, _, _ := strings.Cut(key, "\x00"); !configured[fqdn] {
+			delete(r.failingSince, key)
 		}
 	}
 	// Likewise its last resolution: a re-added FQDN must not be granted grace

@@ -4,21 +4,109 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"time"
 )
 
+// Resolver answers the addresses of an FQDN. An error of type *PartialError
+// comes with the addresses of the family that did answer; any other error
+// comes with none.
 type Resolver interface {
 	Resolve(fqdn string) ([]string, error)
 }
 
+// The two address families, as PartialError names them.
+const (
+	familyIPv4 = "IPv4"
+	familyIPv6 = "IPv6"
+)
+
+// PartialError says that one family's lookup failed for a reason that leaves
+// its answer unknown, while the other family answered (with addresses, or
+// with none). The addresses returned beside it are not the whole answer.
+type PartialError struct {
+	Family string // the family that failed
+	Err    error
+}
+
+func (e *PartialError) Error() string { return e.Family + " lookup failed: " + e.Err.Error() }
+func (e *PartialError) Unwrap() error { return e.Err }
+
+// systemLookupTimeout bounds a lookup through the system resolver, which may
+// try several servers of its own, more than once, 5 seconds each.
+const systemLookupTimeout = 15 * time.Second
+
+// NetResolver uses the host's own resolver.
 type NetResolver struct{}
 
 func (NetResolver) Resolve(fqdn string) ([]string, error) {
-	ips, err := net.LookupIP(fqdn)
-	if err != nil {
-		return nil, err
+	ctx, cancel := context.WithTimeout(context.Background(), systemLookupTimeout)
+	defer cancel()
+	return lookupFamilies(ctx, net.DefaultResolver, fqdn)
+}
+
+// lookupFamilies asks for the IPv4 and the IPv6 addresses separately. One
+// combined lookup hides which half failed: Go answers the surviving family
+// with no error, and reports a failed A beside an empty AAAA as "no such
+// host" whenever the empty answer arrives last. Either would revoke
+// addresses on a transient failure.
+func lookupFamilies(ctx context.Context, r *net.Resolver, fqdn string) ([]string, error) {
+	if net.ParseIP(fqdn) != nil {
+		return []string{fqdn}, nil
 	}
-	return ipsToStrings(ips), nil
+	name := rooted(fqdn)
+	type answer struct {
+		ips []net.IP
+		err error
+	}
+	v6 := make(chan answer, 1)
+	go func() {
+		ips, err := r.LookupIP(ctx, "ip6", name)
+		v6 <- answer{ips, err}
+	}()
+	ips4, err4 := r.LookupIP(ctx, "ip4", name)
+	six := <-v6
+
+	unknown4, unknown6 := familyUnknown(err4), familyUnknown(six.err)
+	ips := ipsToStrings(append(ips4, six.ips...))
+	switch {
+	case unknown4 && unknown6:
+		return nil, err4
+	case unknown4:
+		return ips, &PartialError{Family: familyIPv4, Err: err4}
+	case unknown6:
+		return ips, &PartialError{Family: familyIPv6, Err: six.err}
+	case len(ips) == 0:
+		// Both families say there is nothing. One of them may say so with
+		// an error that is not a DNS one (see familyUnknown).
+		if IsNameNotFound(err4) {
+			return nil, err4
+		}
+		if IsNameNotFound(six.err) {
+			return nil, six.err
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: fqdn, IsNotFound: true}
+	}
+	return ips, nil
+}
+
+// familyUnknown reports whether a family's lookup left its answer unknown. No
+// such name and no address of this family are both answers; the second comes
+// as a net.AddrError when the hosts file has the name in the other family only.
+func familyUnknown(err error) bool {
+	var addrErr *net.AddrError
+	return err != nil && !IsNameNotFound(err) && !errors.As(err, &addrErr)
+}
+
+// rooted ends a dotted name with a dot, so the search list of resolv.conf is
+// not walked: a wildcard in a search domain would otherwise answer for a name
+// that failed, with an unrelated address. A single label, possible only in a
+// hand-edited config, resolves through that list and nowhere else.
+func rooted(name string) string {
+	if !strings.Contains(name, ".") || strings.HasSuffix(name, ".") {
+		return name
+	}
+	return name + "."
 }
 
 // DNSServerResolver queries one specific DNS server instead of the system
@@ -35,33 +123,45 @@ type DNSServerResolver struct {
 func (d DNSServerResolver) Resolve(fqdn string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ips, err := d.r.LookupIP(ctx, "ip", fqdn)
-	if err != nil {
-		return nil, err
-	}
-	return ipsToStrings(ips), nil
+	return lookupFamilies(ctx, d.r, fqdn)
 }
 
 // FallbackResolver queries resolvers in order, moving on when one fails for a
 // reason that leaves the answer unknown (timeout, refused, SERVFAIL). It stops
 // at the first success and, importantly, at the first authoritative
 // "no such name": that is an answer, and asking another server would only
-// repeat it.
+// repeat it. A partial answer does not stop it either: another server may have
+// the whole one. When none does, the first partial answer is returned.
 type FallbackResolver struct {
 	resolvers []Resolver
 }
 
 func (f FallbackResolver) Resolve(fqdn string) ([]string, error) {
 	var lastErr error
+	var partialIPs []string
+	var partial *PartialError
 	for _, r := range f.resolvers {
 		ips, err := r.Resolve(fqdn)
 		if err == nil {
 			return ips, nil
 		}
-		if IsNameNotFound(err) {
+		var p *PartialError
+		if errors.As(err, &p) {
+			// The first with addresses wins over one with none.
+			if partial == nil || (len(partialIPs) == 0 && len(ips) > 0) {
+				partialIPs, partial = ips, p
+			}
+			continue
+		}
+		// "No such name" contradicts a server that half answered: with a
+		// partial answer in hand it settles nothing.
+		if IsNameNotFound(err) && partial == nil {
 			return nil, err
 		}
 		lastErr = err
+	}
+	if partial != nil {
+		return partialIPs, partial
 	}
 	return nil, lastErr
 }
