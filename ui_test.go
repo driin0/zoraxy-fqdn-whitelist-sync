@@ -9235,6 +9235,8 @@ console.log("samepending " + P.renderPreview({revision:"v", no_whitelist_change:
 console.log("unresolved " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h", {unresolved_fqdns:["new.example.com"]})]}, {ruleName:rn, op:"source_add"}));
 console.log("unknownseveral " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h", {unpredictable:["provider:cloudflare"]}), rule("i")]}, {ruleName:rn, op:"attach"}));
 console.log("importsettings " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h")]}, {ruleName:rn, op:"import"}));
+console.log("importsame " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h"), rule("i")]}, {ruleName:rn, op:"import"}));
+console.log("importunknown " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[rule("h", {unresolved_fqdns:["new.example.com"]}), rule("i")]}, {ruleName:rn, op:"import"}));
 console.log("norule-attach " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[]}, {ruleName:rn, op:"attach", ownerRuleName:"Home"}));
 console.log("norule-remove " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[]}, {ruleName:rn, op:"sources_remove", ownerRuleName:"Home", count:2}));
 console.log("norule-tpl " + P.renderPreview({revision:"v", no_whitelist_change:true, rules:[]}, {ruleName:rn, op:"sources_remove", ownerTemplate:true}));
@@ -9330,6 +9332,13 @@ console.log("intro " + P.renderPreview({revision:"v", no_whitelist_change:true, 
 	}
 	if s := lineWith(out, "importsettings "); !strings.Contains(s, "<b>The whitelist stays the same.</b> No rule gains or loses an address.") {
 		t.Errorf("importsettings:\n%s", s)
+	}
+	// Settings reach every rule: with none changed no table repeats it.
+	if s := lineWith(out, "importsame "); !strings.Contains(s, "No rule gains or loses an address.") || strings.Contains(s, "<table") {
+		t.Errorf("importsame:\n%s", s)
+	}
+	if s := lineWith(out, "importunknown "); !strings.Contains(s, "not known yet") || !strings.Contains(s, "<table") {
+		t.Errorf("importunknown:\n%s", s)
 	}
 	// An attach whose template brings nothing new reaches no rule in the
 	// preview, yet it reaches its owner: seen on real Zoraxy, 20/12/2026.

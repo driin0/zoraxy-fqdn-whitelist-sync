@@ -188,7 +188,10 @@ function previewOutcomeHTML(p, opts) {
         // Not a ✓: the addresses may arrive a few seconds after Confirm.
         return outcomeBox(pending ? "change" : "same", pending
             ? "<b>The whitelist may change on the next cycle.</b> Some addresses are not known yet: see below."
-            : "<b>The whitelist stays the same.</b> " + sameClause(p, o)) + (rules.length > 1 ? outcomeTableHTML(rules, o) : "");
+            : "<b>The whitelist stays the same.</b> " + sameClause(p, o)) +
+            // An import's settings reach every rule: with none changed, the
+            // sentence has said it.
+            (rules.length > 1 && (pending || o.op !== "import") ? outcomeTableHTML(rules, o) : "");
     }
     return rules.length === 1 ? oneRuleOutcome(rules[0], o) : severalRulesOutcome(rules, o);
 }
