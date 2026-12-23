@@ -508,6 +508,7 @@ func OpImportTemplates(file ExportFile, ids []string, report *ImportReport) Op {
 		}
 		done := map[string]ImportedTemplate{}
 		appended := map[string]int{} // id -> index in next.Templates of a template this import adds
+		matched := map[string]bool{} // earlier copies taken as one of the file's templates
 		var path []string            // ids being processed, outermost first
 		var cycleErr error
 		var process func(id string)
@@ -567,9 +568,12 @@ func OpImportTemplates(file ExportFile, ids []string, report *ImportReport) Op {
 					return
 				}
 				// An earlier import may already have made this copy. A template
-				// of this same file is not one, whatever its name.
+				// of this same file is not one, whatever its name, and one copy
+				// stands for one template of the file: two that hold the same
+				// have two copies, and a third that uses the second must find
+				// it, or it would read as changed and be copied again.
 				for _, t := range next.Templates {
-					if _, mine := appended[t.ID]; mine {
+					if _, mine := appended[t.ID]; mine || matched[t.ID] {
 						continue
 					}
 					if isImportedCopyName(t.Name, name) {
@@ -577,6 +581,7 @@ func OpImportTemplates(file ExportFile, ids []string, report *ImportReport) Op {
 						probe.Name = t.Name
 						if sameTemplateContent(t, probe) {
 							it.Outcome, it.ID = "identical", t.ID
+							matched[t.ID] = true
 							done[id] = it
 							return
 						}

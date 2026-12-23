@@ -1300,3 +1300,32 @@ func TestImportDoesNotTakeAFileTemplateForAnEarlierCopy(t *testing.T) {
 		t.Errorf("templates = %q, want %q", names, want)
 	}
 }
+
+// Two templates of the file hold the same and share a name, and a third uses
+// the second: importing the file again finds each copy, and adds nothing.
+func TestImportTwiceWithTwinTemplatesChangesNothing(t *testing.T) {
+	cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{
+		{ID: "t_aaaaaaaaaa", Name: "A", FQDNs: fq("a.example.com")},
+		{ID: "t_bbbbbbbbbb", Name: "B", FQDNs: fq("b.example.com")},
+	}}
+	parsed, err := ParseImport([]byte(`{"format":"fqdn-whitelist-sync-export","version":1,"schema":4,"scope":"templates","templates":[
+	  {"id":"t_cccccccccc","name":"Top","templates":["t_bbbbbbbbbb"]},
+	  {"id":"t_aaaaaaaaaa","name":"Office","fqdns":[{"name":"x.example.com"}]},
+	  {"id":"t_bbbbbbbbbb","name":"Office","fqdns":[{"name":"x.example.com"}]}],"rules":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := NewUnroutableSet(nil)
+	file, _, _ := parsed.Sanitise(u)
+	if err := OpImport(file, "templates", "", Target{}, false, &ImportReport{})(cfg); err != nil {
+		t.Fatal(err)
+	}
+	first := cloneConfig(cfg)
+	report := &ImportReport{}
+	if err := OpImport(file, "templates", "", Target{}, false, report)(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Templates) != 5 || !reflect.DeepEqual(cloneConfig(cfg), first) {
+		t.Errorf("the second import left %d templates, the first %d: %+v", len(cfg.Templates), len(first.Templates), report.Templates)
+	}
+}
