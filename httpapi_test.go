@@ -236,7 +236,7 @@ func TestRegisterWrapsEveryMutatingHandlerInPostOnly(t *testing.T) {
 		"/api/template/unpack", "/api/template/unpack-all",
 		"/api/sources/to-template", "/api/sources/remove", "/api/template/absorb",
 		"/api/import/preview", "/api/import",
-		"/api/adopt", "/api/adopt-manual", "/api/release",
+		"/api/adopt", "/api/adopt-manual", "/api/release", "/api/rule/forget",
 	}
 	for _, path := range mutating {
 		rec := httptest.NewRecorder()
