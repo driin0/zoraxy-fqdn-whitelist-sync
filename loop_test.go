@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -301,4 +302,57 @@ func TestReconcileLoopConsumesTheForceFlag(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("the loop never cleared the force flag")
+}
+
+// gateClient holds the first listing of rule "slow", so a job on that rule is
+// in flight while the test acts.
+type gateClient struct {
+	*fakeClient
+	once             sync.Once
+	entered, release chan struct{}
+}
+
+func (g *gateClient) ListWhitelistIP(id string) ([]WhitelistEntry, error) {
+	if id == "slow" {
+		g.once.Do(func() {
+			close(g.entered)
+			<-g.release
+		})
+	}
+	return g.fakeClient.ListWhitelistIP(id)
+}
+
+// A release queued while another job runs, then the removal of the static: the
+// cycle after the jobs must not see the config without the static before the
+// release has handed the entry back, or it deletes the operator's entry.
+func TestAReleaseQueuedDuringAnotherJobRunsBeforeTheCycle(t *testing.T) {
+	cfg, err := LoadConfig(writeTempConfig(t, `{"interval_seconds":3600,"unroutable_cidrs":[],"rules":[
+		{"rule_id":"r1","fqdns":[],"static":[{"cidr":"198.18.0.7/32"}]},
+		{"rule_id":"slow","fqdns":[],"static":[{"cidr":"198.18.0.50/32"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewConfigStore(cfg, filepath.Join(t.TempDir(), "config.json"))
+	client := &gateClient{fakeClient: newFakeClient(), entered: make(chan struct{}), release: make(chan struct{})}
+	client.AddWhitelistIP("r1", "198.18.0.7/32", "fqdn-sync:static office printer")
+	client.AddWhitelistIP("slow", "198.18.0.50/32", "by hand")
+	jobs := NewJobQueue()
+	jobs.Enqueue(Job{Kind: JobAdopt, RuleID: "slow", CIDRs: []string{"198.18.0.50/32"}, RemoveNamedOnly: true})
+
+	got := make(chan *Config)
+	go func() { got <- drainJobs(client, store, jobs) }()
+	<-client.entered
+	id := jobs.Enqueue(Job{Kind: JobRelease, RuleID: "r1", CIDRs: []string{"198.18.0.7/32"}})
+	if err := store.RemoveStatic("r1", "198.18.0.7/32"); err != nil {
+		t.Fatal(err)
+	}
+	close(client.release)
+
+	next := <-got
+	if len(next.Rules[0].Static) != 0 {
+		t.Fatalf("the cycle's config still has the static: %+v", next.Rules[0])
+	}
+	if st, ok := jobs.Status(id); !ok || st.State != "done" {
+		t.Errorf("the cycle would run before the queued release: %+v", st)
+	}
 }

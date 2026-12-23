@@ -180,6 +180,25 @@ func waitForZoraxyAPI(client ZoraxyClient, timeout time.Duration) {
 	}
 }
 
+// drainJobs runs the queued jobs and returns the config the cycle after them
+// must run on: a snapshot older than any job still waiting. An operator can
+// release an entry while an earlier job runs, then remove its static. A cycle
+// on the config without the static would delete the entry its release is
+// about to hand back, so a job queued before the snapshot always runs first.
+func drainJobs(client ZoraxyClient, store *ConfigStore, jobs *JobQueue) *Config {
+	for {
+		if jobs != nil {
+			jobs.drain(func(job Job) []JobOutcome {
+				return runQueuedJob(client, store, job)
+			})
+		}
+		cfg := store.Snapshot()
+		if jobs == nil || jobs.queued() == 0 {
+			return cfg
+		}
+	}
+}
+
 // runReconcileLoop runs an immediate first reconcile, then repeats every
 // interval (re-read from the store each cycle so UI edits take effect) and
 // whenever a trigger arrives. It blocks; run it in a goroutine.
@@ -203,12 +222,7 @@ func runReconcileLoop(client ZoraxyClient, newResolver func(servers []string) Re
 	reconciler := NewReconciler(client, nil, 0)
 	reconciler.Fetcher = fetcher
 	runOnce := func() {
-		if jobs != nil {
-			jobs.drain(func(job Job) []JobOutcome {
-				return runQueuedJob(client, store, job)
-			})
-		}
-		cfg := store.Snapshot()
+		cfg := drainJobs(client, store, jobs)
 		reconciler.Resolver = newResolver(cfg.DNSServers)
 		reconciler.Grace = time.Duration(cfg.GraceSeconds) * time.Second
 		reconciler.ProviderPeriod = time.Duration(cfg.ProviderIntervalSeconds) * time.Second
