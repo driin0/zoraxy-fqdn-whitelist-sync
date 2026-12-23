@@ -588,3 +588,31 @@ func TestTemplateFromRuleRefusesWhenEveryStaticIsSkipped(t *testing.T) {
 		t.Errorf("templates = %+v, want none", s.Snapshot().Templates)
 	}
 }
+
+// A template that carries a reference to a template nobody has cannot be
+// dissolved: the dangling reference would move up into the parent. The refusal
+// names the template being dissolved and says what to do first.
+func TestDissolveWithADanglingReferenceExplainsItself(t *testing.T) {
+	build := func() *Config {
+		return &Config{
+			Templates: []TemplateConfig{{ID: "t_P", Name: "Office", Templates: []string{"t_gone"}, FQDNs: []string{"p.example.net"}}},
+			Rules:     []RuleConfig{{RuleID: "R", Templates: []string{"t_P"}}},
+		}
+	}
+	for name, op := range map[string]func(*CopyReport) Op{
+		"here":       func(r *CopyReport) Op { return OpDissolveHere("t_P", Target{Rule: "R"}, r) },
+		"everywhere": func(r *CopyReport) Op { return OpDissolveEverywhere("t_P", r) },
+	} {
+		cfg := build()
+		var report CopyReport
+		err := op(&report)(cfg)
+		if err == nil {
+			t.Fatalf("%s: dissolving a template with a dangling reference was accepted", name)
+		}
+		for _, want := range []string{`"Office"`, "unknown template", "detach"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: err = %q, want it to contain %q", name, err, want)
+			}
+		}
+	}
+}

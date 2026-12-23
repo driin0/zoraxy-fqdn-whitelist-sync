@@ -77,20 +77,25 @@ function apiGet(url, onOk, onFail) {
 // onFail, when given, runs after the failure is reported: the confirmation
 // panel closes on it, so a refused or stale confirmation never stays on screen
 // looking as though it could still be confirmed.
-function apiPost(url, data, onOk, failMsg, onFail) {
-    $.cjax({
-        url: url, method: "POST", data: data,
+// data is an object (urlencoded) or a FormData (multipart, ajaxBody). onFail
+// also receives the HTTP status of a refusal, so a caller can tell a 409 (the
+// configuration or the file changed since the preview) from the rest.
+// toastFor, when given, maps the error to the text the toast shows (a refused
+// delete names rules, not their ids).
+function apiPost(url, data, onOk, failMsg, onFail, toastFor) {
+    $.cjax($.extend({
+        url: url, method: "POST",
         success: function (resp) {
             const err = apiError(resp);
-            if (err) { notify(err, false); if (onFail) onFail(err); return; }
+            if (err) { notify(err, false); if (onFail) onFail(err, 200); return; }
             onOk(resp);
         },
         error: function (xhr, textStatus) {
             const err = apiErrorFromXHR(xhr, textStatus);
-            notify(err === "no answer from the plugin" ? failMsg : err, false);
-            if (onFail) onFail(err);
+            notify(err === "no answer from the plugin" ? failMsg : (toastFor ? toastFor(err) : err), false);
+            if (onFail) onFail(err, xhr ? xhr.status : 0);
         },
-    });
+    }, ajaxBody(data)));
 }
 
 function ruleInfo(id) { return rulesCache.find(r => r.id === id); }
@@ -269,6 +274,14 @@ function rowMenuChoice($dd, value) {
     if (pick.run === "rename") { startRename(id); return; }
     if (pick.run === "delete") { deleteTemplate(); return; }
     if (pick.run === "dissolve_all") { dissolveEverywhere(); return; }
+    // The exports (io.js): a file, downloaded through the parent document.
+    if (pick.run === "export") { ioDownload(exportURL("templates", { template_id: id })); return; }
+    if (pick.run === "export_rule") {
+        const req = exportRuleRequest(rule, cfgRule(rule));
+        if (req.error) { notify(req.error, false); return; }
+        ioDownload(req.url);
+        return;
+    }
     // The rule's ⋯ (copy.js): each opens its dialog with a picker.
     if (COPY_OPS[pick.run]) { openCopyDialog(pick.run); return; }
     if (pick.run === "dissolve") {
@@ -338,6 +351,7 @@ function renderPage() {
     const refs = (onTemplate ? tpl : cfgRule(currentRule)) || {};
     $("#attachSelect > .text").text(attachLabel(onTemplate ? "template" : "rule"));
     populateAttachDropdown(attachChoices(refs, stateTemplates(), stateProviders(), tpl ? tpl.id : null));
+    if (currentRoute && currentRoute.kind === "io") renderIOPage();
 }
 
 // The template's heading (name, rename, summary, its ⋯) and the rules it
@@ -402,7 +416,7 @@ function deleteTemplate() {
         openDialog("Cannot delete " + tpl.name,
             renderDeleteRefusal(err, templateReferrerItems(tpl.id, cfgRules(), stateTemplates(), rulesCache)),
             "Dissolve everywhere", dissolveEverywhere, "Close");
-    });
+    }, err => deleteRefusalToast(err, templateReferrerItems(tpl.id, cfgRules(), stateTemplates(), rulesCache)));
 }
 
 // Dissolve the template shown into every rule and template that uses it, then
@@ -741,10 +755,10 @@ function closeDialog() {
 // keeps the direct flow.
 // onFail, when given, is called with a refused preview's error (a template
 // delete in use shows it in the dialog).
-function previewChange(op, params, endpoint, title, done, onFail) {
+function previewChange(op, params, endpoint, title, done, onFail, toastFor) {
     apiPost("./api/preview", $.extend({ op: op }, params), function (preview) {
         openPreview(op, params, endpoint, title, preview, done);
-    }, "Preview failed", onFail);
+    }, "Preview failed", onFail, toastFor);
 }
 
 function ruleNameOf(id) { const r = ruleInfo(id); return r ? r.name : null; }
@@ -909,6 +923,154 @@ function copyConfirm() {
         ? function (resp) { if (resp && resp.id) loadState().done(() => navigateTo({ kind: "template", id: resp.id })); }
         : null;
     confirmChange(COPY_OPS[flow.op].endpoint, copyConfirmParams(flow.params, preview), preview.revision, done);
+}
+
+// --- the Import / export page (io.js) ------------------------------------
+//
+// The poll only refreshes the export's rule picker, and only when its
+// choices change and it is not in use. The import's steps live in ioImport
+// and are drawn into #importBody on the operator's actions alone, so a poll
+// never resets a step or a pick.
+function renderIOPage() {
+    const $sel = $("#exportRuleSelect");
+    if ($sel.is(":focus")) return;
+    const html = ruleOptionsHTML(exportRuleChoices(cfgRules(), rulesCache), String($sel.val() || ""), "Choose a rule…");
+    drawIfChanged($sel, html);
+}
+
+function newImportState() {
+    return { step: 1, fileName: "", text: "", info: null, scope: "", fromRule: "", target: "", withSettings: false,
+        directTemplates: [], preview: null, params: null, error: "", busy: false, seq: 0 };
+}
+let ioImport = newImportState();
+
+// What step 2 offers as targets: this instance's rules, as Zoraxy lists them.
+function importTargets() {
+    return rulesCache.map(r => ({ id: r.id, name: r.name || r.id }));
+}
+
+function drawImport() {
+    const ctx = $.extend({ targets: importTargets() }, previewNames("import"));
+    drawKeepingFocus($("#importSteps"), renderImportSteps(ioImport));
+    drawKeepingFocus($("#importBody"), renderImportBody(ioImport, ctx));
+}
+
+// Back to step 1, with a message when there is one to say (a refusal, a 409).
+// Every caller is the operator's own action on this page (or its answer):
+// the control that had the focus is gone with its step, so the focus goes to
+// Choose a file, where the message is. A hidden page takes no focus.
+function importRestart(err) {
+    const seq = ioImport.seq + 1;
+    ioImport = newImportState();
+    ioImport.seq = seq;
+    ioImport.error = err || "";
+    drawImport();
+    $("#importBody .importChooseBtn:visible").trigger("focus");
+}
+
+// Step 1: the file. One too large is refused before it is read; one that is
+// not an export at all, as soon as it is.
+function importFilePicked(file) {
+    if (!file) return;
+    const refusal = importFileRefusal(file.size);
+    if (refusal) { importRestart(refusal); return; }
+    const seq = ++ioImport.seq;
+    const reader = new FileReader();
+    reader.onerror = function () { if (seq === ioImport.seq) importRestart("the file could not be read"); };
+    reader.onabort = function () { if (seq === ioImport.seq) importRestart("reading the file was interrupted"); };
+    reader.onload = function () {
+        if (seq !== ioImport.seq) return;
+        const text = String(reader.result);
+        const info = readImportInfo(text);
+        if (info.error) { importRestart(info.error); return; }
+        ioImport = $.extend(newImportState(), {
+            seq: seq, step: 2, fileName: file.name, text: text, info: info,
+            // A file of one rule is most likely meant as that rule.
+            scope: info.scope === "rule" && info.rules.length > 0 ? "rule" : "templates",
+            fromRule: info.rules.length === 1 ? info.rules[0].id : "",
+        });
+        drawImport();
+    };
+    reader.readAsText(file);
+}
+
+// A changed pick in step 2 is a different import: its preview, if any, is gone.
+function importPicked() {
+    const $b = $("#importBody");
+    const picks = {
+        scope: String($b.find(".importScope:checked").val() || ioImport.scope),
+        withSettings: $b.find(".importWithSettings").prop("checked") === true,
+    };
+    if ($b.find(".importFromRule").length) picks.fromRule = String($b.find(".importFromRule").val() || "");
+    if ($b.find(".importTarget").length) picks.target = String($b.find(".importTarget").val() || "");
+    // A new seq: a preview still in flight for the old picks is dropped.
+    ioImport = importPick(ioImport, picks);
+    drawImport();
+}
+
+// Step 2 → 3: the preview, which writes nothing. The pickers are disabled
+// while it runs, and any pick, Back or new file bumps the seq
+// (importPick, importBack, importRestart), so an answer to an older choice
+// is dropped (importPreviewAnswer). The review and Import use the params the
+// preview was taken with.
+function importRunPreview() {
+    const start = importPreviewStart(ioImport);
+    if (!start) return;
+    const seq = start.seq, params = start.params;
+    ioImport = start.st;
+    drawImport();
+    apiPost("./api/import/preview", importFormData(params, ioImport.text), function (preview) {
+        if (seq !== ioImport.seq) return;
+        ioImport = importPreviewAnswer(ioImport, seq, params, preview,
+            params.scope === "rule" ? fileRuleTemplates(ioImport.text, params.from_rule) : []);
+        drawImport();
+        const $go = $("#importBody .importConfirmBtn:enabled");
+        ($go.length ? $go : $("#importBody .importBackBtn")).first().trigger("focus");
+    }, "Preview failed", function (err) {
+        if (seq !== ioImport.seq) return;
+        ioImport.busy = false;
+        ioImport.error = err || "Preview failed";
+        drawImport();
+    });
+}
+
+// Step 3: Import, bound to the preview's revision and to the hash of the file
+// it analysed. A 409 (the configuration or the file changed since the
+// preview) goes back to step 1 with its words; any other refusal stays on
+// the review, and Import can be pressed again.
+function importConfirm() {
+    const preview = ioImport.preview;
+    if (!preview || !importChanges(preview) || ioImport.busy) return;
+    const seq = ++ioImport.seq;
+    ioImport.busy = true;
+    drawImport();
+    apiPost("./api/import", importFormData(importConfirmParams(ioImport.params, preview), ioImport.text), function () {
+        if (seq !== ioImport.seq) return;
+        notify("Imported", true);
+        importRestart("");
+        loadRules();
+        loadState();
+    }, "Import failed", function (err, status) {
+        if (seq !== ioImport.seq) return;
+        if (status === 409) { importRestart(err); return; }
+        ioImport.busy = false;
+        ioImport.error = err || "Import failed";
+        drawImport();
+    });
+}
+
+// Never while a request runs (Back is disabled then): an Import's answer,
+// success or 409, would be dropped unseen.
+function importBack() {
+    if (ioImport.busy) return;
+    if (ioImport.step <= 2) { importRestart(""); return; }
+    ioImport.seq++;
+    ioImport.step = 2;
+    ioImport.preview = null;
+    ioImport.params = null;
+    ioImport.busy = false;
+    ioImport.error = "";
+    drawImport();
 }
 
 $(function () {
@@ -1116,6 +1278,33 @@ $(function () {
         apiPost("./api/refresh", {},
             () => { notify("Refresh triggered", true); loadRules(); setTimeout(loadState, 600); }, "Refresh failed");
     });
+
+    // The Import / export page (io.js).
+    $("#exportAllBtn").on("click", function () { ioDownload(exportURL("all")); });
+    $("#exportTemplatesBtn").on("click", function () { ioDownload(exportURL("templates")); });
+    $("#exportRuleToggle").on("click", function () {
+        const open = !$("#exportRuleForm").is(":visible");
+        $("#exportRuleForm").toggle(open);
+        $(this).attr("aria-expanded", open ? "true" : "false");
+        if (open) { renderIOPage(); $("#exportRuleSelect").trigger("focus"); }
+    });
+    $("#exportRuleBtn").on("click", function () {
+        const id = String($("#exportRuleSelect").val() || "");
+        if (!id) { notify("Choose a rule", false); return; }
+        ioDownload(exportURL("rule", { rule_id: id }));
+    });
+    $("#importBody").on("click", ".importChooseBtn", function () { $("#importFileInput").trigger("click"); });
+    $("#importFileInput").on("change", function () {
+        const file = this.files && this.files[0];
+        // Cleared, so choosing the same file again still fires a change.
+        this.value = "";
+        importFilePicked(file);
+    });
+    $("#importBody").on("change", ".importScope, .importFromRule, .importTarget, .importWithSettings", importPicked);
+    $("#importBody").on("click", ".importPreviewBtn", importRunPreview);
+    $("#importBody").on("click", ".importConfirmBtn", importConfirm);
+    $("#importBody").on("click", ".importBackBtn", importBack);
+    drawImport();
 
     startRouter();
     loadRules().always(loadState);

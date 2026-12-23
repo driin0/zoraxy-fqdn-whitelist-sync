@@ -12,6 +12,7 @@
 //   #rule/<id>/whitelist   the same page, on its effective-whitelist tab
 //   #template/<id>         a template's page
 //   #settings              the settings page
+//   #io                    the Import / export page
 
 const escNav = (typeof module !== "undefined" && module.exports)
     ? require("./html.js").esc
@@ -159,6 +160,7 @@ function decodeId(s) {
 function parseRoute(hash) {
     const h = String(hash || "").replace(/^#/, "");
     if (h === "settings") return { kind: "settings" };
+    if (h === "io") return { kind: "io" };
     const parts = h.split("/");
     if (parts[0] === "rule" && (parts.length === 2 || (parts.length === 3 && parts[2] === "whitelist")) && parts[1] !== "") {
         const id = decodeId(parts[1]);
@@ -173,6 +175,7 @@ function parseRoute(hash) {
 
 function routeHref(route) {
     if (!route || route.kind === "settings") return "#settings";
+    if (route.kind === "io") return "#io";
     if (route.kind === "template") return "#template/" + encodeURIComponent(route.id);
     return "#rule/" + encodeURIComponent(route.id) + (route.tab ? "/" + route.tab : "");
 }
@@ -183,7 +186,7 @@ function resolveRoute(route, model) {
     const rules = (model && model.rules) || [];
     const idle = (model && model.idle) || [];
     const templates = (model && model.templates) || [];
-    if (route && route.kind === "settings") return route;
+    if (route && (route.kind === "settings" || route.kind === "io")) return route;
     if (route && route.kind === "rule" && rules.concat(idle).some(r => r.id === route.id)) return route;
     if (route && route.kind === "template" && templates.some(t => t.id === route.id)) return route;
     const first = rules[0] || idle[0];
@@ -332,6 +335,10 @@ function renderNavCurrent(model, route) {
         kicker = "Template";
         lead = '<i class="violet clone outline icon"></i>';
         name = t ? t.name : route.id;
+    } else if (route.kind === "io") {
+        kicker = "Plugin";
+        lead = '<i class="exchange icon"></i>';
+        name = "Import / export";
     } else {
         kicker = "Plugin";
         lead = '<i class="cog icon"></i>';

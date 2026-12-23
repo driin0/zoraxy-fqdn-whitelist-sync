@@ -107,11 +107,13 @@ type RuleDiff struct {
 // the manual entries such a change was built from, which the confirmation
 // must send back.
 type Preview struct {
-	Revision          string      `json:"revision"`
-	Rules             []RuleDiff  `json:"rules"`
-	NoWhitelistChange bool        `json:"no_whitelist_change"`
-	Copy              *CopyReport `json:"copy,omitempty"`
-	Entries           string      `json:"entries,omitempty"`
+	Revision          string        `json:"revision"`
+	Rules             []RuleDiff    `json:"rules"`
+	NoWhitelistChange bool          `json:"no_whitelist_change"`
+	Copy              *CopyReport   `json:"copy,omitempty"`
+	Entries           string        `json:"entries,omitempty"`
+	Import            *ImportReport `json:"import,omitempty"`
+	FileHash          string        `json:"file_hash,omitempty"`
 }
 
 // Preview applies op to a clone of the config and predicts, for every rule

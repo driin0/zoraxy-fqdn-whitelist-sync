@@ -53,10 +53,11 @@ function syncRoute() {
     } else {
         currentTemplate = null;
     }
-    // One page at a time: the settings page, or the main page with the parts
+    // One page at a time: the settings page, Import / export, or the main page with the parts
     // of a rule's page or of a template's (the add box is common to both).
-    $("#pageMain").toggle(route.kind !== "settings");
+    $("#pageMain").toggle(route.kind === "rule" || route.kind === "template");
     $("#pageSettings").toggle(route.kind === "settings");
+    $("#pageIO").toggle(route.kind === "io");
     $(".ruleOnly").toggle(route.kind === "rule");
     $(".templateOnly").toggle(route.kind === "template");
     return changed;
@@ -76,6 +77,7 @@ function applyNavOpen() {
     $("#navSwitchRules").toggleClass("active", kind === "rule");
     $("#navSwitchTemplates").toggleClass("active", kind === "template");
     $("#navSwitchSettings").toggleClass("active", kind === "settings");
+    $("#navSwitchIO").toggleClass("active", kind === "io");
 }
 
 // Each part is redrawn only when it changes, and the control that had the
@@ -91,6 +93,9 @@ function renderNav() {
     const onSettings = !!currentRoute && currentRoute.kind === "settings";
     $("#navSettings").toggleClass("active", onSettings);
     if (onSettings) { $("#navSettings").attr("aria-current", "page"); } else { $("#navSettings").removeAttr("aria-current"); }
+    const onIO = !!currentRoute && currentRoute.kind === "io";
+    $("#navIO").toggleClass("active", onIO);
+    if (onIO) { $("#navIO").attr("aria-current", "page"); } else { $("#navIO").removeAttr("aria-current"); }
     renderNavFooter(model);
 }
 

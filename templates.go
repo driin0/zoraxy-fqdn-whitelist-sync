@@ -122,9 +122,10 @@ func templateName(cfg *Config, id string) string {
 	return id
 }
 
-// validateTemplateName trims name and refuses one empty, too long, carrying
-// control characters, or already used by another template in any case.
-func validateTemplateName(cfg *Config, name, selfID string) (string, error) {
+// validateTemplateNameForm trims name and refuses one empty, too long or
+// carrying control characters: the checks on the name itself, with no look at
+// the other templates.
+func validateTemplateNameForm(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if !utf8.ValidString(name) {
 		return "", fmt.Errorf("template name is not valid UTF-8")
@@ -139,6 +140,16 @@ func validateTemplateName(cfg *Config, name, selfID string) (string, error) {
 		if unicode.IsControl(r) {
 			return "", fmt.Errorf("template name contains a control character (%U)", r)
 		}
+	}
+	return name, nil
+}
+
+// validateTemplateName is validateTemplateNameForm plus a refusal of a name
+// already used by another template in any case.
+func validateTemplateName(cfg *Config, name, selfID string) (string, error) {
+	name, err := validateTemplateNameForm(name)
+	if err != nil {
+		return "", err
 	}
 	for _, t := range cfg.Templates {
 		if t.ID != selfID && strings.EqualFold(t.Name, name) {

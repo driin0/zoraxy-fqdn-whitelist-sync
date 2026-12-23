@@ -336,6 +336,7 @@ func (a *APIServer) Register(uiPath string) {
 	http.HandleFunc(uiPath+"/api/release", postOnly(a.handleRelease))
 	http.HandleFunc(uiPath+"/api/prepare-rollback", postOnly(a.handlePrepareRollback))
 	http.HandleFunc(uiPath+"/api/job", getOnly(a.handleJob))
+	http.HandleFunc(uiPath+"/api/export", getOnly(a.handleExport))
 	a.registerTemplates(uiPath)
 }
 

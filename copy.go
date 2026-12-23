@@ -204,7 +204,13 @@ func copySources(src SourceSet, to Target, report *CopyReport, verbatim bool) Op
 // characters become a space; the result is trimmed and cut to
 // MaxStaticNoteChars runes, the last one "…" when it was cut.
 func noteFromComment(stored string) (note string, shortened bool) {
-	s := strings.ToValidUTF8(html.UnescapeString(stored), " ")
+	return cleanNote(html.UnescapeString(stored))
+}
+
+// cleanNote is noteFromComment without the unescaping, for text that is not
+// HTML-escaped (an import file's JSON).
+func cleanNote(s string) (note string, shortened bool) {
+	s = strings.ToValidUTF8(s, " ")
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
@@ -378,6 +384,15 @@ func dissolveInto(next *Config, id string, parent Target, report *CopyReport) er
 	src, err := ownSources(next, Target{Template: id})
 	if err != nil {
 		return err
+	}
+	// A reference to a template nobody has would move up into the parent and
+	// leave it dangling. Say so here, naming the template being dissolved,
+	// rather than let the graph check blame the parent.
+	for _, ref := range src.Templates {
+		if templateIndex(next, ref) < 0 {
+			return fmt.Errorf("template %q references unknown template %q: detach the unknown reference from %q first, then dissolve it",
+				templateName(next, id), ref, templateName(next, id))
+		}
 	}
 	// Statics move as they are: a dissolve changes nothing in Zoraxy, so none
 	// may be rewritten or dropped (an unparseable one keeps suspending removals).

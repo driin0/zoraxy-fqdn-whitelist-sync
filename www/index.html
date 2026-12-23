@@ -28,13 +28,13 @@
            serves both themes. */
         body {
             --fqdn-ok: #1a7f37; --fqdn-warn: #b45309; --fqdn-bad: #c81e1e; --fqdn-idle: #767676;
-            --fqdn-template: #6435c9; --fqdn-edge: #8a8a8a;
+            --fqdn-template: #6435c9; --fqdn-edge: #8a8a8a; --fqdn-link: #0b5cad;
             --fqdn-badge: #e8e8e8; --fqdn-badge-ink: #212121;
             --fqdn-on-fill: #ffffff; --fqdn-press: #1678c2; --fqdn-attn: #b45309; --fqdn-dirty: #e06c00;
         }
         body.darkTheme {
             --fqdn-ok: #21ba45; --fqdn-warn: #f2711c; --fqdn-bad: #f26d6d; --fqdn-idle: #94959c;
-            --fqdn-template: #a291fb; --fqdn-edge: #76767c;
+            --fqdn-template: #a291fb; --fqdn-edge: #76767c; --fqdn-link: #6fb3f2;
             --fqdn-badge: #3a3a3a; --fqdn-badge-ink: #fafafa;
         }
         .fqdnSyncBanner {
@@ -229,6 +229,33 @@
         .ui.form .settingField > label { padding-top: 0.7em; }
         .ui.form .settingField:last-child { margin-bottom: 0; }
         @media (max-width: 700px) { .ui.form .settingField { grid-template-columns: minmax(0, 1fr); } .ui.form .settingField > label { padding-top: 0; } }
+        /* The Import / export page (io.js): one segment for the export, one
+           for the import, whose three steps are drawn on the operator's
+           actions only. Layout only: every colour is Semantic's, except the
+           step chips, drawn with the measured edge and badge pairs. */
+        .ioHead > h2.ui.header { margin: 0 0 1em; }
+        .ioButtons { display: flex; flex-wrap: wrap; gap: 0.6em; }
+        .ioButtons > .ui.button { margin: 0; }
+        .ioExportRule { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6em; margin-top: 0.8em; }
+        .ioExportRule > select { max-width: 24em; }
+        .ioExportRule > .ui.button { margin: 0; }
+        .importSteps { list-style: none; margin: 0 0 1em; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5em; }
+        .importSteps > .importStep { display: inline-flex; align-items: center; gap: 0.3em; padding: 0.4em 0.8em; font-size: 0.85em; line-height: 1; border-radius: 0.28rem; }
+        .importSteps > .importStep > .icon { margin: 0; height: auto; }
+        html body ol.importSteps > li.importStep:not(.current),
+        html body ol.importSteps > li.importStep.current { border: 1px solid var(--fqdn-edge, #8a8a8a); }
+        html body ol.importSteps > li.importStep.current { font-weight: bold; background-color: var(--fqdn-badge, #e8e8e8); color: var(--fqdn-badge-ink, #212121); }
+        .importScopeForm .importChoice { cursor: pointer; font-weight: normal !important; }
+        .importScopeForm select { max-width: 30em; }
+        .importActions { display: flex; flex-wrap: wrap; gap: 0.6em; }
+        .importActions > .ui.button { margin: 0; }
+        .importWhat { margin-bottom: 0.8em; }
+        .importReport ul { margin: 0.3em 0 0.6em; padding-left: 1.4em; }
+        .importReport > .tableScroll { margin-bottom: 0.8em; }
+        .importReport .previewRule { margin-top: 0.8em; }
+        .importReport .importRuleTable td { vertical-align: top; }
+        .importFooter { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.8em; margin-top: 1em; padding-top: 1em; border-top: 1px solid var(--divider_color, rgba(34, 36, 38, 0.15)); }
+        .importError { margin-top: 1em !important; }
         .settingUnit { display: flex; align-items: center; gap: 0.6em; max-width: 16em; }
         .settingUnit > input { flex: 1 1 auto; min-width: 0; }
         .settingHelp { margin-top: 0.4em; font-size: 0.92em; }
@@ -269,6 +296,10 @@
         }
         body .ui.segment.fqdnDialog[hidden] { display: none; }
         body .ui.segment.fqdnDialog:focus { outline: none; }
+        /* The links of a refused delete (who still uses the template): on the
+           dark theme darktheme.css takes a link's colour away, leaving body
+           text that does not read as a link. Measured, both themes. */
+        html body .ui.segment.fqdnDialog[role="dialog"] a.refusalLink { color: var(--fqdn-link, #0b5cad) !important; text-decoration: underline; }
         .fqdnDialog ul { margin: 0.3em 0 0.6em; padding-left: 1.4em; }
         .fqdnDialog .previewRule { margin-top: 0.8em; }
         .fqdnDialogActions { display: flex; justify-content: flex-end; gap: 0.5em; margin-top: 1em; }
@@ -415,10 +446,11 @@
                          (router.js applyNavOpen). -->
                     <div class="navCompact">
                         <div class="navCurrent" id="navCurrent"></div>
-                        <div class="ui three item secondary pointing menu navSwitch">
+                        <div class="ui four item secondary pointing menu navSwitch">
                             <a class="item" href="#" role="button" id="navSwitchRules" aria-expanded="false" aria-controls="navRules">Rules</a>
                             <a class="item" href="#" role="button" id="navSwitchTemplates" aria-expanded="false" aria-controls="navTemplates">Templates</a>
                             <a class="item" href="#settings" id="navSwitchSettings">Settings</a>
+                            <a class="item" href="#io" id="navSwitchIO">Import / export</a>
                         </div>
                     </div>
                     <div class="ui vertical secondary fluid menu" id="navRules"></div>
@@ -444,6 +476,7 @@
                         <div class="ui divider"></div>
                         <div class="ui vertical secondary fluid menu">
                             <a class="item" id="navSettings" href="#settings"><i class="cog icon"></i><span class="navName">Settings</span></a>
+                            <a class="item" id="navIO" href="#io"><i class="exchange icon"></i><span class="navName">Import / export</span></a>
                         </div>
                     </div>
                     <div class="navFooter">
@@ -628,6 +661,33 @@
                         </div>
                     </div>
                 </div><!-- /pageSettings -->
+
+                <!-- Import / export (io.js). The export buttons download
+                     through the parent document; the import's steps are drawn
+                     into #importBody on the operator's actions, never by the
+                     poll, so a pick survives it. -->
+                <div id="pageIO" style="display:none;">
+                    <div class="ioHead"><h2 class="ui header">Import / export</h2></div>
+                    <div class="ui segment">
+                        <h3 class="ui header">Export</h3>
+                        <p class="muted">The plugin's configuration: templates, each rule's sources, global settings. Not Zoraxy's whitelist.</p>
+                        <div class="ioButtons">
+                            <button class="ui button" type="button" id="exportAllBtn" data-focus="io:export-all"><i class="download icon"></i>Download configuration</button>
+                            <button class="ui basic button" type="button" id="exportTemplatesBtn" data-focus="io:export-templates">Templates only</button>
+                            <button class="ui basic button" type="button" id="exportRuleToggle" data-focus="io:export-rule" aria-expanded="false" aria-controls="exportRuleForm">One rule…</button>
+                        </div>
+                        <div class="ui form ioExportRule" id="exportRuleForm" style="display:none;">
+                            <select id="exportRuleSelect" aria-label="Rule to export" data-focus="io:export-rule-pick"></select>
+                            <button class="ui basic button" type="button" id="exportRuleBtn" data-focus="io:export-rule-go"><i class="download icon"></i>Download</button>
+                        </div>
+                    </div>
+                    <div class="ui segment">
+                        <h3 class="ui header">Import</h3>
+                        <div id="importSteps"></div>
+                        <div id="importBody" aria-live="polite"></div>
+                        <input type="file" id="importFileInput" accept=".json,application/json" hidden data-focus="io:file">
+                    </div>
+                </div><!-- /pageIO -->
             </div>
         </div>
     </div><!-- /standardContainer -->
@@ -652,6 +712,7 @@
     <script src="./templates.js"></script>
     <script src="./preview.js"></script>
     <script src="./copy.js"></script>
+    <script src="./io.js"></script>
     <script src="./nav.js"></script>
     <script src="./router.js"></script>
     <script src="./dialog.js"></script>

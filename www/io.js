@@ -1,0 +1,433 @@
+// FQDN Whitelist Sync — the Import / export page: the export URLs and the
+// download, the three import steps and the report of an import's preview.
+//
+// Pure functions, like copy.js: they return plain data or HTML strings, so
+// node can run them from the Go tests. ioDownload is the one exception, and it
+// takes the window it works on, so node hands it a fake one.
+//
+// An import file is untrusted input. Every value drawn from it — names, ids,
+// addresses, notes, the file's own name — goes through esc(), and the server
+// validates it again: what this file reads of it only fills the pickers.
+//
+// In the browser html.js and preview.js are globals loaded before this file;
+// under node they are required.
+
+const ioNode = typeof module !== "undefined" && module.exports;
+const ioHtml = ioNode ? require("./html.js") : null;
+const ioPrev = ioNode ? require("./preview.js") : null;
+const ioEsc = s => (ioHtml ? ioHtml.esc : esc)(s);
+const ioP = name => (ioPrev ? ioPrev[name] : globalThis[name]);
+
+// --- export -----------------------------------------------------------------
+
+// The export route of a scope: "all", "templates" (every template, or one and
+// every template it reaches with template_id), "rule" (with rule_id).
+function exportURL(scope, ids) {
+    const x = ids || {};
+    let url = "./api/export?scope=" + encodeURIComponent(scope);
+    if (x.rule_id) url += "&rule_id=" + encodeURIComponent(x.rule_id);
+    if (x.template_id) url += "&template_id=" + encodeURIComponent(x.template_id);
+    return url;
+}
+
+// The rule ⋯'s Export this rule: only a rule the configuration holds can be
+// exported (the server refuses any other), and a refused download in the
+// parent document would only show a failed file, so it is said here instead.
+function exportRuleRequest(ruleId, cfgRule) {
+    if (!cfgRule) return { error: "this rule has no sources to export yet" };
+    return { url: exportURL("rule", { rule_id: ruleId }) };
+}
+
+// What One rule… offers: the rules the configuration holds, named as Zoraxy
+// names them, by id when it gives no name.
+function exportRuleChoices(cfgRules, rules) {
+    return (cfgRules || []).map(c => {
+        const r = (rules || []).find(x => x.id === c.rule_id);
+        return { id: c.rule_id, name: (r && r.name) || c.rule_id };
+    });
+}
+
+// Zoraxy mounts the panel in a frame with
+// sandbox="allow-scripts allow-same-origin" and no allow-downloads, so a
+// download begun inside the frame is blocked, silently. allow-same-origin
+// makes the parent document reachable, and it is not sandboxed: the link is
+// made and clicked there. download="" keeps the server's filename and stops a
+// refused export from navigating Zoraxy's own page. If the parent is out of
+// reach the frame navigates instead, which at least fails visibly.
+function ioDownload(url, win) {
+    const w = win || window;
+    const absolute = new URL(url, w.location.href).href;
+    try {
+        const doc = w.parent.document;
+        const a = doc.createElement("a");
+        a.href = absolute;
+        a.setAttribute("download", "");
+        a.style.display = "none";
+        doc.body.appendChild(a);
+        a.click();
+        doc.body.removeChild(a);
+        return true;
+    } catch (e) {
+        w.location.href = absolute;
+        return false;
+    }
+}
+
+// --- import: the file -----------------------------------------------------------
+
+// The server refuses a larger body; the panel refuses the file before it is
+// read or sent, with a sentence that says what most likely happened.
+const IMPORT_MAX_BYTES = 1048576;
+
+function importFileRefusal(size) {
+    if (!(size > IMPORT_MAX_BYTES)) return null;
+    return "that file is " + Math.round(size / 1024) + " KB; an export is a few kilobytes, so this is very likely the wrong file";
+}
+
+// What the pickers need from the file: its scope and its rules ({id, name}).
+// Only what cannot be an export at all is refused here, in the server's
+// words; the version, the schema and every value are the server's to check
+// at the preview.
+function readImportInfo(text) {
+    let f;
+    try {
+        f = JSON.parse(String(text == null ? "" : text).replace(/^\uFEFF/, ""));
+    } catch (e) {
+        return { error: "the file is not valid JSON" };
+    }
+    if (!f || typeof f !== "object" || Array.isArray(f) || f.format !== "fqdn-whitelist-sync-export") {
+        return { error: "the file is not an fqdn-whitelist-sync export" };
+    }
+    const rules = (Array.isArray(f.rules) ? f.rules : [])
+        .filter(r => r && typeof r.rule_id === "string" && r.rule_id !== "")
+        .map(r => ({ id: r.rule_id, name: typeof r.name === "string" ? r.name : "" }));
+    return { scope: typeof f.scope === "string" ? f.scope : "", rules: rules, error: null };
+}
+
+// The server imports the global settings only from a file of scope all, with
+// either choice (templates or one rule): the checkbox is offered only then.
+function importSettingsEnabled(info, scope) {
+    return !!(info && info.scope === "all" && (scope === "rule" || scope === "templates"));
+}
+
+// What the preview sends for the steps' state, or null while it is
+// incomplete. The target is always the operator's choice, never matched.
+function importParams(st) {
+    const s = st || {};
+    let p;
+    if (s.scope === "templates") p = { scope: "templates" };
+    else if (s.scope === "rule" && s.fromRule && s.target) p = { scope: "rule", from_rule: s.fromRule, rule_id: s.target };
+    else return null;
+    if (s.withSettings && importSettingsEnabled(s.info, s.scope)) p.with_settings = "1";
+    return p;
+}
+
+// The confirmation sends the preview's parameters with its revision and the
+// hash of the file it analysed. The panel never computes the hash.
+function importConfirmParams(params, preview) {
+    return Object.assign({}, params, { revision: preview.revision, file_hash: preview.file_hash });
+}
+
+// The form, as multipart: every field a string, the file's text last. FD is
+// the FormData constructor (the global by default).
+function importFormData(params, text, FD) {
+    const F = FD || FormData;
+    const fd = new F();
+    Object.keys(params || {}).forEach(k => fd.append(k, String(params[k])));
+    fd.append("file", String(text == null ? "" : text));
+    return fd;
+}
+
+function setSize(s) {
+    const x = s || {};
+    return (x.templates || []).length + (x.fqdns || []).length + (x.providers || []).length + (x.static || []).length;
+}
+
+// Whether confirming would change anything: a template added or copied, a
+// source added to the rule, or a setting that takes a different value.
+// Import waits for one.
+function importChanges(preview) {
+    const r = preview && preview.import;
+    if (!r) return false;
+    if ((r.templates || []).some(t => t.outcome === "added" || t.outcome === "copied")) return true;
+    if (r.rule && setSize(r.rule.added) > 0) return true;
+    return (r.settings || []).some(s => !s.skipped && s.current !== s.file);
+}
+
+// --- import: the report -------------------------------------------------------------
+
+const TEMPLATE_OUTCOMES = { added: "added", identical: "identical, nothing changes", copied: "copied" };
+
+const SETTING_LABELS = {
+    interval_seconds: "Refresh every",
+    dns_servers: "DNS servers",
+    grace_seconds: "Keep last known IPs for",
+    unroutable_cidrs: "Never authorise",
+    provider_interval_seconds: "Refetch ranges every",
+};
+
+function settingValue(v) {
+    return v === "" || v == null ? '<span class="muted">(empty)</span>' : ioEsc(v);
+}
+
+const KIND_ROWS = [["FQDN", "FQDNs"], ["Static", "Statics"], ["Provider", "Providers"], ["Template", "Templates"]];
+
+// One cell of the rule's table: the items of one kind, each on its line.
+function kindCell(items, kind, mark) {
+    return items.filter(i => i.kind === kind).map(i =>
+        "<div>" + (mark ? mark + " " : "") + ioEsc(i.text) + (i.note ? ' <span class="muted">· ' + ioEsc(i.note) + "</span>" : "") + "</div>").join("");
+}
+
+// renderImportReport draws an import preview, in this order: the templates
+// with their outcome; for a rule, its sources in three columns by kind; the
+// note conflicts; the settings; the skipped values; the notes shortened; then
+// the whitelist effect, drawn by preview.js renderPreview.
+// opts: ruleName, templateName, providerName (as previewNames gives them),
+// and directTemplates, the file ids the imported rule names itself: any other
+// template listed came because an imported template uses it, and says so.
+function renderImportReport(preview, opts) {
+    const o = opts || {};
+    const rep = (preview && preview.import) || {};
+    const templates = rep.templates || [];
+    // Templates by their id after the import: a copy's new id is not in the
+    // state yet, so the report names it.
+    const named = {};
+    templates.forEach(t => { named[t.id] = t.new_name || t.name; });
+    const names = Object.assign({}, o, { templateName: id => named[id] || (o.templateName ? o.templateName(id) : id) || id });
+    let html = '<div class="importReport">';
+
+    if (templates.length > 0) {
+        const direct = Array.isArray(o.directTemplates) ? o.directTemplates : null;
+        html += "<div><b>Templates (" + templates.length + ")</b>" +
+            (direct ? ' <span class="muted">— the rule\'s, and every template they use</span>' : "") + "</div><ul>" +
+            templates.map(t => {
+                let outcome = TEMPLATE_OUTCOMES[t.outcome] || t.outcome;
+                if (t.outcome === "copied" || (t.outcome === "added" && t.new_name)) {
+                    outcome = (t.outcome === "copied" ? "copied" : "added") + " as «" + t.new_name + "»";
+                }
+                return "<li>" + ioEsc(t.name) + ' <span class="muted">— ' + ioEsc(outcome) + "</span>" +
+                    (direct && direct.indexOf(t.file_id) < 0 ? ' <span class="muted">· used by another imported template</span>' : "") + "</li>";
+            }).join("") + "</ul>";
+    }
+
+    const rule = rep.rule;
+    if (rule) {
+        const items = set => ioP("copySetItems")(set, names);
+        // In both: the target's note, which is the one kept (note_conflicts
+        // says which of the file's was dropped).
+        const keptNote = {};
+        (rule.note_conflicts || []).forEach(c => { keptNote[c.cidr] = c.kept; });
+        const present = Object.assign({}, rule.already_present, {
+            static: ((rule.already_present || {}).static || []).map(e =>
+                Object.prototype.hasOwnProperty.call(keptNote, e.cidr) ? Object.assign({}, e, { note: keptNote[e.cidr] }) : e),
+        });
+        const added = items(rule.added), kept = items(rep.kept), both = items(present);
+        html += '<div class="tableScroll"><table class="ui unstackable basic celled compact table importRuleTable"><thead><tr>' +
+            '<th scope="col">Kind</th><th scope="col">Only in the file · added</th><th scope="col">Only here · kept</th><th scope="col">In both</th>' +
+            "</tr></thead><tbody>" + KIND_ROWS.map(k =>
+            "<tr><td><b>" + k[1] + "</b></td><td>" + kindCell(added, k[0], "+") + "</td><td>" + kindCell(kept, k[0], "") +
+                "</td><td>" + kindCell(both, k[0], "") + "</td></tr>").join("") + "</tbody></table></div>";
+        if (setSize(rule.added) === 0) html += "<p><b>Nothing to add to the rule.</b> Every source of the file's rule is already there, or was skipped.</p>";
+        html += ioP("noteConflictsHTML")(rule.note_conflicts);
+    }
+
+    const settings = rep.settings || [];
+    if (settings.length > 0) {
+        html += "<div><b>Global settings</b></div><ul>" + settings.map(s => {
+            const label = ioEsc(SETTING_LABELS[s.name] || s.name);
+            if (s.skipped) {
+                return "<li>" + label + ': <span class="muted">not imported — ' + ioEsc(s.skipped) + "</span> (" + settingValue(s.file) + ")</li>";
+            }
+            return "<li>" + label + ": " + settingValue(s.current) + " → " + settingValue(s.file) +
+                (s.current === s.file ? ' <span class="muted">(unchanged)</span>' : "") + "</li>";
+        }).join("") + "</ul>";
+    }
+
+    html += ioP("skippedHTML")((rep.skipped || []).concat((rule && rule.skipped) || []));
+    html += ioP("shortenedHTML")((rep.shortened_notes || []).concat((rule && rule.shortened_notes) || []));
+
+    html += '<h5 class="ui header importEffect">Effect on the whitelist</h5>' +
+        ioP("renderPreview")(Object.assign({}, preview, { copy: null }), names);
+    return html + "</div>";
+}
+
+// The line beside Import: per rule whose whitelist moves, the addresses added
+// and removed and the total before → after. A rule listed only because the
+// settings touch every rule, with nothing added or removed, is left out.
+// Empty when no rule changes: the report above already says so.
+function importEffectSummary(preview, ruleName) {
+    const rules = ((preview && preview.rules) || []).filter(r => (r.added || []).length + (r.removed || []).length > 0);
+    if (rules.length === 0) return "";
+    return rules.map(r => {
+        const added = (r.added || []).length, removed = (r.removed || []).length;
+        const after = r.entries_after == null ? 0 : r.entries_after;
+        const name = (ruleName && ruleName(r.rule_id)) || r.rule_id;
+        return name + ": +" + added + (added === 1 ? " address" : " addresses") + ", " +
+            (removed === 0 ? "none removed" : removed + " removed") + ", " + (after - added + removed) + " → " + after + " entries";
+    }).join("; ");
+}
+
+// --- import: the steps' state -------------------------------------------------------------
+//
+// Each transition returns a new state; app.js keeps the current one. Every
+// request carries the seq it was sent under, and an answer applies only while
+// the seq is still the state's: any pick, Back or new file bumps it, so a late
+// answer to an earlier choice is dropped, never shown under the new one.
+
+// A changed pick in step 2 is a different import: any preview of the old one,
+// in flight or answered, is gone.
+function importPick(st, picks) {
+    return Object.assign({}, st, picks, { seq: st.seq + 1, busy: false, preview: null, params: null, error: "" });
+}
+
+// Step 2 → 3 begins: null while the picks are incomplete or a request runs.
+// The params are frozen here: the review and the confirmation use them, not
+// the live picks.
+function importPreviewStart(st) {
+    const params = importParams(st);
+    if (!params || st.busy) return null;
+    const seq = st.seq + 1;
+    return { st: Object.assign({}, st, { seq: seq, busy: true, error: "" }), seq: seq, params: params };
+}
+
+// The preview's answer, for the request sent under seq: the state unchanged
+// when it is stale, step 3 with the params it was taken with otherwise.
+function importPreviewAnswer(st, seq, params, preview, directTemplates) {
+    if (seq !== st.seq) return st;
+    return Object.assign({}, st, { busy: false, step: 3, params: params, preview: preview,
+        directTemplates: params.scope === "rule" ? (directTemplates || []) : [] });
+}
+
+// --- import: the steps -------------------------------------------------------------------
+
+// The options of a rule picker: a placeholder, then "name (id)" for each rule
+// (names are not unique, ids are), the selected one marked.
+function ruleOptionsHTML(choices, selected, placeholder) {
+    return '<option value="">' + ioEsc(placeholder) + "</option>" + (choices || []).map(c =>
+        '<option value="' + ioEsc(c.id) + '"' + (c.id === selected ? " selected" : "") + ">" +
+        ioEsc(c.name && c.name !== c.id ? c.name + " (" + c.id + ")" : c.id) + "</option>").join("");
+}
+
+// The three steps above the import's body: each done one with what was chosen.
+function renderImportSteps(st) {
+    const s = st || {};
+    const step = s.step || 1;
+    const chip = (n, label, done) => {
+        const current = n === step;
+        // Not a Semantic label: Zoraxy's dark sheet fills every .ui.basic.label
+        // with its highlight, and the three chips looked alike.
+        return '<li class="importStep' + (current ? " current" : "") + '"' + (current ? ' aria-current="step"' : "") + ">" +
+            (n < step ? '<i class="check icon"></i>' : n + " ") + ioEsc(n < step ? done : label) + "</li>";
+    };
+    const scope = step === 3 && s.params ? s.params.scope : s.scope;
+    return '<ol class="importSteps">' +
+        chip(1, "File", s.fileName || "") +
+        chip(2, "What to import", scope === "rule" ? "One rule" : "Templates") +
+        chip(3, "Review", "") + "</ol>";
+}
+
+// The server's words start in lower case; the box starts a sentence.
+function errorHTML(err) {
+    if (!err) return "";
+    const text = String(err);
+    return '<div class="ui warning message importError" role="alert">' + ioEsc(text.charAt(0).toUpperCase() + text.slice(1)) + "</div>";
+}
+
+// The body of the step st.step. ctx: targets ([{id, name}], this instance's
+// rules) for step 2; ruleName, templateName, providerName for step 3. Drawn
+// on the operator's actions only, never by the poll.
+function renderImportBody(st, ctx) {
+    const s = st || {};
+    const c = ctx || {};
+    if (s.step === 2) return renderImportScope(s, c);
+    if (s.step === 3) return renderImportReview(s, c);
+    return '<p>Choose an export of this plugin. It is merged into this configuration: nothing here is removed, ' +
+        "and nothing is saved before you review it.</p>" +
+        '<button class="ui basic button importChooseBtn" type="button" data-focus="io:choose"><i class="file outline icon"></i> Choose a file…</button>' +
+        errorHTML(s.error);
+}
+
+function renderImportScope(s, c) {
+    const info = s.info || { rules: [] };
+    const hasRules = (info.rules || []).length > 0;
+    const radio = (value, label, hint, disabled) =>
+        '<div class="field"><label class="importChoice"><input type="radio" name="importScope" class="importScope" value="' + value + '"' +
+        ' data-focus="io:scope-' + value + '"' + (s.scope === value ? " checked" : "") + (disabled || s.busy ? " disabled" : "") + "> " +
+        label + ' <span class="muted">— ' + hint + "</span></label></div>";
+    let html = '<div class="ui form importScopeForm">' +
+        '<div class="muted">From <b>' + ioEsc(s.fileName) + "</b></div>" +
+        '<div class="grouped fields"><label>What to import</label>' +
+        radio("templates", "Templates", "every template in the file, merged by id", false) +
+        radio("rule", "One rule", hasRules ? "onto a rule you choose; the templates it uses come with it" : "the file holds no rule", !hasRules) +
+        "</div>";
+    if (s.scope === "rule") {
+        const fileRules = (info.rules || []).map(r => ({ id: r.id, name: r.name }));
+        html += '<div class="field"><label for="importFromRule">Rule from the file</label>' +
+            '<select id="importFromRule" class="importFromRule" data-focus="io:from-rule"' + (s.busy ? " disabled" : "") + ">" +
+            ruleOptionsHTML(fileRules, s.fromRule, "Choose a rule of the file…") + "</select></div>" +
+            '<div class="field"><label for="importTarget">Onto this rule</label>' +
+            '<select id="importTarget" class="importTarget" data-focus="io:target"' + (s.busy ? " disabled" : "") + ">" +
+            ruleOptionsHTML(c.targets || [], s.target, "Choose a rule here…") + "</select>" +
+            '<div class="muted">Merged: nothing on it is removed, and its notes are kept.</div></div>';
+    }
+    const enabled = importSettingsEnabled(info, s.scope);
+    html += '<div class="field"><label class="importChoice"><input type="checkbox" class="importWithSettings" data-focus="io:settings"' +
+        (enabled && s.withSettings ? " checked" : "") + (enabled && !s.busy ? "" : " disabled") + "> Also import global settings</label>" +
+        '<div class="muted">Includes the never-authorise list, which decides what can ever be authorised.</div>' +
+        (enabled ? "" : '<div class="muted">' + (info.scope === "all"
+            ? "Choose what to import first."
+            : "This file carries none: only a full export does.") + "</div>") + "</div>";
+    html += '<div class="importActions">' +
+        '<button class="ui basic button importBackBtn" type="button" data-focus="io:back"' + (s.busy ? " disabled" : "") + ">Back</button>" +
+        '<button class="ui basic' + (s.busy ? " loading" : "") + ' button importPreviewBtn" type="button" data-focus="io:review"' + (importParams(s) ? "" : " disabled") +
+        (s.busy ? " disabled" : "") + '><i class="eye icon"></i> Review</button></div></div>' + errorHTML(s.error);
+    return html;
+}
+
+// The headline names what the preview was taken with (s.params), which is
+// what Import sends: never the live picks.
+function renderImportReview(s, c) {
+    const p = s.preview;
+    const info = s.info || { rules: [] };
+    const params = s.params || {};
+    let what;
+    if (params.scope === "rule") {
+        const fr = (info.rules || []).find(r => r.id === params.from_rule);
+        const target = (c.ruleName && c.ruleName(params.rule_id)) || params.rule_id;
+        what = "Rule <b>" + ioEsc((fr && fr.name) || params.from_rule) + "</b> from the file → onto <b>" + ioEsc(target) + "</b>" +
+            ' <span class="muted">— merged, nothing on it is removed</span>';
+    } else {
+        what = "The templates of <b>" + ioEsc(s.fileName) + "</b>" + ' <span class="muted">— merged by id</span>';
+    }
+    const changes = importChanges(p);
+    return '<div class="importWhat">' + what + "</div>" +
+        renderImportReport(p, Object.assign({}, c, { directTemplates: params.scope === "rule" ? (s.directTemplates || []) : null })) +
+        (changes ? "" : "<p><b>Nothing would change.</b> There is nothing to import.</p>") +
+        '<div class="importFooter"><span>' + ioEsc(importEffectSummary(p, c.ruleName)) + "</span>" +
+        '<div class="importActions">' +
+        '<button class="ui basic button importBackBtn" type="button" data-focus="io:back"' + (s.busy ? " disabled" : "") + ">Back</button>" +
+        '<button class="ui green' + (s.busy ? " loading" : "") + ' button importConfirmBtn" type="button" data-focus="io:import"' +
+        (changes && !s.busy ? "" : " disabled") + ">Import</button></div></div>" + errorHTML(s.error);
+}
+
+// The file rule's own template references, for the closure label: read from
+// the file's text (the pickers' info keeps only ids and names).
+function fileRuleTemplates(text, ruleId) {
+    try {
+        const f = JSON.parse(String(text == null ? "" : text).replace(/^\uFEFF/, ""));
+        const r = (f && Array.isArray(f.rules) ? f.rules : []).find(x => x && x.rule_id === ruleId);
+        return r && Array.isArray(r.templates) ? r.templates.filter(x => typeof x === "string") : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+if (ioNode) {
+    module.exports = {
+        exportURL, exportRuleRequest, exportRuleChoices, ioDownload,
+        IMPORT_MAX_BYTES, importFileRefusal, readImportInfo, importSettingsEnabled, importParams, importConfirmParams,
+        importFormData, importChanges, renderImportReport, importEffectSummary,
+        importPick, importPreviewStart, importPreviewAnswer,
+        ruleOptionsHTML, renderImportSteps, renderImportBody, fileRuleTemplates,
+    };
+}

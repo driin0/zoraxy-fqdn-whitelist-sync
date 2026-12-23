@@ -265,10 +265,12 @@ function sourcesTableModel(cfg, res, templates, available, now) {
 // What a row's ⋯ offers: Remove for a source; Open, Detach and Dissolve here
 // for a template (on a rule and on a parent template's page alike), Detach
 // only for one that no longer exists. "templatePage" is the template page's
-// own ⋯, next to its name: Rename, Dissolve everywhere and Delete.
+// own ⋯, next to its name: Rename, Export (the template and every template it
+// reaches, io.js), Dissolve everywhere and Delete.
 function rowActions(kind, missing) {
     if (kind === "templatePage") {
-        return [{ value: "rename", label: "Rename" }, { value: "dissolve_all", label: "Dissolve everywhere" },
+        return [{ value: "rename", label: "Rename" }, { value: "export", label: "Export" },
+            { value: "dissolve_all", label: "Dissolve everywhere" },
             { value: "delete", label: "Delete" }];
     }
     if (kind === "template") {
@@ -299,7 +301,9 @@ function rowConfirmItemsHTML(action, name) {
 // template's page (previewed), where the preview is Remove's and Detach's
 // confirmation and a second one in the menu would ask twice. The dissolves
 // and the rule's ⋯ (copy.js) open their own dialog, which is the question.
-const ROW_RUN_AT_ONCE = ["open", "rename", "delete", "dissolve", "dissolve_all", "copy_sources", "copy_manual", "template_from_rule"];
+// The two exports only download a file: nothing to ask.
+const ROW_RUN_AT_ONCE = ["open", "rename", "delete", "dissolve", "dissolve_all", "copy_sources", "copy_manual", "template_from_rule",
+    "export", "export_rule"];
 
 function rowMenuPick(value, pending, previewed) {
     if (ROW_RUN_AT_ONCE.indexOf(value) >= 0) return { run: value };

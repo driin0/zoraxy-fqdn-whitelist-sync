@@ -22,7 +22,7 @@ const COPY_OPS = {
 };
 
 // The rule's ⋯, in the page header: Bring in (the two copies) and Reuse (save
-// as template), as the design's Panel table places them.
+// as template, Export this rule), as the design's Panel table places them.
 // The same dropdown shell as a row's ⋯ (sources.js rowMenuHTML), so app.js
 // opens and answers it the same way; its items open a dialog, never a
 // confirmation inside the menu.
@@ -37,6 +37,7 @@ function ruleMenuHTML() {
         item("copy_manual", "Add another rule's manual entries as statics…", "They stay manual on that rule") +
         '<div class="divider"></div><div class="header">Reuse</div>' +
         item("template_from_rule", "Save as template…", "Optionally with its manual entries") +
+        item("export_rule", "Export this rule", "Its sources and the templates it uses, as a file") +
         "</div></div>";
 }
 

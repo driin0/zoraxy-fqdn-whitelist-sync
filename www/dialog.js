@@ -106,6 +106,17 @@ function dialogMaxHeight(docHeight) {
     return Math.max(0, docHeight - 2 * DIALOG_MARGIN);
 }
 
+// Where Tab / Shift+Tab sends focus inside the open dialog. count is how many
+// focusable elements the box holds, current the index of the focused one (-1
+// when focus is on the box itself or outside it). Forward from the last goes
+// to the first, backward from the first to the last, and from -1 the first or
+// the last. -1 back when there is nothing to move to.
+function nextFocusIndex(count, current, shift) {
+    if (count <= 0) return -1;
+    if (current < 0 || current >= count) return shift ? count - 1 : 0;
+    return (current + (shift ? count - 1 : 1)) % count;
+}
+
 // Focus bookkeeping and dismissal, without the DOM.
 //   show(ctx)        ctx = { active, body, inBox(el) }: the opener is the
 //                    focused element when the dialog was closed; opened over
@@ -196,6 +207,21 @@ function hideDialog() {
     if (opener && opener.focus) opener.focus({ preventScroll: true });
 }
 
+const DIALOG_FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+// Keeps Tab inside the box while it is open.
+function trapDialogTab(ev) {
+    const box = document.getElementById("dialogBox");
+    if (!box || box.hidden) return;
+    const items = Array.prototype.filter.call(box.querySelectorAll(DIALOG_FOCUSABLE), function (el) {
+        return el.offsetParent !== null || el === document.activeElement;
+    });
+    const next = nextFocusIndex(items.length, items.indexOf(document.activeElement), ev.shiftKey);
+    ev.preventDefault();
+    if (next >= 0) items[next].focus({ preventScroll: true });
+    else box.focus({ preventScroll: true });
+}
+
 function dismissDialog() {
     if (dialogDismiss) dialogDismiss(); else hideDialog();
 }
@@ -203,7 +229,7 @@ function dismissDialog() {
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         DIALOG_MARGIN, DIALOG_MIN_BAND, frameGeometry, visibleBand, dialogTop,
-        contentHeight, dialogMaxHeight, dialogController,
+        contentHeight, dialogMaxHeight, dialogController, nextFocusIndex,
     };
 } else {
     $(function () {
@@ -212,6 +238,7 @@ if (typeof module !== "undefined" && module.exports) {
             if (dialogState.dismisses({ type: "click", onOverlay: ev.target === ev.currentTarget })) dismissDialog();
         });
         $(document).on("keydown", function (ev) {
+            if (ev.key === "Tab" && dialogState.isOpen()) { trapDialogTab(ev); return; }
             if (dialogState.dismisses({ type: "keydown", key: ev.key })) {
                 ev.preventDefault();
                 dismissDialog();

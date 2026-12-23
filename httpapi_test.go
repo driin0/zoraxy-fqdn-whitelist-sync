@@ -215,6 +215,7 @@ func TestRegisterWrapsEveryMutatingHandlerInPostOnly(t *testing.T) {
 		"/api/source/add", "/api/source/remove", "/api/static/note", "/api/preview",
 		"/api/copy/sources", "/api/copy/manual", "/api/template/from-rule",
 		"/api/template/dissolve", "/api/template/dissolve-all",
+		"/api/import/preview", "/api/import",
 		"/api/adopt", "/api/release", "/api/prepare-rollback",
 	}
 	for _, path := range mutating {

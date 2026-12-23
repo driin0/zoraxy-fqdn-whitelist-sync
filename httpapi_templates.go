@@ -406,4 +406,6 @@ func (a *APIServer) registerTemplates(uiPath string) {
 	http.HandleFunc(uiPath+"/api/template/dissolve", postOnly(a.handleCopy("dissolve")))
 	http.HandleFunc(uiPath+"/api/template/dissolve-all", postOnly(a.handleCopy("dissolve_all")))
 	http.HandleFunc(uiPath+"/api/preview", postOnly(a.handlePreview))
+	http.HandleFunc(uiPath+"/api/import/preview", postOnly(a.handleImportPreview))
+	http.HandleFunc(uiPath+"/api/import", postOnly(a.handleImport))
 }

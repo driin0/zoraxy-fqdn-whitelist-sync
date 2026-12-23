@@ -468,9 +468,20 @@ func (s *ConfigStore) applyOp(op Op) error {
 	return s.update(op)
 }
 
-func (s *ConfigStore) SetInterval(seconds int) error {
+// validateInterval, cleanDNSServers, validateGraceSeconds, cleanUnroutableCIDRs
+// and validateProviderInterval are the rules of the setters below, pure, so an
+// import applies the very same ones. validateInterval refuses an interval
+// below the minimum.
+func validateInterval(seconds int) error {
 	if seconds < MinIntervalSeconds {
 		return fmt.Errorf("interval must be >= %d seconds", MinIntervalSeconds)
+	}
+	return nil
+}
+
+func (s *ConfigStore) SetInterval(seconds int) error {
+	if err := validateInterval(seconds); err != nil {
+		return err
 	}
 	return s.update(func(next *Config) error {
 		next.IntervalSeconds = seconds
@@ -478,9 +489,8 @@ func (s *ConfigStore) SetInterval(seconds int) error {
 	})
 }
 
-// SetDNSServers persists the ordered resolver list. The list is validated as a
-// whole before anything is written, so an invalid entry cannot be half-applied.
-func (s *ConfigStore) SetDNSServers(servers []string) error {
+// cleanDNSServers trims the list, drops blanks and validates every server.
+func cleanDNSServers(servers []string) ([]string, error) {
 	cleaned := make([]string, 0, len(servers))
 	for _, srv := range servers {
 		srv = strings.TrimSpace(srv)
@@ -488,9 +498,19 @@ func (s *ConfigStore) SetDNSServers(servers []string) error {
 			continue
 		}
 		if err := validateDNSServer(srv); err != nil {
-			return err
+			return nil, err
 		}
 		cleaned = append(cleaned, srv)
+	}
+	return cleaned, nil
+}
+
+// SetDNSServers persists the ordered resolver list. The list is validated as a
+// whole before anything is written, so an invalid entry cannot be half-applied.
+func (s *ConfigStore) SetDNSServers(servers []string) error {
+	cleaned, err := cleanDNSServers(servers)
+	if err != nil {
+		return err
 	}
 	return s.update(func(next *Config) error {
 		next.DNSServers = cleaned
@@ -498,10 +518,18 @@ func (s *ConfigStore) SetDNSServers(servers []string) error {
 	})
 }
 
-// SetGraceSeconds persists the failure grace window. 0 disables it.
-func (s *ConfigStore) SetGraceSeconds(seconds int) error {
+// validateGraceSeconds refuses a negative grace window.
+func validateGraceSeconds(seconds int) error {
 	if seconds < 0 {
 		return fmt.Errorf("grace window must be >= 0 seconds")
+	}
+	return nil
+}
+
+// SetGraceSeconds persists the failure grace window. 0 disables it.
+func (s *ConfigStore) SetGraceSeconds(seconds int) error {
+	if err := validateGraceSeconds(seconds); err != nil {
+		return err
 	}
 	return s.update(func(next *Config) error {
 		next.GraceSeconds = seconds
@@ -531,10 +559,8 @@ func ParseCIDRList(raw string) []string {
 	return out
 }
 
-// SetUnroutableCIDRs persists the never-authorise list. The list is compiled
-// before anything is written, so a malformed entry is rejected as a whole
-// instead of leaving a half-applied blocklist behind.
-func (s *ConfigStore) SetUnroutableCIDRs(cidrs []string) error {
+// cleanUnroutableCIDRs trims the list, drops blanks and compiles it.
+func cleanUnroutableCIDRs(cidrs []string) ([]string, error) {
 	cleaned := make([]string, 0, len(cidrs))
 	for _, c := range cidrs {
 		if c = strings.TrimSpace(c); c != "" {
@@ -542,6 +568,17 @@ func (s *ConfigStore) SetUnroutableCIDRs(cidrs []string) error {
 		}
 	}
 	if _, err := NewUnroutableSet(cleaned); err != nil {
+		return nil, err
+	}
+	return cleaned, nil
+}
+
+// SetUnroutableCIDRs persists the never-authorise list. The list is compiled
+// before anything is written, so a malformed entry is rejected as a whole
+// instead of leaving a half-applied blocklist behind.
+func (s *ConfigStore) SetUnroutableCIDRs(cidrs []string) error {
+	cleaned, err := cleanUnroutableCIDRs(cidrs)
+	if err != nil {
 		return err
 	}
 	return s.update(func(next *Config) error {
@@ -550,9 +587,17 @@ func (s *ConfigStore) SetUnroutableCIDRs(cidrs []string) error {
 	})
 }
 
-func (s *ConfigStore) SetProviderInterval(seconds int) error {
+// validateProviderInterval refuses a provider interval below the minimum.
+func validateProviderInterval(seconds int) error {
 	if seconds < MinProviderIntervalSeconds {
 		return fmt.Errorf("provider interval must be >= %d seconds", MinProviderIntervalSeconds)
+	}
+	return nil
+}
+
+func (s *ConfigStore) SetProviderInterval(seconds int) error {
+	if err := validateProviderInterval(seconds); err != nil {
+		return err
 	}
 	return s.update(func(next *Config) error {
 		next.ProviderIntervalSeconds = seconds

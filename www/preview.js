@@ -166,18 +166,27 @@ function renderCopyReport(report, opts) {
     if (present.length > 0) {
         html += '<div class="muted">' + words.present + " (" + present.length + ")</div>" + copyItemsList(present);
     }
-    if (conflicts.length > 0) {
-        html += "<div>Different notes on the same address — the target's note is kept:</div><ul>" + conflicts.map(c =>
-            "<li>" + escPrev(c.cidr) + " — kept «" + escPrev(c.kept) + "», dropped «" + escPrev(c.discarded) + "»</li>").join("") + "</ul>";
-    }
-    if (skipped.length > 0) {
-        html += '<div class="graceNote">Skipped (' + skipped.length + "):</div><ul>" + skipped.map(s =>
-            "<li>" + escPrev(s.entry) + ' <span class="muted">— ' + escPrev(s.reason) + "</span></li>").join("") + "</ul>";
-    }
-    if (shortened.length > 0) {
-        html += '<div class="muted">Notes shortened (' + shortened.length + ") — cut to 200 characters:</div>" + addrList(shortened);
-    }
+    html += noteConflictsHTML(conflicts) + skippedHTML(skipped) + shortenedHTML(shortened);
     return html + "</div>";
+}
+
+// The groups a copy report and an import report share (io.js
+// renderImportReport): each empty string when it has nothing to say.
+function noteConflictsHTML(conflicts) {
+    if (!conflicts || conflicts.length === 0) return "";
+    return "<div>Different notes on the same address — the target's note is kept:</div><ul>" + conflicts.map(c =>
+        "<li>" + escPrev(c.cidr) + " — kept «" + escPrev(c.kept) + "», dropped «" + escPrev(c.discarded) + "»</li>").join("") + "</ul>";
+}
+
+function skippedHTML(skipped) {
+    if (!skipped || skipped.length === 0) return "";
+    return '<div class="graceNote">Skipped (' + skipped.length + "):</div><ul>" + skipped.map(s =>
+        "<li>" + escPrev(s.entry) + ' <span class="muted">— ' + escPrev(s.reason) + "</span></li>").join("") + "</ul>";
+}
+
+function shortenedHTML(shortened) {
+    if (!shortened || shortened.length === 0) return "";
+    return '<div class="muted">Notes shortened (' + shortened.length + ") — cut to 200 characters:</div>" + addrList(shortened);
 }
 
 const RESULT_ICONS = { done: "green check circle", skipped: "grey minus circle", failed: "red times circle" };
@@ -219,5 +228,8 @@ function renderRollbackConfirm() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-    module.exports = { renderPreview, renderCopyReport, renderJobOutcomes, renderRollbackConfirm };
+    module.exports = {
+        renderPreview, renderCopyReport, renderJobOutcomes, renderRollbackConfirm,
+        copySetItems, noteConflictsHTML, skippedHTML, shortenedHTML,
+    };
 }

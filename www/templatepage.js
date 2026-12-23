@@ -226,10 +226,19 @@ function renderDeleteRefusal(err, referrers) {
     const inUse = /is still used/.test(String(err));
     if (refs.length === 0) return "<p>" + tpEsc(err) + "</p>";
     return (inUse ? "" : "<p>" + tpEsc(err) + "</p>") + "<p>It is still used directly by:</p><ul>" + refs.map(r =>
-        '<li><a href="' + tpEsc(tpHref({ kind: r.kind, id: r.id })) + '" data-focus="ref:' + tpEsc(r.kind + ":" + r.id) + '">' +
+        '<li><a class="refusalLink" href="' + tpEsc(tpHref({ kind: r.kind, id: r.id })) + '" data-focus="ref:' + tpEsc(r.kind + ":" + r.id) + '">' +
         tpEsc(r.name) + '</a> <span class="muted">' + (r.kind === "rule" ? "rule" : "template") + "</span></li>").join("") +
         '</ul><p class="muted">Detach it from each of these, or dissolve it everywhere: its sources become each one\'s own ' +
         "and it is deleted, with no whitelist change.</p>";
+}
+
+// The toast for the same refusal, as plain text (notify() escapes it): the
+// server's in-use sentence names rules by id, so it is replaced by the names
+// the dialog shows. Any other refusal, or no known user, is said as it came.
+function deleteRefusalToast(err, referrers) {
+    const refs = referrers || [];
+    if (refs.length === 0 || !/is still used/.test(String(err))) return String(err);
+    return "Cannot delete: still used by " + refs.map(r => r.name).join(", ") + ". Detach it from each, or dissolve it everywhere.";
 }
 
 // Whether the poll must leave the template's heading alone: its ⋯ is open,
@@ -251,6 +260,6 @@ function templateHeadingBusy(s) {
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         renamingAfterRoute, templateHeadingBusy, templateReachChips, reachedResults, templateSummary, renderTemplateHeading, renderReaches,
-        templatePageModel, renderTemplateSourcesTable, templateRowRequest, templateReferrerItems, renderDeleteRefusal,
+        templatePageModel, renderTemplateSourcesTable, templateRowRequest, templateReferrerItems, renderDeleteRefusal, deleteRefusalToast,
     };
 }

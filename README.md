@@ -375,6 +375,81 @@ there, and what was skipped, and nothing is saved until you confirm.
   nothing. Entries keep their markers, since a marker names the source
   (`fqdn-sync:static`, `fqdn-sync:<fqdn>`), never the template it came through.
 
+## Export and import
+
+The panel's **Import / export** page saves the plugin's configuration as a
+JSON file and merges such a file back, here or on another instance. A rule's
+**⋯** and a template's **⋯** export just that rule or template.
+
+**What the file holds.** The plugin's configuration, nothing else:
+
+| Export | Holds |
+|---|---|
+| **Download configuration** | the global settings, every template, every configured rule |
+| **Templates only** | every template |
+| **A template's ⋯** | that template and every template it uses |
+| **One rule…**, or **a rule's ⋯** | that rule's sources and every template it uses |
+
+A rule is stored with its sources (FQDNs, providers, statics, template
+references) and, as a label only, the name Zoraxy gave it at export time.
+**Not in the file:** Zoraxy's whitelists, manual entries, resolved addresses,
+access rules themselves, and anything of Zoraxy's own. Templates keep the ids
+they have here, so an import can recognise them; the filename says what was exported and when
+(`fqdn-sync-<scope>-<name>-YYYY-MM-DD-HHMM.json`).
+
+**Importing is a merge, never a replace**, and it is always previewed: choose
+a file, choose what to import, review, then **Import**. Nothing is saved
+before you confirm, and nothing already here is removed.
+
+- **Templates** are matched by id. The same id with the same content (name and
+  the four source lists, in any order) is *identical* and nothing happens. A
+  new id is *added*. An id in the plugin's own shape (`t_` and ten letters or
+  digits) is kept; any other, from a hand-written file, is mapped to one in
+  that shape, always the same for the same id, so importing the file again
+  still finds it and stays *identical*.
+- **The copy-on-conflict rule.** The same id with different content never
+  overwrites the template here: the file's version comes in as a copy with a
+  new id, named `<name> (imported)` (then `(imported 2)`, …). The id the review
+  shows is the one saved. A new template
+  whose name is taken gets the same suffix. References inside the imported
+  templates follow the copies. Importing the same file again reuses that copy
+  rather than making another, so a second import is *identical* everywhere.
+- **One rule** from the file goes onto a rule **you choose** here — never
+  matched by id or name. The templates it uses come with it, merged as above;
+  then its own sources are added to the target by union, as in *Add sources
+  from another rule*: the target keeps what it has, and its note wins when a
+  static is on both sides with different notes. The review shows the rule's
+  sources in three columns: only in the file (added), only here (kept), in
+  both.
+- **Global settings are imported only when you tick *Also import global
+  settings***, and only from a full export (*Download configuration*). The
+  review lists each one as current → file. They include the never-authorise
+  list (`unroutable_cidrs`), which decides what can ever be authorised: read
+  it before ticking.
+- **Invalid values are skipped, not fatal**: an FQDN, provider, static, note or
+  template name the panel itself would refuse, or a reference to a template
+  neither in the file nor here, is listed with its reason and the rest is
+  imported. Statics are checked against the never-authorise list **here**, not
+  the file's. Notes longer than 200 characters are cut, and listed.
+- **Refused outright**, with nothing previewed: a file over **1 MiB** (the
+  panel refuses it before reading it; an export is a few kilobytes), a file
+  with more than **500 templates** or more than **500 rules**, a file that is
+  not JSON or not an export of this plugin, an unknown format version,
+  one written by a newer version of the plugin, and a file whose templates
+  refer to each other in a cycle.
+- **Bound to what you reviewed.** Import carries the preview's revision and a
+  hash of the exact file previewed, and nothing is saved if either moved in
+  between. A configuration changed meanwhile (another tab, another operator)
+  answers *the configuration changed since the preview — review it again*; a
+  different file answers *the file changed since the preview — review it
+  again*.
+
+The download is started through Zoraxy's own page, since its plugin frame
+blocks downloads. A refused export (a rule or template that no longer exists,
+after another tab changed the configuration) shows up only as a failed
+download in the browser, not as a message in the panel: reload the page and
+export again.
+
 ## Rolling back to v1.2.x
 
 v1.2.x knows neither templates nor statics, and it predates `schema`: it reads

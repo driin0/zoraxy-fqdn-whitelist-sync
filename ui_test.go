@@ -1642,6 +1642,33 @@ console.log(JSON.stringify(res));`)
 	}
 }
 
+// Tab and Shift+Tab cycle inside the open dialog. The decision is pure:
+// nextFocusIndex(count, current, shift) answers which of the dialog's
+// focusable elements gets focus, or -1 when there is none to move to.
+// current is -1 when focus is on the box itself or outside it.
+func TestDialogFocusTrapCycles(t *testing.T) {
+	out := runDialogScript(t, `
+const f = D.nextFocusIndex;
+console.log(JSON.stringify({
+  fwd: f(3, 0, false), fwdWrap: f(3, 2, false),
+  back: f(3, 2, true), backWrap: f(3, 0, true),
+  fromBoxFwd: f(3, -1, false), fromBoxBack: f(3, -1, true),
+  single: f(1, 0, false), singleBack: f(1, 0, true),
+  none: f(0, -1, false),
+}));`)
+	want := `{"fwd":1,"fwdWrap":0,"back":1,"backWrap":2,"fromBoxFwd":0,"fromBoxBack":2,"single":0,"singleBack":0,"none":-1}`
+	if strings.TrimSpace(out) != want {
+		t.Errorf("nextFocusIndex:\n got %s\nwant %s", out, want)
+	}
+	d, err := content.ReadFile("www/dialog.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(d), "nextFocusIndex(") || !strings.Contains(string(d), `ev.key === "Tab"`) {
+		t.Error("dialog.js does not wire the Tab key to nextFocusIndex")
+	}
+}
+
 // Wiring check only: every confirmation goes through the one dialog, the
 // in-page panel it replaces is gone, and the DOM handlers hand their events to
 // the controller. What the controller decides is tested behaviourally in
@@ -2844,7 +2871,7 @@ console.log("req " + JSON.stringify([P.templateRowRequest("template", "LA", tpl,
   P.templateRowRequest("static", "192.0.2.7/32", tpl, templates, available)]));
 console.log("refs " + JSON.stringify(P.templateReferrerItems("L", cfgRules, templates, rules)));`)
 	for _, want := range []string{
-		"page=rename,dissolve_all,delete",
+		"page=rename,export,dissolve_all,delete",
 		`pick rename//false {"run":"rename"}`, `pick delete//false {"run":"delete"}`,
 		`pick remove//true {"run":"remove"}`, `pick detach//true {"run":"detach"}`,
 		`pick remove//false {"confirm":"remove"}`, `pick open//true {"run":"open"}`,
@@ -3416,6 +3443,9 @@ const PAIRS = [
   ["outline (chip, tag)", SHAPE, "--fqdn-edge", ["panel"]],
   // the settings page's changed-field ring
   ["changed-field ring", SHAPE, "--fqdn-dirty", ["panel"]],
+  // the links in a refused delete's dialog: text on the dialog's fill, which
+  // is the panel's own ground
+  ["refusal link, text", TEXT, "--fqdn-link", ["panel", "cell"]],
 ];
 
 function measure(name, P) {
@@ -3782,7 +3812,7 @@ console.log("pick " + JSON.stringify(S.rowMenuPick("dissolve_all", null, true)))
 console.log("req " + JSON.stringify(C.dissolveAllRequest({id:"t1", name:"Lavoro"})));
 console.log("label " + C.previewConfirmLabel("dissolve_all"));`)
 	for _, want := range []string{
-		"labels Rename,Dissolve everywhere,Delete",
+		"labels Rename,Export,Dissolve everywhere,Delete",
 		`pick {"run":"dissolve_all"}`,
 		`req {"op":"dissolve_all","params":{"id":"t1"},"endpoint":"./api/template/dissolve-all","title":"Dissolve Lavoro everywhere"}`,
 		"label Dissolve everywhere",
@@ -3873,7 +3903,7 @@ func TestRuleMenuAndCopyDialogsHaveFocusKeys(t *testing.T) {
 console.log(C.ruleMenuHTML());
 const choices = C.copyPickerChoices([{id:"r1", name:"Ufficio"}, {id:'r"2', name:"<b>Casa</b>"}], "r1");
 ["copy_sources", "copy_manual", "template_from_rule"].forEach(op => console.log(C.copyDialogHTML(op, choices)));`)
-	order := []string{"Bring in", "Add sources from another rule…", "Add another rule's manual entries as statics…", "Reuse", "Save as template…"}
+	order := []string{"Bring in", "Add sources from another rule…", "Add another rule's manual entries as statics…", "Reuse", "Save as template…", "Export this rule"}
 	last := -1
 	for _, want := range order {
 		i := strings.Index(html.UnescapeString(out[last+1:]), want)
@@ -3882,10 +3912,7 @@ const choices = C.copyPickerChoices([{id:"r1", name:"Ufficio"}, {id:'r"2', name:
 		}
 		last += 1 + i
 	}
-	if strings.Contains(out, "Export") {
-		t.Errorf("Export must not be drawn here:\n%s", out)
-	}
-	for _, want := range []string{`data-value="copy_sources"`, `data-value="copy_manual"`, `data-value="template_from_rule"`,
+	for _, want := range []string{`data-value="copy_sources"`, `data-value="copy_manual"`, `data-value="template_from_rule"`, `data-value="export_rule"`,
 		"Include this rule's manual entries", `value="r&quot;2"`, "&lt;b&gt;Casa&lt;/b&gt;"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("lacks %s:\n%s", want, out)
@@ -4062,5 +4089,562 @@ console.log(P.renderDeleteRefusal('template "Contractors" is still used by rule 
 	}
 	if !strings.Contains(lines[2], "detach it first") {
 		t.Errorf("with no users known the server's words are hidden:\n%s", lines[2])
+	}
+}
+
+// The toast of a refused delete shows the same names as the dialog, never the
+// rule ids the server's sentence carries. Plain text: notify() escapes it.
+func TestDeleteRefusalToastNamesRulesNotIds(t *testing.T) {
+	out := runTemplatePageScript(t, `
+const refs = [{kind:"rule", id:"0f3c-uuid", name:"Partners"}, {kind:"template", id:"t_2", name:"Staff"}];
+const inUse = 'template "Contractors" is still used by rule "0f3c-uuid", template "Staff": detach it first';
+console.log(P.deleteRefusalToast(inUse, refs));
+console.log(P.deleteRefusalToast('the whitelist listing failed', refs));
+console.log(P.deleteRefusalToast(inUse, []));`)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if strings.Contains(lines[0], "0f3c-uuid") || !strings.Contains(lines[0], "Partners") || !strings.Contains(lines[0], "Staff") {
+		t.Errorf("the toast does not name the users:\n%s", lines[0])
+	}
+	if lines[1] != "the whitelist listing failed" {
+		t.Errorf("another refusal must pass through, got %q", lines[1])
+	}
+	if !strings.Contains(lines[2], "0f3c-uuid") {
+		t.Errorf("with no names known the server's words stay, got %q", lines[2])
+	}
+	app := appJS(t)
+	if !strings.Contains(funcBody(t, app, "deleteTemplate"), "deleteRefusalToast(") {
+		t.Error("deleteTemplate does not use deleteRefusalToast")
+	}
+}
+
+// darktheme.css takes a link's colour away inside the dialog, so the refusal's
+// links carry a class and the sheet paints it with a measured --fqdn-link
+// (light value as the fallback); the contrast guard's PAIRS measure it.
+func TestRefusalLinksKeepAMeasuredColour(t *testing.T) {
+	out := runTemplatePageScript(t, `console.log(P.renderDeleteRefusal("x", [{kind:"rule", id:"r1", name:"Partners"}]));`)
+	if !strings.Contains(out, `<a class="refusalLink" href=`) {
+		t.Errorf("the refusal link has no class to paint:\n%s", out)
+	}
+	page, err := content.ReadFile("www/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(page), "a.refusalLink { color: var(--fqdn-link, #0b5cad) !important;") {
+		t.Error("index.html has no rule painting a.refusalLink with var(--fqdn-link, <light value>)")
+	}
+	if !strings.Contains(ui_testSource(t), `"--fqdn-link", ["panel", "cell"]`) {
+		t.Error("the contrast guard's PAIRS do not measure --fqdn-link")
+	}
+}
+
+func ui_testSource(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("ui_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// --- the Import / export page (www/io.js) ---------------------------
+
+func runIOScript(t *testing.T, body string) string {
+	t.Helper()
+	return runNodeScript(t, `const IO = require("./www/io.js");
+const P = require("./www/preview.js");
+`+body)
+}
+
+// An import preview with every group of the report filled: templates with the
+// three outcomes (one reached only through another template), the rule's
+// three columns, a note conflict, settings changed, unchanged and refused,
+// skipped values, a shortened note, and a whitelist diff.
+const importPreviewFixture = `
+const preview = {
+  revision: "rev1", file_hash: "abc123", no_whitelist_change: false,
+  rules: [{rule_id: "r2", added: ["198.51.100.4/32"], removed: [], entries_after: 5}],
+  import: {
+    templates: [
+      {file_id: "t_bbbbbbbbbb", name: "Branch", outcome: "added", id: "t_bbbbbbbbbb", new_name: ""},
+      {file_id: "t_aaaaaaaaaa", name: "Office", outcome: "copied", id: "t_cccccccccc", new_name: "Office (imported)"},
+      {file_id: "t_dddddddddd", name: "Nested", outcome: "identical", id: "t_dddddddddd", new_name: ""},
+    ],
+    rule: {
+      added: {templates: ["t_bbbbbbbbbb"], fqdns: ["new.example.com"], providers: ["cloudflare"], static: [{cidr: "198.51.100.4/32", note: "lab"}]},
+      already_present: {templates: [], fqdns: ["both.example.com"], providers: [], static: [{cidr: "203.0.113.7/32", note: "mio"}]},
+      note_conflicts: [{cidr: "203.0.113.7/32", kept: "mio", discarded: "tuo"}],
+      skipped: [], shortened_notes: [],
+    },
+    kept: {templates: ["t_eeeeeeeeee"], fqdns: ["own.example.com"], providers: ["fastly"], static: []},
+    settings: [
+      {name: "interval_seconds", current: "60", file: "120", skipped: ""},
+      {name: "grace_seconds", current: "0", file: "0", skipped: ""},
+      {name: "dns_servers", current: "", file: "bad server", skipped: "invalid DNS server"},
+    ],
+    skipped: [{entry: "10.0.0.0/4", reason: "wider than /8"}],
+    shortened_notes: ["192.0.2.9/32"],
+  },
+};
+const opts = {
+  ruleName: id => ({r2: "Ufficio"})[id] || null,
+  templateName: id => ({t_eeeeeeeeee: "Local"})[id] || id,
+  providerName: id => ({cloudflare: "Cloudflare", fastly: "Fastly"})[id] || id,
+  directTemplates: ["t_bbbbbbbbbb", "t_aaaaaaaaaa"],
+};
+`
+
+// The report in the brief's order: templates and their outcomes, the rule's
+// three columns by kind, note conflicts, settings, skipped values, shortened
+// notes, then the whitelist effect drawn by renderPreview. A template the
+// operator did not pick, brought because an imported one uses it, says so.
+func TestImportReportRendersEveryGroup(t *testing.T) {
+	out := runIOScript(t, importPreviewFixture+`
+console.log(IO.renderImportReport(preview, opts));`)
+	order := []string{
+		"Templates (3)", "Branch", "added", "Office", "copied as «Office (imported)»", "Nested", "identical",
+		"Only in the file · added", "Only here · kept", "In both",
+		"FQDNs", "+ new.example.com", "own.example.com", "both.example.com",
+		"Statics", "+ 198.51.100.4/32", "lab", "203.0.113.7/32",
+		"Providers", "+ Cloudflare", "Fastly",
+		"Templates", "+ Branch", "Local",
+		"kept «mio», dropped «tuo»",
+		"Refresh every: 60 → 120", "Keep last known IPs for: 0 → 0", "unchanged", "DNS servers", "invalid DNS server",
+		"Skipped (1)", "10.0.0.0/4", "wider than /8",
+		"Notes shortened (1)", "192.0.2.9/32",
+		"Ufficio", "Added (1)", "198.51.100.4/32", "5 entries after",
+	}
+	last := -1
+	for _, want := range order {
+		i := strings.Index(out[last+1:], want)
+		if i < 0 {
+			t.Fatalf("report lacks %q after position %d:\n%s", want, last, out)
+		}
+		last += 1 + i
+	}
+	// The closure is labelled: Nested was not among the rule's templates.
+	nested := out[strings.Index(out, "Nested"):]
+	nested = nested[:strings.Index(nested, "</li>")]
+	if !strings.Contains(nested, "used by another imported template") {
+		t.Errorf("a template brought through a reference is not labelled:\n%s", nested)
+	}
+	branch := out[strings.Index(out, "Branch"):]
+	branch = branch[:strings.Index(branch, "</li>")]
+	if strings.Contains(branch, "used by another imported template") {
+		t.Errorf("a template the rule names is labelled as pulled in:\n%s", branch)
+	}
+	// The table's templates are named from the report (a copy's new id is not
+	// in the state yet).
+	if !strings.Contains(out, "<th") || strings.Contains(out, "+ t_bbbbbbbbbb") {
+		t.Errorf("the rule's templates are not named from the report:\n%s", out)
+	}
+
+	// Scope templates: no rule table, no settings, no closure label.
+	out = runIOScript(t, importPreviewFixture+`
+const t = JSON.parse(JSON.stringify(preview));
+t.import.rule = null; t.import.kept = null; t.import.settings = [];
+console.log(IO.renderImportReport(t, Object.assign({}, opts, {directTemplates: null})));`)
+	for _, gone := range []string{"Only in the file", "Refresh every", "used by another imported template"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("a templates-only report draws %q:\n%s", gone, out)
+		}
+	}
+	if !strings.Contains(out, "Templates (3)") {
+		t.Errorf("a templates-only report lost its templates:\n%s", out)
+	}
+}
+
+// Review Focus 1: every value of the file is untrusted, and the report draws
+// all of them escaped.
+func TestImportReportEscapes(t *testing.T) {
+	out := runIOScript(t, `
+const x = "<img src=x onerror=y>";
+const set = {templates: [x], fqdns: [x], providers: [x], static: [{cidr: x, note: x}]};
+const preview = {revision: "r", file_hash: "h", no_whitelist_change: false,
+  rules: [{rule_id: x, added: [x], removed: [x], entries_after: 1}],
+  import: {
+    templates: [{file_id: x, name: x, outcome: "copied", id: x, new_name: x}, {file_id: "b", name: x, outcome: x, id: "b", new_name: x}],
+    rule: {added: set, already_present: set, note_conflicts: [{cidr: x, kept: x, discarded: x}], skipped: [{entry: x, reason: x}], shortened_notes: [x]},
+    kept: set,
+    settings: [{name: x, current: x, file: x, skipped: ""}, {name: x, current: x, file: x, skipped: x}],
+    skipped: [{entry: x, reason: x}], shortened_notes: [x],
+  }};
+console.log(IO.renderImportReport(preview, {directTemplates: [], ruleName: () => null}));
+const info = IO.readImportInfo(JSON.stringify({format: "fqdn-whitelist-sync-export", version: 1, scope: "all",
+  rules: [{rule_id: x, name: x}, {rule_id: 'q"1', name: ""}]}));
+const st = {step: 2, fileName: x, info: info, scope: "rule", fromRule: x, target: x, withSettings: false, preview: null, error: x};
+console.log(IO.renderImportBody(st, {targets: [{id: x, name: x}]}));
+console.log(IO.renderImportSteps(st));
+const st3 = Object.assign({}, st, {step: 3, preview: preview});
+console.log(IO.renderImportBody(st3, {targets: [{id: x, name: x}], ruleName: () => x}));
+console.log(IO.renderImportBody({step: 1, error: x}, {}));
+console.log(IO.ruleOptionsHTML([{id: x, name: x}], x, x));`)
+	if strings.Contains(out, "<img") || strings.Contains(out, `"q"1"`) {
+		t.Errorf("unescaped value:\n%s", out)
+	}
+	if !strings.Contains(out, "&lt;img src=x onerror=y&gt;") || !strings.Contains(out, `q&quot;1`) {
+		t.Errorf("escaped values missing:\n%s", out)
+	}
+}
+
+// Review Focus 5: a file picked by mistake is refused before it is read or
+// sent, with the exact sentence. 1 MiB itself is accepted.
+func TestImportFileTooLarge(t *testing.T) {
+	out := runIOScript(t, `
+console.log(IO.IMPORT_MAX_BYTES);
+console.log(JSON.stringify(IO.importFileRefusal(1048576)));
+console.log(IO.importFileRefusal(1048577));
+console.log(IO.importFileRefusal(3 * 1024 * 1024));`)
+	for _, want := range []string{
+		"1048576\n", "null\n",
+		"that file is 1024 KB; an export is a few kilobytes, so this is very likely the wrong file\n",
+		"that file is 3072 KB; an export is a few kilobytes, so this is very likely the wrong file\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	// Wiring: the file input's handler refuses before reading.
+	app := appJS(t)
+	h := funcBody(t, app, "importFilePicked")
+	refuse, read := strings.Index(h, "importFileRefusal("), strings.Index(h, "readAsText(")
+	if refuse < 0 || read < 0 || refuse > read {
+		t.Errorf("wiring: importFilePicked must refuse an oversize file before reading it:\n%s", h)
+	}
+}
+
+// The settings checkbox is offered only for a file of scope all, and only with
+// one rule (the server imports settings with a rule import only). What the
+// panel reads of a file decides the pickers; the server is the validator.
+func TestSettingsCheckboxOnlyForScopeAll(t *testing.T) {
+	out := runIOScript(t, `
+const f = (scope, rules) => IO.readImportInfo(JSON.stringify({format: "fqdn-whitelist-sync-export", version: 1, scope: scope, rules: rules || []}));
+const all = f("all", [{rule_id: "r1", name: "Ufficio"}, {rule_id: "r2", name: ""}]);
+console.log("info " + JSON.stringify(all));
+console.log("enabled " + JSON.stringify([
+  IO.importSettingsEnabled(all, "rule"), IO.importSettingsEnabled(all, "templates"),
+  IO.importSettingsEnabled(f("rule", [{rule_id: "r1"}]), "rule"), IO.importSettingsEnabled(f("templates"), "templates"),
+  IO.importSettingsEnabled(null, "rule"), IO.importSettingsEnabled(all, "")]));
+console.log("bad " + JSON.stringify([IO.readImportInfo("{nope"), IO.readImportInfo(JSON.stringify({format: "other"})), IO.readImportInfo("[1]")]));
+const st = {step: 2, fileName: "a.json", info: all, scope: "rule", fromRule: "r1", target: "", withSettings: true};
+console.log("params " + JSON.stringify([
+  IO.importParams(st), IO.importParams(Object.assign({}, st, {target: "x"})),
+  IO.importParams(Object.assign({}, st, {target: "x", scope: "templates"})),
+  IO.importParams(Object.assign({}, st, {scope: "templates", withSettings: false})),
+  IO.importParams(Object.assign({}, st, {scope: "templates", info: f("templates")})),
+  IO.importParams(Object.assign({}, st, {target: "x", info: f("rule", [{rule_id: "r1"}])})),
+  IO.importParams(Object.assign({}, st, {scope: ""}))]));
+console.log("confirm " + JSON.stringify(IO.importConfirmParams({scope: "templates"}, {revision: "rv", file_hash: "fh"})));
+const html = IO.renderImportBody(Object.assign({}, st, {scope: "rule"}), {targets: [{id: "x", name: "X"}]});
+const box = html.match(/<input type="checkbox"[^>]*>/)[0];
+console.log("box-all " + box);
+const html2 = IO.renderImportBody(Object.assign({}, st, {info: f("rule", [{rule_id: "r1"}])}), {targets: []});
+console.log("box-rule " + html2.match(/<input type="checkbox"[^>]*>/)[0]);
+console.log("note " + (html.indexOf("Includes the never-authorise list, which decides what can ever be authorised.") >= 0));`)
+	for _, want := range []string{
+		`info {"scope":"all","rules":[{"id":"r1","name":"Ufficio"},{"id":"r2","name":""}],"error":null}`,
+		"enabled [true,true,false,false,false,false]",
+		`bad [{"error":"the file is not valid JSON"},{"error":"the file is not an fqdn-whitelist-sync export"},{"error":"the file is not an fqdn-whitelist-sync export"}]`,
+		`params [null,{"scope":"rule","from_rule":"r1","rule_id":"x","with_settings":"1"},{"scope":"templates","with_settings":"1"},{"scope":"templates"},{"scope":"templates"},{"scope":"rule","from_rule":"r1","rule_id":"x"},null]`,
+		`confirm {"scope":"templates","revision":"rv","file_hash":"fh"}`,
+		"note true",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	all := regexp.MustCompile(`box-all (.*)`).FindStringSubmatch(out)
+	rule := regexp.MustCompile(`box-rule (.*)`).FindStringSubmatch(out)
+	if all == nil || strings.Contains(all[1], "disabled") || !strings.Contains(all[1], "checked") {
+		t.Errorf("the checkbox of a scope-all file is not enabled and ticked as chosen: %v", all)
+	}
+	if rule == nil || !strings.Contains(rule[1], "disabled") || strings.Contains(rule[1], "checked") {
+		t.Errorf("the checkbox of a scope-rule file is not disabled and clear: %v", rule)
+	}
+}
+
+// Import is offered only when something would change; the preview's own
+// revision and hash are what the confirmation sends. The form travels as
+// multipart FormData, every field a string.
+func TestImportConfirmableOnlyWhenSomethingChanges(t *testing.T) {
+	out := runIOScript(t, importPreviewFixture+`
+const none = {templates: [], fqdns: [], providers: [], static: []};
+const same = {revision: "r", file_hash: "h", no_whitelist_change: true, rules: [], import: {
+  templates: [{file_id: "a", name: "A", outcome: "identical", id: "a", new_name: ""}],
+  rule: {added: none, already_present: none, note_conflicts: [], skipped: [], shortened_notes: []}, kept: none,
+  settings: [{name: "grace_seconds", current: "0", file: "0", skipped: ""}, {name: "dns_servers", current: "", file: "x", skipped: "bad"}],
+  skipped: [], shortened_notes: []}};
+const withSetting = JSON.parse(JSON.stringify(same)); withSetting.import.settings.push({name: "interval_seconds", current: "60", file: "120", skipped: ""});
+const withTpl = JSON.parse(JSON.stringify(same)); withTpl.import.templates[0].outcome = "copied";
+console.log(JSON.stringify([IO.importChanges(preview), IO.importChanges(same), IO.importChanges(withSetting), IO.importChanges(withTpl), IO.importChanges(null)]));
+console.log(/<button[^>]*importConfirmBtn[^>]*disabled/.test(IO.renderImportBody({step: 3, fileName: "f", info: {scope: "all", rules: []}, scope: "templates", preview: same}, {})));
+console.log(/<button[^>]*importConfirmBtn[^>]*disabled/.test(IO.renderImportBody({step: 3, fileName: "f", info: {scope: "all", rules: []}, scope: "templates", preview: withTpl}, {})));
+const fd = IO.importFormData({scope: "rule", from_rule: "r1", rule_id: "x"}, "{\"a\":1}");
+console.log("fd " + JSON.stringify(Array.from(fd.entries())));
+const A = require("./www/api.js");
+const b = A.ajaxBody(fd), u = A.ajaxBody({a: 1});
+console.log("ajax " + JSON.stringify([b.processData, b.contentType, b.data === fd, u.processData, u.contentType, u.data]));`)
+	for _, want := range []string{
+		"[true,false,true,true,false]\ntrue\nfalse",
+		`fd [["scope","rule"],["from_rule","r1"],["rule_id","x"],["file","{\"a\":1}"]]`,
+		`ajax [false,false,true,null,null,{"a":1}]`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	// Wiring: apiPost forwards ajaxBody's options through $.cjax, and the
+	// import's confirmation sends the preview's revision and hash.
+	app := appJS(t)
+	post := funcBody(t, app, "apiPost")
+	if !strings.Contains(post, "ajaxBody(data)") || !strings.Contains(post, "$.cjax(") {
+		t.Errorf("wiring: apiPost does not send through ajaxBody:\n%s", post)
+	}
+	conf := funcBody(t, app, "importConfirm")
+	for _, want := range []string{"importConfirmParams(", `apiPost("./api/import"`, "importFormData(", "status === 409"} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("wiring: importConfirm lacks %s:\n%s", want, conf)
+		}
+	}
+	prev := funcBody(t, app, "importRunPreview")
+	for _, want := range []string{`apiPost("./api/import/preview"`, "importFormData(", "importPreviewStart("} {
+		if !strings.Contains(prev, want) {
+			t.Errorf("wiring: importRunPreview lacks %s:\n%s", want, prev)
+		}
+	}
+	if strings.Contains(app, "sha256") || strings.Contains(app, "crypto.subtle") {
+		t.Error("the panel must not compute the file hash: it takes the preview's")
+	}
+}
+
+// The export URLs of each scope, ids URI-encoded; the download goes through
+// a link in the parent document (the frame has no allow-downloads), falling
+// back to navigating the frame.
+func TestExportURLs(t *testing.T) {
+	out := runIOScript(t, `
+console.log([IO.exportURL("all"), IO.exportURL("templates"), IO.exportURL("templates", {template_id: "t a&b"}),
+  IO.exportURL("rule", {rule_id: "r/1?x"})].join("\n"));
+console.log("rule " + JSON.stringify([IO.exportRuleRequest("r1", {rule_id: "r1"}), IO.exportRuleRequest("r2", null)]));
+console.log("choices " + JSON.stringify(IO.exportRuleChoices([{rule_id: "r1"}, {rule_id: "r9"}], [{id: "r1", name: "Ufficio"}])));
+const made = [];
+const doc = {body: {appendChild: a => made.push("append"), removeChild: a => made.push("remove")},
+  createElement: tag => ({tag: tag, style: {}, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, click() { made.push("click " + this.href + " " + JSON.stringify(this.attrs)); }})};
+const win = {location: {href: "https://zoraxy.example.net/plugin.ui/x/index.html"}, parent: {document: doc}};
+console.log("ok " + IO.ioDownload("./api/export?scope=all", win) + " " + made.join(","));
+const lone = {location: {href: "https://zoraxy.example.net/plugin.ui/x/index.html"}, get parent() { throw new Error("cross-origin"); }};
+console.log("fallback " + IO.ioDownload("./api/export?scope=all", lone) + " " + lone.location.href);`)
+	for _, want := range []string{
+		"./api/export?scope=all\n", "./api/export?scope=templates\n", "./api/export?scope=templates&template_id=t%20a%26b\n",
+		"./api/export?scope=rule&rule_id=r%2F1%3Fx\n",
+		`rule [{"url":"./api/export?scope=rule&rule_id=r1"},{"error":"this rule has no sources to export yet"}]`,
+		`choices [{"id":"r1","name":"Ufficio"},{"id":"r9","name":"r9"}]`,
+		`ok true append,click https://zoraxy.example.net/plugin.ui/x/api/export?scope=all {"download":""},remove`,
+		"fallback false https://zoraxy.example.net/plugin.ui/x/api/export?scope=all",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The sidebar has Import / export after Settings, the compact switcher too,
+// the route #io parses and resolves, and leaving unsaved settings for it asks.
+func TestNavHasImportExport(t *testing.T) {
+	out := runNavScript(t, `
+const S = require("./www/settings.js");
+console.log(JSON.stringify([N.parseRoute("#io"), N.routeHref({kind: "io"}), N.resolveRoute({kind: "io"}, {rules: [{id: "a"}], idle: [], templates: []})]));
+console.log(N.renderNavCurrent({rules: [], idle: [], templates: []}, {kind: "io"}));
+console.log(S.leaveSettingsDecision({kind: "settings"}, {kind: "io"}, 1, false));`)
+	for _, want := range []string{
+		`[{"kind":"io"},"#io",{"kind":"io"}]`, "Import / export", "ask\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	b, _ := content.ReadFile("www/index.html")
+	page := string(b)
+	settings, io := strings.Index(page, `id="navSettings"`), strings.Index(page, `id="navIO" href="#io"`)
+	if settings < 0 || io < 0 || io < settings {
+		t.Error("the sidebar has no Import / export item after Settings")
+	}
+	if !strings.Contains(page, `href="#io" id="navSwitchIO"`) || !strings.Contains(page, `ui four item secondary pointing menu navSwitch`) {
+		t.Error("the compact switcher has no Import / export")
+	}
+	for _, want := range []string{`<div id="pageIO" style="display:none;">`, "<!-- /pageIO -->", `id="importFileInput"`,
+		`accept=".json,application/json"`, `id="exportAllBtn"`, `id="exportTemplatesBtn"`, `id="exportRuleToggle"`, `id="importBody"`, `id="importSteps"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("index.html lacks %s", want)
+		}
+	}
+	if p := strings.Index(page, `src="./io.js"`); p < 0 || p > strings.Index(page, `src="./app.js"`) || p < strings.Index(page, `src="./preview.js"`) {
+		t.Error("./io.js must load after ./preview.js and before ./app.js")
+	}
+	r, _ := content.ReadFile("www/router.js")
+	sync := funcBody(t, string(r), "syncRoute")
+	if !strings.Contains(sync, `$("#pageIO").toggle(route.kind === "io")`) {
+		t.Errorf("wiring: syncRoute does not show the Import / export page:\n%s", sync)
+	}
+	if !strings.Contains(funcBody(t, string(r), "renderNav"), `$("#navIO")`) {
+		t.Error("wiring: renderNav does not mark the Import / export item")
+	}
+}
+
+// The template's ⋯ offers Export, the rule's ⋯ Export this rule under Reuse;
+// both run at once, without a question in the menu.
+func TestRowActionsOfferExport(t *testing.T) {
+	out := runCopyScript(t, `
+console.log("labels " + S.rowActions("templatePage", false).map(a => a.label).join(","));
+console.log("pick " + JSON.stringify([S.rowMenuPick("export", null, true), S.rowMenuPick("export_rule", null, false)]));
+console.log(C.ruleMenuHTML());`)
+	for _, want := range []string{"labels Rename,Export,Dissolve everywhere,Delete\n", `pick [{"run":"export"},{"run":"export_rule"}]`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	reuse := strings.Index(out, "Reuse")
+	exp := strings.Index(out, `data-value="export_rule"`)
+	if reuse < 0 || exp < reuse || !strings.Contains(out, "Export this rule") {
+		t.Errorf("Export this rule is not under Reuse:\n%s", out)
+	}
+	choice := funcBody(t, appJS(t), "rowMenuChoice")
+	for _, want := range []string{"exportRuleRequest(", "ioDownload(", `exportURL("templates", { template_id: id })`} {
+		if !strings.Contains(choice, want) {
+			t.Errorf("wiring: rowMenuChoice lacks %s:\n%s", want, choice)
+		}
+	}
+}
+
+// Every focusable element of the page carries data-focus: the static page in
+// index.html, each import step, its pickers and the export rule picker.
+func TestEveryFocusableInTheImportExportPageHasAFocusKey(t *testing.T) {
+	out := runIOScript(t, importPreviewFixture+`
+const info = {scope: "all", rules: [{id: "r1", name: "Ufficio"}], error: null};
+const base = {fileName: "f.json", info: info, scope: "rule", fromRule: "r1", target: "x", withSettings: false};
+console.log(IO.renderImportBody({step: 1, error: "e"}, {}));
+console.log(IO.renderImportBody(Object.assign({step: 2}, base), {targets: [{id: "x", name: "X"}]}));
+console.log(IO.renderImportBody(Object.assign({step: 3, preview: preview}, base), opts));
+console.log(IO.renderImportSteps(Object.assign({step: 3}, base)));
+console.log('<select data-focus="t">' + IO.ruleOptionsHTML([{id: "x", name: "X"}], "x", "Choose") + "</select>");`)
+	b, _ := content.ReadFile("www/index.html")
+	page := string(b)
+	start, end := strings.Index(page, `id="pageIO"`), strings.Index(page, "<!-- /pageIO -->")
+	if start < 0 || end < start {
+		t.Fatal("no Import / export page in index.html")
+	}
+	all := out + page[start:end]
+	tags := regexp.MustCompile(`<(a|button|summary|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`).FindAllString(all, -1)
+	kinds := map[string]bool{}
+	for _, tag := range tags {
+		kinds[strings.Fields(strings.TrimPrefix(tag, "<"))[0]] = true
+		if !strings.Contains(tag, "data-focus=") {
+			t.Errorf("focusable element without data-focus: %s", tag)
+		}
+	}
+	for _, k := range []string{"select", "input", "button"} {
+		if !kinds[k] {
+			t.Errorf("the fixture draws no <%s>; this guard no longer covers it", k)
+		}
+	}
+	// Wiring: the poll never redraws the import steps.
+	app := appJS(t)
+	for _, fn := range []string{"renderCurrent", "renderIOPage", "renderPage", "loadState", "pollTick"} {
+		body := funcBody(t, app, fn)
+		for _, call := range []string{"renderImportBody(", "renderImportSteps(", "drawImport("} {
+			if strings.Contains(body, call) {
+				t.Errorf("wiring: %s (the poll's path) calls %s and would redraw the import steps", fn, call)
+			}
+		}
+	}
+}
+
+// A pick changed while a preview is in flight is a different import: the late
+// answer is dropped and the step stays 2. An answer that applies freezes the
+// params it was taken with, and the review's headline names those, which is
+// what Import sends. While a request runs the pickers and Back are disabled.
+func TestImportLatePreviewIsDroppedAndReviewNamesItsParams(t *testing.T) {
+	out := runIOScript(t, `
+const info = {scope: "all", rules: [{id: "src", name: "Source"}], error: null};
+let st = {step: 2, seq: 4, fileName: "f.json", info: info, scope: "rule", fromRule: "src", target: "r1", withSettings: false, busy: false, preview: null, params: null, error: ""};
+const start = IO.importPreviewStart(st);
+st = start.st;
+console.log("start " + JSON.stringify([start.seq, start.params, st.busy]) + " again " + IO.importPreviewStart(st));
+const busy = IO.renderImportBody(st, {targets: [{id: "r1", name: "Ufficio"}, {id: "r2", name: "Casa"}]});
+console.log("busy " + JSON.stringify([/class="importTarget"[^>]*disabled/.test(busy), /importFromRule"[^>]*disabled/.test(busy),
+  /importBackBtn"[^>]*disabled/.test(busy), (busy.match(/name="importScope"[^>]*disabled/g) || []).length]));
+st = IO.importPick(st, {target: "r2"});
+const preview = {revision: "rv", file_hash: "fh", rules: [], no_whitelist_change: true, import: {templates: [], rule: null, kept: null, settings: [], skipped: [], shortened_notes: []}};
+const late = IO.importPreviewAnswer(st, start.seq, start.params, preview, []);
+console.log("late " + JSON.stringify([late === st, late.step, late.busy, late.params, late.target]));
+// The preview of the new pick, answered: step 3, the headline from its params.
+const s2 = IO.importPreviewStart(late);
+let done = IO.importPreviewAnswer(s2.st, s2.seq, s2.params, preview, []);
+console.log("done " + JSON.stringify([done.step, done.params]));
+// Even if the live picks were to differ, the review names the params.
+done = Object.assign({}, done, {target: "r1"});
+const names = {ruleName: id => ({r1: "Ufficio", r2: "Casa"})[id]};
+const html = IO.renderImportBody(done, names);
+console.log("headline " + html.match(/<div class="importWhat">(.*?)<\/div>/)[1]);
+console.log("confirm " + JSON.stringify(IO.importConfirmParams(done.params, preview)));
+const inflight = IO.renderImportBody(Object.assign({}, done, {busy: true}), names);
+console.log("importing " + JSON.stringify([/importBackBtn"[^>]*disabled/.test(inflight), /importConfirmBtn"[^>]*disabled/.test(inflight)]));`)
+	for _, want := range []string{
+		`start [5,{"scope":"rule","from_rule":"src","rule_id":"r1"},true] again null`,
+		"busy [true,true,true,2]",
+		`late [true,2,false,null,"r2"]`,
+		`done [3,{"scope":"rule","from_rule":"src","rule_id":"r2"}]`,
+		"headline Rule <b>Source</b> from the file → onto <b>Casa</b>",
+		`confirm {"scope":"rule","from_rule":"src","rule_id":"r2","revision":"rv","file_hash":"fh"}`,
+		"importing [true,true]",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+	// Wiring: the handlers go through the pure transitions, and FileReader
+	// reports an abort as it reports an error.
+	app := appJS(t)
+	for fn, wants := range map[string][]string{
+		"importPicked":     {"importPick("},
+		"importRunPreview": {"importPreviewStart(", "importPreviewAnswer("},
+		"importBack":       {"if (ioImport.busy) return;"},
+		"importFilePicked": {"reader.onabort", "reader.onerror"},
+	} {
+		body := funcBody(t, app, fn)
+		for _, w := range wants {
+			if !strings.Contains(body, w) {
+				t.Errorf("wiring: %s lacks %s", fn, w)
+			}
+		}
+	}
+}
+
+// Found on real Zoraxy: the In both column showed the
+// file's note beside a line saying the target's is kept; the summary beside
+// Import listed every rule a settings change re-evaluates, moved or not; the
+// server's lower-case refusals opened the warning box mid-sentence.
+func TestImportReviewShowsTheKeptNoteAndOnlyMovingRules(t *testing.T) {
+	out := runIOScript(t, `
+const preview = {
+  rules: [{rule_id: "r1", added: ["10.1.0.1/32"], removed: [], entries_after: 3},
+          {rule_id: "r2", added: [], removed: [], entries_after: 1}],
+  import: {templates: [], kept: {}, settings: [], skipped: [], shortened_notes: [],
+    rule: {added: {}, already_present: {static: [{cidr: "10.40.0.0/24", note: "theirs"}]},
+           note_conflicts: [{cidr: "10.40.0.0/24", kept: "ours", discarded: "theirs"}], skipped: [], shortened_notes: []}},
+};
+const html = IO.renderImportReport(preview, {});
+const both = html.slice(html.indexOf("<tbody>"), html.indexOf("</tbody>"));
+console.log("both " + JSON.stringify([/ours/.test(both), /theirs/.test(both)]));
+console.log("summary " + IO.importEffectSummary(preview, id => id.toUpperCase()));
+console.log("none [" + IO.importEffectSummary({rules: [{rule_id: "r2", added: [], removed: [], entries_after: 1}]}) + "]");
+console.log(IO.renderImportBody({step: 1, error: "the file changed since the preview"}, {}));`)
+	for _, want := range []string{
+		"both [true,false]",
+		"summary R1: +1 address, none removed, 2 → 3 entries\n",
+		"none []",
+		">The file changed since the preview</div>",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
 	}
 }

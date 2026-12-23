@@ -32,9 +32,22 @@ function apiErrorFromXHR(xhr, textStatus) {
     return (xhr && xhr.responseJSON && xhr.responseJSON.error) || "no answer from the plugin";
 }
 
+// The body options of a POST. A FormData (the import's file, sent as
+// multipart: urlencoding would inflate the JSON up to three times over and
+// push a valid file past the server's cap) must reach the browser untouched:
+// jQuery would otherwise serialise it and set a urlencoded type. Zoraxy's
+// $.cjax hands its payload to $.ajax as it is and sets the CSRF token as a
+// header, so these options pass through it, and so does the token.
+function ajaxBody(data) {
+    if (typeof FormData !== "undefined" && data instanceof FormData) {
+        return { data: data, processData: false, contentType: false };
+    }
+    return { data: data };
+}
+
 // The browser just gets the global. node requires this file directly in
 // TestAPIErrorDetectsAnErrorBody, which is why the logic lives in its own file
 // and touches no browser API.
 if (typeof module !== "undefined" && module.exports) {
-    module.exports = { apiError, apiErrorFromXHR, SESSION_EXPIRED };
+    module.exports = { apiError, apiErrorFromXHR, ajaxBody, SESSION_EXPIRED };
 }
