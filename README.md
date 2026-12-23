@@ -144,7 +144,7 @@ kept in the address, so a reload stays where it was.
 
 - **A rule's page** has a header with its counts (the sources, each counted
   once, the templates' own included; every address on the rule's whitelist, and
-  how many of them are manual; who else gets in, as flags and a network icon;
+  how many of them are manual; who else gets in, as flags with their codes and a network icon;
   and anything offline, failed or to review) and, under them, the
   text of any sync error no source accounts for — Zoraxy refusing an add or a
   remove, a template cycle — so a red dot can always be read. One **Add a source**

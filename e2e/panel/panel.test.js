@@ -1010,6 +1010,7 @@ describe("the panel's wiring, in a browser", opts, () => {
         assert.ok(view.entries.length === 8 && rule.entries === 8 && rule.manual === 2, "the fixture");
         await shows(8, "8 addresses, 2 manual");
         assert.strictEqual(await p.$("#pageHeading .navAllowed .flag").count(), 3);
+        assert.deepStrictEqual(await p.$("#pageHeading .navMark").allTextContents(), ["CZ", "FR", "IT", "LAN"]);
         const off = await p.$("#pageHeading .navAllowed").evaluate(el => {
             const mid = x => { const b = x.getBoundingClientRect(); return b.top + b.height / 2; };
             return Math.abs(mid(el.querySelector(".flag")) - mid(el.querySelector(".navLocal")));

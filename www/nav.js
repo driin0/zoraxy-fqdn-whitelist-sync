@@ -405,12 +405,14 @@ function navItem(cls, href, active, lead, name, meta, marks) {
         '<span class="navMeta muted">' + escNav(meta) + "</span></a>";
 }
 
-// Who else gets in on a rule (as /api/rules gives it): its flags, or max and "+N" for
-// the others ("+1" would take the room of the flag it hides), and the local network's icon. The tooltip names them all. A code
-// that is not two letters reaches no class, and counts among the others.
+// Who else gets in on a rule (as /api/rules gives it): its flags, or max and
+// "+N" for the others ("+1" would take the room of the flag it hides), and the
+// local network's icon. The tooltip names them all. A code that is not two
+// letters reaches no class, and counts among the others.
 const NAV_FLAGS = 2;
 const LOCAL_MARK = '<i class="sitemap icon navLocal"></i>';
 
+// Given max, the caller has room: each mark also carries its letters.
 function allowedMarks(rule, max) {
     // A rule whose whitelist is off lets everyone in: nothing to add.
     const on = !!rule && !!rule.whitelist_enabled, most = max || NAV_FLAGS;
@@ -420,11 +422,12 @@ function allowedMarks(rule, max) {
     const flags = codes.filter(c => /^[a-z]{2}$/.test(c)).slice(0, codes.length > most + 1 ? most : codes.length);
     const names = codes.map(c => navCountryName(String(c).toUpperCase()) || String(c).toUpperCase())
         .concat(local ? ["local network and loopback"] : []);
+    const mark = (icon, letters) => max ? '<span class="navMark">' + icon + letters + "</span>" : icon;
     const text = escNav("Also allowed: " + names.join(", "));
     return '<span class="navAllowed" role="img" aria-label="' + text + '" title="' + text + '">' +
-        flags.map(c => '<i class="' + c + ' flag"></i>').join("") +
+        flags.map(c => mark('<i class="' + c + ' flag"></i>', c.toUpperCase())).join("") +
         (codes.length > flags.length ? '<span class="navMore">+' + (codes.length - flags.length) + "</span>" : "") +
-        (local ? LOCAL_MARK : "") + "</span>";
+        (local ? mark(LOCAL_MARK, "LAN") : "") + "</span>";
 }
 
 // The Rules menu: rules with sources, then the collapsible group of the

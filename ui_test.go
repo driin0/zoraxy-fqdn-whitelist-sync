@@ -2149,7 +2149,7 @@ console.log("html-noreview " + R.renderRuleHeading("Office", "r", R.ruleHeaderSu
 		}
 	}
 	for _, want := range []string{
-		">Access rule<", ">Office<", "9 sources", "<span>6 addresses, 2 manual</span>", `<i class="it flag"></i><i class="sitemap icon navLocal"></i>`, "1 offline", "removals suspended",
+		">Access rule<", ">Office<", "9 sources", "<span>6 addresses, 2 manual</span>", `<span class="navMark"><i class="it flag"></i>IT</span><span class="navMark"><i class="sitemap icon navLocal"></i>LAN</span>`, "1 offline", "removals suspended",
 		`href="#rule/r%2F1/whitelist"`, "2 entries to review",
 	} {
 		if !strings.Contains(heading, want) {

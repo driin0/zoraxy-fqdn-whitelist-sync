@@ -19,7 +19,7 @@ const rpDot = l => (rpDeps ? rpDeps.dotHTML : dotHTML)(l);
 const rpHref = r => (rpDeps ? rpDeps.routeHref : routeHref)(r);
 const rpEffective = (c, t) => (rpDeps ? rpDeps.effectiveSources : effectiveSources)(c, t);
 const rpSourceStatus = (s, r) => (rpDeps ? rpDeps.sourceStatus : sourceStatus)(s, r, [], undefined);
-// The header has room for more flags than the sidebar.
+// The header has room for more flags than the sidebar, and for their codes.
 const rpAllowedMarks = info => (rpDeps ? rpDeps.allowedMarks : allowedMarks)(info, 8);
 const rpUnowned = r => (rpDeps ? rpDeps.unownedErrors : unownedErrors)(r);
 
