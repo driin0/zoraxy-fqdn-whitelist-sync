@@ -130,26 +130,35 @@ func (d DNSServerResolver) Resolve(fqdn string) ([]string, error) {
 // reason that leaves the answer unknown (timeout, refused, SERVFAIL). It stops
 // at the first success and, importantly, at the first authoritative
 // "no such name": that is an answer, and asking another server would only
-// repeat it. A partial answer does not stop it either: another server may have
-// the whole one. When none does, the first partial answer is returned.
+// repeat it. A server that answers one family with addresses is believed for
+// that family: the later ones, which may hold another view of the name, fill
+// only the one that failed. When none does, the partial answer is returned. One
+// that has no address and a failure decides nothing, and is returned only when
+// no later server says more.
 type FallbackResolver struct {
 	resolvers []Resolver
 }
 
 func (f FallbackResolver) Resolve(fqdn string) ([]string, error) {
 	var lastErr error
-	var partialIPs []string
+	var partialIPs []string // the addresses of the family partial did answer
 	var partial *PartialError
 	for _, r := range f.resolvers {
 		ips, err := r.Resolve(fqdn)
+		var p *PartialError
+		half := errors.As(err, &p)
+		if len(partialIPs) > 0 {
+			if err == nil || (half && p.Family != partial.Family) {
+				return append(partialIPs, entriesOfFamily(ips, partial.Family)...), nil
+			}
+			continue
+		}
 		if err == nil {
 			return ips, nil
 		}
-		var p *PartialError
-		if errors.As(err, &p) {
-			// The first with addresses wins over one with none.
-			if partial == nil || (len(partialIPs) == 0 && len(ips) > 0) {
-				partialIPs, partial = ips, p
+		if half {
+			if partial == nil || len(ips) > 0 {
+				partialIPs, partial = append([]string(nil), ips...), p
 			}
 			continue
 		}

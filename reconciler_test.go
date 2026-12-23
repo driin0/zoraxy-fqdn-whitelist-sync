@@ -829,11 +829,11 @@ func TestOfflineClearsTheFailureClock(t *testing.T) {
 	resolver := &fakeResolver{m: map[string][]string{"down.example.com": {"192.0.2.1"}}}
 	r := NewReconciler(client, resolver, time.Hour)
 	r.Unroutable, _ = NewUnroutableSet(DefaultUnroutableCIDRs)
-	r.failingSince["down.example.com"] = r.now().Add(-30 * time.Minute)
+	r.failingSince[familyClock("down.example.com", familyIPv4)] = r.now().Add(-30 * time.Minute)
 
 	r.Rule(RuleConfig{RuleID: "default", FQDNs: fq("down.example.com")})
 
-	if _, still := r.failingSince["down.example.com"]; still {
+	if _, still := r.failingSince[familyClock("down.example.com", familyIPv4)]; still {
 		t.Error("a successful resolution must clear the failure clock, sentinel or not")
 	}
 }

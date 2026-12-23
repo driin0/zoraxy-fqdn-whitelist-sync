@@ -67,6 +67,9 @@ type ReconcileResult struct {
 	// wants is who wanted what on this cycle, for relabelTarget; unexported,
 	// so it stays out of the status JSON.
 	wants Wants
+	// graceSince is, per family kept by grace (familyClock), when its lookup
+	// began to fail: a preview of another grace window needs it.
+	graceSince map[string]time.Time
 }
 
 // ErrorDetail is one entry of Errors with what the panel needs to place it.
@@ -278,9 +281,10 @@ type Reconciler struct {
 	Logf func(format string, args ...any)
 
 	now func() time.Time
-	// failingSince is when each FQDN's current failure began: under its name
-	// for a lookup that failed whole, under familyClock for one that failed
-	// for one address family only.
+	// failingSince is when the lookup of each address family of an FQDN began
+	// to fail (see familyClock). One clock per family, whether it fails alone
+	// or with the other: a change between the two must not start its grace
+	// window again.
 	failingSince map[string]time.Time
 	// lastResolved holds, per FQDN, the canonical routable addresses of its
 	// last successful resolution this run. It is what the grace path keeps:
@@ -364,6 +368,8 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		Providers: []ProviderStatus{},
 		Statics:   []StaticStatus{},
 		Desired:   map[string]string{},
+
+		graceSince: map[string]time.Time{},
 	}
 	// incomplete gates removals in 3b. All() sets it from the config; the
 	// static pass can also raise it for this cycle.
@@ -461,7 +467,6 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		var partial *PartialError
 		half := errors.As(err, &partial) && len(ips) > 0
 		if err == nil || half {
-			delete(r.failingSince, fqdn)
 			if half {
 				delete(r.failingSince, familyClock(fqdn, otherFamily(partial.Family)))
 			} else {
@@ -502,10 +507,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			if half && len(routable) > 0 {
 				missing := func(entries []string) []string { return entriesOfFamily(entries, partial.Family) }
 				kept := keepableOwned(r.Unroutable, missing(lastKnown(answer, managed, ownedBy[fqdn])))
-				left, inGrace := time.Duration(0), true
-				if len(kept) > 0 {
-					left, inGrace = r.graceLeft(familyClock(fqdn, partial.Family))
-				}
+				left, inGrace := r.graceLeft(fqdn, partial.Family)
 				if inGrace {
 					// Unlimited by what this rule owns: another rule may
 					// hold more of them.
@@ -520,6 +522,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 					}
 					result.Resolved[fqdn] = append(routable, kept...)
 					result.Grace[fqdn] = left.Round(time.Minute).String()
+					result.graceSince[familyClock(fqdn, partial.Family)] = r.now().Add(left - r.Grace)
 					result.addError(ErrorDetail{Kind: "fqdn", Owner: fqdn, Reason: err.Error(), Text: fmt.Sprintf(
 						"resolve %s: %v (keeping its last known %s addresses, %s of grace left)", fqdn, err, partial.Family, left.Round(time.Minute))})
 					// Not in wants.Known: half of its state is unknown, so no
@@ -544,7 +547,8 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		if IsNameNotFound(err) {
 			// An authoritative "this name does not exist": the record really
 			// is gone, so fail closed at once regardless of the grace window.
-			delete(r.failingSince, fqdn)
+			delete(r.failingSince, familyClock(fqdn, familyIPv4))
+			delete(r.failingSince, familyClock(fqdn, familyIPv6))
 			delete(r.lastResolved, fqdn)
 			// Known, and wanting nothing: a marker naming it moves to the
 			// next source that wants the address.
@@ -552,10 +556,6 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			result.addError(ErrorDetail{Kind: "fqdn", Owner: fqdn, Reason: err.Error(), Text: fmt.Sprintf("resolve %s: %v", fqdn, err)})
 			continue
 		}
-		// The window is tracked even when there is nothing to keep, so that a
-		// later cycle in which this FQDN does own entries still measures the
-		// outage from its first failure.
-		left, inGrace := r.graceLeft(fqdn)
 		// A last known IP that now falls in the blocklist must never be kept:
 		// grace protects against an unknown DNS failure, not against an
 		// address that must never be authorised regardless of why it is
@@ -571,19 +571,46 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		// resolution this run (a restart) the marker is all that is left, so
 		// only entries naming this FQDN are kept: markers name a source that
 		// wanted the address at the last cycle.
+		//
+		// Each family has its own window, tracked even when there is nothing to
+		// keep, so that a later cycle in which this FQDN does own entries still
+		// measures the outage from its first failure. left is the shortest of
+		// those that hold something.
 		last := lastKnown(answer, managed, ownedBy[fqdn])
+		failing := []string{familyIPv4, familyIPv6}
 		if partial != nil {
 			// The other family did answer, with nothing.
-			last = entriesOfFamily(last, partial.Family)
+			failing = []string{partial.Family}
+			delete(r.failingSince, familyClock(fqdn, otherFamily(partial.Family)))
 		}
-		kept := keepableOwned(r.Unroutable, last)
+		var kept []string
+		var left time.Duration
+		for _, family := range failing {
+			familyLeft, inGrace := r.graceLeft(fqdn, family)
+			held := keepableOwned(r.Unroutable, entriesOfFamily(last, family))
+			if !inGrace || len(held) == 0 {
+				continue
+			}
+			if len(kept) == 0 || familyLeft < left {
+				left = familyLeft
+			}
+			kept = append(kept, held...)
+			result.graceSince[familyClock(fqdn, family)] = r.now().Add(familyLeft - r.Grace)
+		}
+		if partial != nil {
+			// What that family held before is over: a later failure of both
+			// must not bring it back. As above, unlimited by what this rule
+			// owns.
+			missing := func(entries []string) []string { return entriesOfFamily(entries, partial.Family) }
+			r.lastResolved[fqdn] = mergeEntries(missing(answer.last), missing(r.lastResolved[fqdn]), missing(ownedBy[fqdn]))
+		}
 		// An FQDN can legitimately keep nothing: its last resolution may hold
 		// no owned entry (an admin entry covers it, or the add failed), no
 		// marker may name it after a restart, or every candidate was
 		// just filtered out above as blocklisted. With no last known IPs there
 		// is nothing to protect, and claiming otherwise would assert the
 		// opposite of what happened.
-		if inGrace && len(kept) > 0 {
+		if len(kept) > 0 {
 			for _, ip := range kept {
 				if _, exists := desired[ip]; !exists {
 					desired[ip] = fqdn
@@ -1054,8 +1081,7 @@ func lastKnown(a fqdnAnswer, managed map[string]string, marked []string) []strin
 	return last
 }
 
-// familyClock keys failingSince for one family of an FQDN whose other family
-// still answers; the FQDN's own name keys a lookup that failed whole.
+// familyClock keys failingSince for one address family of an FQDN.
 func familyClock(fqdn, family string) string { return fqdn + "\x00" + family }
 
 func otherFamily(family string) string {
@@ -1120,17 +1146,19 @@ func (r *Reconciler) logRestored(ruleID string, fresh []restoredRecord) []Restor
 	return out
 }
 
-// graceLeft reports how much of the grace window remains for a failing FQDN,
-// starting the window on the first failure of a run. ok is false when the
-// window is disabled or has expired, meaning the caller must fail closed.
-func (r *Reconciler) graceLeft(fqdn string) (time.Duration, bool) {
+// graceLeft reports how much of the grace window remains for a failing family
+// of an FQDN, starting the window on the first failure of a run. ok is false
+// when the window is disabled or has expired, meaning the caller must fail
+// closed.
+func (r *Reconciler) graceLeft(fqdn, family string) (time.Duration, bool) {
 	if r.Grace <= 0 {
 		return 0, false
 	}
-	since, seen := r.failingSince[fqdn]
+	clock := familyClock(fqdn, family)
+	since, seen := r.failingSince[clock]
 	if !seen {
 		since = r.now()
-		r.failingSince[fqdn] = since
+		r.failingSince[clock] = since
 	}
 	left := r.Grace - r.now().Sub(since)
 	if left <= 0 {

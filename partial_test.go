@@ -170,6 +170,13 @@ func TestFallbackResolverPartialAnswers(t *testing.T) {
 		{"the next server has the whole answer", []Resolver{half("203.0.113.7"), &stubResolver{ips: []string{"203.0.113.7", "2001:db8::7"}}}, []string{"203.0.113.7", "2001:db8::7"}, false},
 		{"the next server fails", []Resolver{half("203.0.113.7"), &stubResolver{err: networkErr()}}, []string{"203.0.113.7"}, true},
 		{"the next server knows no such name", []Resolver{half("203.0.113.7"), &stubResolver{err: notFoundErr()}}, []string{"203.0.113.7"}, true},
+		// The first server is the one the operator trusts: a later one, which
+		// may hold another view, fills only the family that failed.
+		{"the next server holds another view", []Resolver{half("203.0.113.7"), &stubResolver{ips: []string{"203.0.113.8", "2001:db8::8"}}}, []string{"203.0.113.7", "2001:db8::8"}, false},
+		{"the next server has no address of the missing family", []Resolver{half("203.0.113.7"), &stubResolver{ips: []string{"203.0.113.8"}}}, []string{"203.0.113.7"}, false},
+		{"the next server answers the missing family alone", []Resolver{half("203.0.113.7"), &stubResolver{ips: []string{"2001:db8::8"}, err: missing(familyIPv4)}}, []string{"203.0.113.7", "2001:db8::8"}, false},
+		{"the next server misses the same family", []Resolver{half("203.0.113.7"), half("203.0.113.8"), &stubResolver{ips: []string{"203.0.113.9", "2001:db8::9"}}}, []string{"203.0.113.7", "2001:db8::9"}, false},
+		{"a half answer without addresses decides nothing", []Resolver{half(), &stubResolver{ips: []string{"203.0.113.8"}}}, []string{"203.0.113.8"}, false},
 		{"addresses win over none", []Resolver{half(), half("203.0.113.7")}, []string{"203.0.113.7"}, true},
 	}
 	for _, tc := range cases {
@@ -316,5 +323,70 @@ func TestEntryWrittenDuringTheLookupIsSeen(t *testing.T) {
 	res := p.step(time.Minute, nil)
 	if len(res.Added)+len(res.Removed) != 0 {
 		t.Errorf("added %v, removed %v: both addresses are the operator's now", res.Added, res.Removed)
+	}
+}
+
+// Each family has one clock, whether it fails alone or together with the other:
+// a change between the two does not start its window again.
+func TestGraceWindowOfAFamilyDoesNotRestart(t *testing.T) {
+	const v4, v6 = "198.18.0.7", "2001:4860::7"
+	p := newPartialRig() // one hour of grace
+	p.step(0, nil, v4, v6)
+	p.step(time.Minute, networkErr())               // 00:01 IPv4 begins to fail
+	p.step(58*time.Minute, missing(familyIPv4), v6) // 00:59 IPv6 is back
+	res := p.step(2*time.Minute, networkErr())      // 01:01 both again
+	if !reflect.DeepEqual(res.Removed, []string{v4 + "/32"}) {
+		t.Errorf("removed %v an hour after IPv4 began to fail, want its address", res.Removed)
+	}
+	if res.Grace["a.example.com"] != "1h0m0s" || !reflect.DeepEqual(res.Resolved["a.example.com"], []string{v6 + "/128"}) {
+		t.Errorf("grace %v over %v: IPv6 has just begun to fail", res.Grace, res.Resolved)
+	}
+	// The other way round: a half failure after a whole one.
+	p = newPartialRig()
+	p.step(0, nil, v4, v6)
+	p.step(time.Minute, networkErr())
+	res = p.step(61*time.Minute, missing(familyIPv4), v6)
+	if !reflect.DeepEqual(res.Removed, []string{v4 + "/32"}) {
+		t.Errorf("removed %v, want the IPv4 address: its lookup has failed for an hour", res.Removed)
+	}
+}
+
+// A family that answers "no address" gives its addresses up, even while the
+// other family fails: a later failure must not bring them back.
+func TestGraceKeepsNothingAFamilyAnsweredAway(t *testing.T) {
+	const v4, v6 = "198.18.0.7", "2001:4860::7"
+	for _, restart := range []bool{false, true} {
+		p := newPartialRig()
+		answers := map[string]struct {
+			ips []string
+			err error
+		}{}
+		p.Resolver = resolverFunc(func(n string) ([]string, error) { return answers[n].ips, answers[n].err })
+		cfg := &Config{Rules: []RuleConfig{{RuleID: "r1", FQDNs: fq("f.example.com", "g.example.com")}}}
+		step := func(fIPs []string, fErr error, gIPs []string, gErr error) ReconcileResult {
+			p.at = p.at.Add(time.Minute)
+			answers["f.example.com"] = struct {
+				ips []string
+				err error
+			}{fIPs, fErr}
+			answers["g.example.com"] = struct {
+				ips []string
+				err error
+			}{gIPs, gErr}
+			return p.All(cfg, false)[0]
+		}
+		if restart {
+			p.client.AddWhitelistIP("r1", v4+"/32", "fqdn-sync:f.example.com")
+			p.client.AddWhitelistIP("r1", v6+"/128", "fqdn-sync:f.example.com")
+		} else {
+			step([]string{v4, v6}, nil, nil, notFoundErr())
+		}
+		// f: no IPv6 address, IPv4 unknown. g wants the same IPv6 address.
+		step(nil, missing(familyIPv4), []string{v6}, nil)
+		// f fails whole and g is gone.
+		res := step(nil, networkErr(), nil, notFoundErr())
+		if !reflect.DeepEqual(res.Removed, []string{v6 + "/128"}) {
+			t.Errorf("restart %v: removed %v, want the address no source wants", restart, res.Removed)
+		}
 	}
 }
