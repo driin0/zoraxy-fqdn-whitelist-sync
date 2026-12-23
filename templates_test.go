@@ -359,7 +359,6 @@ func TestLoadToleratesACycleAndAnUnknownID(t *testing.T) {
 
 func TestLoadValidatesAndCanonicalisesTemplateSources(t *testing.T) {
 	for name, content := range map[string]string{
-		"fqdn":     `{"rules":[],"templates":[{"id":"t_aaaaaaaaaa","name":"A","fqdns":["static"]}]}`,
 		"provider": `{"rules":[],"templates":[{"id":"t_aaaaaaaaaa","name":"A","providers":["static"]}]}`,
 		"empty":    `{"rules":[],"templates":[{"id":"t_aaaaaaaaaa","name":"A","providers":[" "]}]}`,
 	} {

@@ -364,6 +364,9 @@ func (l lastSeen) predict(eff RuleConfig, z listed, u *UnroutableSet, frozen boo
 	p := prediction{desired: map[string]bool{}, statics: map[string]bool{}, graced: map[string]bool{}, frozen: frozen}
 	fromOthers := map[string]bool{} // desired forms some source wants outside grace
 	for _, fqdn := range fqdnNames(eff.FQDNs) {
+		if isReservedFQDN(fqdn) {
+			continue
+		}
 		ips, ok, graced := l.resolution(eff.RuleID, fqdn, covered[fqdn])
 		if !ok {
 			// No answer independent of this rule's entries: what the cycle

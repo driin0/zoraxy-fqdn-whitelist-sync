@@ -35,6 +35,11 @@ const DefaultProviderIntervalSeconds = 43200
 // which forces a refetch regardless of the schedule.
 const MinProviderIntervalSeconds = 3600
 
+// MaxSeconds bounds the intervals and the grace window: ten years, far below
+// where a time.Duration overflows into a negative one, which would stop the
+// loop with a panic at every start.
+const MaxSeconds = 10 * 365 * 24 * 3600
+
 type RuleConfig struct {
 	RuleID string `json:"rule_id"`
 	// Templates are ids of Config.Templates whose sources the rule also
@@ -166,6 +171,8 @@ func LoadConfig(path string) (*Config, error) {
 	} else if cfg.ProviderIntervalSeconds < MinProviderIntervalSeconds {
 		cfg.ProviderIntervalSeconds = MinProviderIntervalSeconds
 	}
+	cfg.IntervalSeconds = min(cfg.IntervalSeconds, MaxSeconds)
+	cfg.ProviderIntervalSeconds = min(cfg.ProviderIntervalSeconds, MaxSeconds)
 	// Migrate the superseded single-valued field, unless a list is present.
 	if len(cfg.DNSServers) == 0 && cfg.DNSServer != "" {
 		cfg.DNSServers = []string{cfg.DNSServer}
@@ -179,6 +186,7 @@ func LoadConfig(path string) (*Config, error) {
 	if cfg.GraceSeconds < 0 {
 		cfg.GraceSeconds = 0
 	}
+	cfg.GraceSeconds = min(cfg.GraceSeconds, MaxSeconds)
 	// As with the grace window, a missing key means "default" and an explicit
 	// empty list means "the operator switched this off".
 	if !hasJSONKey(data, "unroutable_cidrs") {
@@ -195,16 +203,47 @@ func LoadConfig(path string) (*Config, error) {
 			return nil, err
 		}
 		canonicaliseStatics(&cfg)
+		if err := mergeRepeatedRules(&cfg); err != nil {
+			return nil, err
+		}
 	}
 	return &cfg, nil
 }
 
-// validateSources refuses the reserved owner as an FQDN or a provider id, on
+// mergeRepeatedRules joins the entries of a hand-edited config that name one
+// access rule: each would remove, every cycle, what the others added. Zoraxy
+// reads an empty rule id as its default rule, so it is written that way. The
+// joined entry wants everything the separate ones did. In memory only, like
+// the rest of the load.
+func mergeRepeatedRules(cfg *Config) error {
+	rules := cfg.Rules
+	cfg.Rules = make([]RuleConfig, 0, len(rules))
+	seen := map[string]bool{}
+	for _, r := range rules {
+		if r.RuleID == "" {
+			r.RuleID = "default"
+		}
+		if !seen[r.RuleID] {
+			seen[r.RuleID] = true
+			cfg.Rules = append(cfg.Rules, r)
+			continue
+		}
+		fmt.Printf("config: rule %q is listed more than once, its sources are joined\n", r.RuleID)
+		src := SourceSet{Templates: r.Templates, FQDNs: r.FQDNs, Providers: r.Providers, Static: r.Static}
+		if err := copySourcesBare(src, Target{Rule: r.RuleID}, &CopyReport{}, true)(cfg); err != nil {
+			return fmt.Errorf("rule %q: %w", r.RuleID, err)
+		}
+	}
+	return nil
+}
+
+// validateSources refuses the reserved owner as a provider id, on
 // rules and templates alike, for the same reason unroutable_cidrs is validated
 // at load. An FQDN the panel would refuse is not an error here: v1.2.1 loaded
 // whatever was written by hand and resolved it (a single label, a trailing dot,
 // an underscore), and one odd name must not stop the sync of every rule. What
-// cannot be looked up is reported on its own source (see lookupable). An
+// cannot be looked up is reported on its own source (see lookupable), the
+// reserved owner included (see isReservedFQDN). An
 // unknown provider id is not an error: the reconciler reports it like a failed
 // fetch, so a config naming a provider a later version added still loads.
 // LoadConfig skips this for a config too new to read, which a later version
@@ -216,24 +255,26 @@ func LoadConfig(path string) (*Config, error) {
 // it must not stop the plugin.
 func validateSources(cfg *Config) error {
 	for _, rule := range cfg.Rules {
-		if err := validateSourceLists(fqdnNames(rule.FQDNs), rule.Providers); err != nil {
+		if err := validateProviderIDs(rule.Providers); err != nil {
 			return fmt.Errorf("rule %q: %w", rule.RuleID, err)
 		}
 	}
 	for _, tpl := range cfg.Templates {
-		if err := validateSourceLists(fqdnNames(tpl.FQDNs), tpl.Providers); err != nil {
+		if err := validateProviderIDs(tpl.Providers); err != nil {
 			return fmt.Errorf("template %q: %w", tpl.Name, err)
 		}
 	}
 	return nil
 }
 
-func validateSourceLists(fqdns, providers []string) error {
-	for _, fqdn := range fqdns {
-		if strings.EqualFold(strings.TrimSpace(fqdn), ReservedOwner) {
-			return fmt.Errorf("%q is reserved and cannot be an fqdn", fqdn)
-		}
-	}
+// isReservedFQDN reports a hand-written FQDN that reads as the marker owner of
+// the statics. It is reported and never looked up nor given an entry: taken as
+// a source, it would claim every static entry of its rule.
+func isReservedFQDN(fqdn string) bool {
+	return strings.EqualFold(strings.TrimSpace(fqdn), ReservedOwner)
+}
+
+func validateProviderIDs(providers []string) error {
 	for _, id := range providers {
 		if strings.TrimSpace(id) == "" {
 			return fmt.Errorf("provider id is empty")
@@ -522,10 +563,17 @@ func (s *ConfigStore) applyOp(op Op) error {
 // validateInterval, cleanDNSServers, validateGraceSeconds, cleanUnroutableCIDRs
 // and validateProviderInterval are the rules of the setters below, pure, so an
 // import applies the very same ones. validateInterval refuses an interval
-// below the minimum.
+// below the minimum or above MaxSeconds.
 func validateInterval(seconds int) error {
 	if seconds < MinIntervalSeconds {
 		return fmt.Errorf("interval must be >= %d seconds", MinIntervalSeconds)
+	}
+	return validateMaxSeconds("interval", seconds)
+}
+
+func validateMaxSeconds(what string, seconds int) error {
+	if seconds > MaxSeconds {
+		return fmt.Errorf("%s must be <= %d seconds", what, MaxSeconds)
 	}
 	return nil
 }
@@ -569,12 +617,12 @@ func (s *ConfigStore) SetDNSServers(servers []string) error {
 	})
 }
 
-// validateGraceSeconds refuses a negative grace window.
+// validateGraceSeconds refuses a negative grace window, and one above MaxSeconds.
 func validateGraceSeconds(seconds int) error {
 	if seconds < 0 {
 		return fmt.Errorf("grace window must be >= 0 seconds")
 	}
-	return nil
+	return validateMaxSeconds("grace window", seconds)
 }
 
 // SetGraceSeconds persists the failure grace window. 0 disables it.
@@ -638,12 +686,13 @@ func (s *ConfigStore) SetUnroutableCIDRs(cidrs []string) error {
 	})
 }
 
-// validateProviderInterval refuses a provider interval below the minimum.
+// validateProviderInterval refuses a provider interval below the minimum
+// or above MaxSeconds.
 func validateProviderInterval(seconds int) error {
 	if seconds < MinProviderIntervalSeconds {
 		return fmt.Errorf("provider interval must be >= %d seconds", MinProviderIntervalSeconds)
 	}
-	return nil
+	return validateMaxSeconds("provider interval", seconds)
 }
 
 func (s *ConfigStore) SetProviderInterval(seconds int) error {

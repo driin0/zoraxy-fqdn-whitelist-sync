@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeTempConfig(t *testing.T, content string) string {
@@ -809,14 +810,13 @@ func TestTooNewConfigRefusesEveryPanelWrite(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesStaticAsFQDNOrProvider(t *testing.T) {
+func TestLoadRefusesStaticAsProvider(t *testing.T) {
 	for _, p := range KnownProviders {
 		if strings.EqualFold(p.ID, "static") {
 			t.Fatalf("KnownProviders contains the reserved id %q", p.ID)
 		}
 	}
 	for name, content := range map[string]string{
-		"fqdn":           `{"rules":[{"rule_id":"default","fqdns":["static"]}]}`,
 		"provider":       `{"rules":[{"rule_id":"default","fqdns":[],"providers":["static"]}]}`,
 		"empty provider": `{"rules":[{"rule_id":"default","fqdns":[],"providers":[""]}]}`,
 	} {
@@ -936,4 +936,72 @@ func isStoreUpdate(fn *ast.FuncDecl) bool {
 	}
 	id, ok := star.X.(*ast.Ident)
 	return ok && id.Name == "ConfigStore"
+}
+
+// v1.2.1 loaded a null and a name that is the statics' owner: neither stops
+// the plugin, and the second never claims the rule's static entries.
+func TestOddFQDNsAreReportedNotFatal(t *testing.T) {
+	cfg, err := LoadConfig(writeTempConfig(t, `{"unroutable_cidrs":[],"rules":[{"rule_id":"r1","fqdns":["a.example.com",null," Static ","static"]}]}`))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	client := newFakeClient()
+	client.entries["r1"] = []WhitelistEntry{{EntryType: 1, IP: "198.18.0.9/32", Comment: "fqdn-sync:static"}}
+	r := NewReconciler(client, &fakeResolver{m: map[string][]string{
+		"a.example.com": {"198.18.0.1"}, "static": {"198.18.0.2"}, " Static ": {"198.18.0.3"}}}, time.Hour)
+	r.Logf = nil
+	res := r.All(cfg, false)[0]
+	if !reflect.DeepEqual(res.Added, []string{"198.18.0.1/32"}) || !reflect.DeepEqual(res.Removed, []string{"198.18.0.9/32"}) {
+		t.Errorf("added %v, removed %v: want the good name alone, and no static entry held for the odd one", res.Added, res.Removed)
+	}
+	if len(res.Errors) != 3 {
+		t.Errorf("errors %q, want one per odd name", res.Errors)
+	}
+	s := NewConfigStore(cfg, writeTempConfig(t, `{}`))
+	p, err := s.Preview(OpRemoveFQDN(Target{Rule: "r1"}, "static"), []ReconcileResult{res}, client.ListWhitelistIP)
+	if err != nil || len(p.Rules) != 1 || len(p.Rules[0].Removed)+len(p.Rules[0].Unpredictable)+len(p.Rules[0].Unresolved) != 0 {
+		t.Errorf("preview of its removal = %+v, %v", p, err)
+	}
+}
+
+// Two entries for one access rule removed each other's addresses every cycle,
+// and Zoraxy reads an empty id as its default rule.
+func TestLoadJoinsRepeatedRules(t *testing.T) {
+	cfg, err := LoadConfig(writeTempConfig(t, `{"schema":4,"unroutable_cidrs":[],"rules":[
+		{"rule_id":"","fqdns":[{"name":"a.example.com","note":"first"}],"static":[{"cidr":"10.0.0.5"}]},
+		{"rule_id":"r1","fqdns":[]},
+		{"rule_id":"default","fqdns":[{"name":"a.example.com","note":"second"},{"name":"b.example.com"}],"providers":["cloudflare"],"templates":["t_gone000000"],
+		 "static":[{"cidr":"10.0.0.5/32"},{"cidr":"10.0.0.x"},{"cidr":"0.0.0.0/1"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []RuleConfig{{RuleID: "default", Templates: []string{"t_gone000000"},
+		FQDNs:     []FQDNEntry{{Name: "a.example.com", Note: "first"}, {Name: "b.example.com"}},
+		Providers: []string{"cloudflare"},
+		Static:    []StaticEntry{{CIDR: "10.0.0.5/32"}, {CIDR: "10.0.0.x"}, {CIDR: "0.0.0.0/1"}}},
+		{RuleID: "r1", FQDNs: []FQDNEntry{}}}
+	if !reflect.DeepEqual(cfg.Rules, want) {
+		t.Errorf("rules = %+v\nwant    %+v", cfg.Rules, want)
+	}
+}
+
+// A time.Duration holds 9.2e9 seconds: past that an interval is negative, and
+// the loop's ticker panics at every start.
+func TestIntervalsAndGraceHaveAnUpperBound(t *testing.T) {
+	const absurd = 9223372037
+	for name, err := range map[string]error{"interval": validateInterval(absurd), "grace": validateGraceSeconds(absurd), "provider": validateProviderInterval(absurd)} {
+		if err == nil {
+			t.Errorf("%s: %d seconds accepted", name, absurd)
+		}
+	}
+	if err := errors.Join(validateInterval(MaxSeconds), validateGraceSeconds(MaxSeconds), validateProviderInterval(MaxSeconds)); err != nil {
+		t.Errorf("the bound itself is refused: %v", err)
+	}
+	cfg, err := LoadConfig(writeTempConfig(t, fmt.Sprintf(`{"interval_seconds":%d,"dns_failure_grace_seconds":%d,"provider_interval_seconds":%d,"rules":[]}`, absurd, absurd, absurd)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IntervalSeconds != MaxSeconds || cfg.GraceSeconds != MaxSeconds || cfg.ProviderIntervalSeconds != MaxSeconds {
+		t.Errorf("loaded %d, %d, %d; want each cut to %d", cfg.IntervalSeconds, cfg.GraceSeconds, cfg.ProviderIntervalSeconds, MaxSeconds)
+	}
 }

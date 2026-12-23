@@ -16,7 +16,9 @@ type FQDNEntry struct {
 }
 
 // UnmarshalJSON also reads the bare string that configs before schema 4, and
-// the exports made then, hold for each FQDN. Writing always gives an object.
+// the exports made then, hold for each FQDN. Writing always gives an object. A
+// null, which v1.2.1 read as an empty name, stays one: it is reported on its
+// rule, and does not stop the plugin.
 func (e *FQDNEntry) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
 	switch {
@@ -30,6 +32,9 @@ func (e *FQDNEntry) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		*e = FQDNEntry(p)
+		return nil
+	case string(data) == "null":
+		*e = FQDNEntry{}
 		return nil
 	}
 	return fmt.Errorf("an fqdn must be a hostname or an object with a name: %w",

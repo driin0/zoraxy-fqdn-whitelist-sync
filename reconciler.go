@@ -385,6 +385,9 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		answers = map[string]fqdnAnswer{}
 	}
 	for _, fqdn := range fqdnNames(rule.FQDNs) {
+		if isReservedFQDN(fqdn) {
+			continue
+		}
 		r.ask(answers, fqdn)
 	}
 	for _, id := range rule.Providers {
@@ -459,6 +462,11 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		}
 	}
 	for _, fqdn := range fqdnNames(rule.FQDNs) {
+		if isReservedFQDN(fqdn) {
+			reason := fmt.Sprintf("%q is reserved and cannot be an fqdn", fqdn)
+			result.addError(ErrorDetail{Kind: "fqdn", Owner: fqdn, Reason: reason, Text: "resolve " + fqdn + ": " + reason})
+			continue
+		}
 		wants.Sources[fqdn] = true
 		answer := answers[fqdn]
 		ips, err := answer.ips, answer.err

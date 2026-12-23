@@ -37,7 +37,7 @@ func TestFQDNEntryReadsBothShapes(t *testing.T) {
 	if want := `[{"name":"a.example.com"},{"name":"b.example.com","note":"lab"}]`; string(b) != want {
 		t.Errorf("wrote %s, want %s", b, want)
 	}
-	for _, bad := range []string{`[3]`, `[null]`, `[["a.example.com"]]`} {
+	for _, bad := range []string{`[3]`, `[["a.example.com"]]`} {
 		if err := json.Unmarshal([]byte(bad), &got); err == nil {
 			t.Errorf("%s was read as FQDNs: %+v", bad, got)
 		}
