@@ -158,8 +158,23 @@ func copySourcesBare(src SourceSet, to Target, report *CopyReport, verbatim bool
 			*refs.Templates = append(*refs.Templates, id)
 			report.Added.Templates = append(report.Added.Templates, id)
 		}
+		// Where the target holds each value: looked up here rather than by
+		// scanning the target for every source, which parsed every static
+		// again for each one copied.
+		fqdnAt := make(map[string]int, len(*refs.FQDNs))
+		for i, f := range *refs.FQDNs {
+			if !hasKey(fqdnAt, f.Name) {
+				fqdnAt[f.Name] = i
+			}
+		}
+		staticAt := make(map[string]int, len(*refs.Static))
+		for i, e := range *refs.Static {
+			if key := staticKey(e.CIDR); !hasKey(staticAt, key) {
+				staticAt[key] = i
+			}
+		}
 		for _, f := range src.FQDNs {
-			if i := fqdnIndex(*refs.FQDNs, f.Name); i >= 0 {
+			if i, held := fqdnAt[f.Name]; held {
 				if kept := (*refs.FQDNs)[i].Note; kept != f.Note {
 					report.NoteConflicts = append(report.NoteConflicts,
 						NoteConflict{Kind: "fqdn", Value: f.Name, Kept: kept, Discarded: f.Note})
@@ -167,6 +182,7 @@ func copySourcesBare(src SourceSet, to Target, report *CopyReport, verbatim bool
 				report.AlreadyPresent.FQDNs = append(report.AlreadyPresent.FQDNs, f)
 				continue
 			}
+			fqdnAt[f.Name] = len(*refs.FQDNs)
 			*refs.FQDNs = append(*refs.FQDNs, f)
 			report.Added.FQDNs = append(report.Added.FQDNs, f)
 		}
@@ -194,27 +210,26 @@ func copySourcesBare(src SourceSet, to Target, report *CopyReport, verbatim bool
 				}
 			}
 			entry := StaticEntry{CIDR: canonical, Note: e.Note}
-			found := false
-			for _, existing := range *refs.Static {
-				if staticKey(existing.CIDR) != staticKey(canonical) {
-					continue
-				}
-				found = true
-				if existing.Note != e.Note {
+			key := staticKey(canonical)
+			if i, held := staticAt[key]; held {
+				if kept := (*refs.Static)[i].Note; kept != e.Note {
 					report.NoteConflicts = append(report.NoteConflicts,
-						NoteConflict{Kind: "static", Value: canonical, Kept: existing.Note, Discarded: e.Note})
+						NoteConflict{Kind: "static", Value: canonical, Kept: kept, Discarded: e.Note})
 				}
-				break
-			}
-			if found {
 				report.AlreadyPresent.Static = append(report.AlreadyPresent.Static, entry)
 				continue
 			}
+			staticAt[key] = len(*refs.Static)
 			*refs.Static = append(*refs.Static, entry)
 			report.Added.Static = append(report.Added.Static, entry)
 		}
 		return nil
 	}
+}
+
+func hasKey(m map[string]int, k string) bool {
+	_, ok := m[k]
+	return ok
 }
 
 // noteFromComment turns the comment Zoraxy stores into a note a static can

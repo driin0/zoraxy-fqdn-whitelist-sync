@@ -655,3 +655,27 @@ func TestTemplatesInTheConfigAreCapped(t *testing.T) {
 		t.Error("create on an over-cap config was accepted")
 	}
 }
+
+// The graph check reads each reference a fixed number of times. It used to
+// search the graph once per reference, and a 1 MiB file of nested templates
+// then held the config's lock for seconds, on the import and on every later
+// template edit. Counted in allocations, which do not depend on the machine.
+func TestTheGraphCheckDoesNotGrowWithEveryReference(t *testing.T) {
+	cfg := &Config{Rules: []RuleConfig{{RuleID: "r"}}}
+	const n = 300
+	for i := 0; i < n; i++ {
+		tpl := TemplateConfig{ID: fmt.Sprintf("t%d", i), Name: fmt.Sprintf("T%d", i)}
+		for j := i + 1; j < n && j <= i+20; j++ {
+			tpl.Templates = append(tpl.Templates, fmt.Sprintf("t%d", j))
+		}
+		cfg.Templates = append(cfg.Templates, tpl)
+	}
+	allocs := testing.AllocsPerRun(3, func() {
+		if problems := templateGraphProblems(cfg); len(problems) != 0 {
+			t.Fatalf("problems: %v", problems[0].err)
+		}
+	})
+	if allocs > 20*n {
+		t.Errorf("%.0f allocations for %d templates with 20 references each", allocs, n)
+	}
+}

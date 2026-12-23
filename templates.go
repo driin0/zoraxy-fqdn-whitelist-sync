@@ -539,120 +539,166 @@ func validateTemplateGraph(cfg *Config) error {
 // order of rules and templates, then reference order.
 func templateGraphProblems(cfg *Config) []graphProblem {
 	var problems []graphProblem
-	known := map[string]bool{}
-	for _, t := range cfg.Templates {
-		known[t.ID] = true
+	index := templateIndexes(cfg)
+	name := func(id string) string {
+		if i, ok := index[id]; ok {
+			return cfg.Templates[i].Name
+		}
+		return id
 	}
-	name := func(id string) string { return templateName(cfg, id) }
 
 	for _, r := range cfg.Rules {
 		for _, id := range r.Templates {
-			if !known[id] {
+			if _, known := index[id]; !known {
 				problems = append(problems, graphProblem{"unknown:rule:" + r.RuleID + ">" + id,
 					fmt.Errorf("rule %q references unknown template %q", r.RuleID, id)})
 			}
 		}
 	}
-	for _, t := range cfg.Templates {
+	// refs holds each template's known references, as indexes into
+	// cfg.Templates. An id used twice (hand-edited) means its first template.
+	refs := make([][]int, len(cfg.Templates))
+	for i, t := range cfg.Templates {
 		for _, id := range t.Templates {
-			if !known[id] {
-				problems = append(problems, graphProblem{"unknown:template:" + t.ID + ">" + id,
-					fmt.Errorf("template %q references unknown template %q", t.Name, id)})
+			if v, known := index[id]; known {
+				refs[i] = append(refs[i], v)
+				continue
 			}
+			problems = append(problems, graphProblem{"unknown:template:" + t.ID + ">" + id,
+				fmt.Errorf("template %q references unknown template %q", t.Name, id)})
 		}
 	}
 
-	// An edge u → v lies on a cycle exactly when v reaches u. Naming every
-	// such edge, rather than whichever cycle a walk happens to hit, keeps the
-	// set stable when an unrelated edge changes.
+	// An edge u → v lies on a cycle exactly when v reaches u, that is when
+	// both are in one strongly connected component. Naming every such edge,
+	// rather than whichever cycle a walk happens to hit, keeps the set stable
+	// when an unrelated edge changes. The path is searched for those edges
+	// alone: a search per edge took seconds on a dense graph.
+	component, postorder := components(refs)
 	children := func(id string) []string {
-		if i := templateIndex(cfg, id); i >= 0 {
+		if i, ok := index[id]; ok {
 			return cfg.Templates[i].Templates
 		}
 		return nil
 	}
-	onCycle := map[[2]string]bool{}
-	for _, t := range cfg.Templates {
-		for _, v := range t.Templates {
-			if !known[v] {
+	for i, t := range cfg.Templates {
+		u := index[t.ID]
+		for _, v := range refs[i] {
+			if component[u] != component[v] {
 				continue
 			}
-			if path := shortestPath(v, t.ID, children); path != nil {
-				onCycle[[2]string{t.ID, v}] = true
-				names := []string{name(t.ID)}
-				for _, id := range path {
-					names = append(names, name(id))
-				}
-				problems = append(problems, graphProblem{"cycle:" + t.ID + ">" + v,
-					fmt.Errorf("templates would form a cycle: %s", strings.Join(names, " → "))})
+			vid := cfg.Templates[v].ID
+			names := []string{name(t.ID)}
+			for _, id := range shortestPath(vid, t.ID, children) {
+				names = append(names, name(id))
 			}
+			problems = append(problems, graphProblem{"cycle:" + t.ID + ">" + vid,
+				fmt.Errorf("templates would form a cycle: %s", strings.Join(names, " → "))})
 		}
 	}
 
 	// Depth over the graph minus its cycle edges, which is acyclic. Each
 	// template a rule reaches beyond MaxTemplateDepth is its own problem, so a
 	// new branch under an already over-deep chain is a new problem, not the
-	// old one again.
-	edges := func(id string) []string {
-		var out []string
-		for _, v := range children(id) {
-			if known[v] && !onCycle[[2]string{id, v}] {
-				out = append(out, v)
-			}
-		}
-		return out
-	}
-	var order []string // reverse postorder: parents before children
-	visited := map[string]bool{}
-	var visit func(id string)
-	visit = func(id string) {
-		visited[id] = true
-		for _, v := range edges(id) {
-			if !visited[v] {
-				visit(v)
-			}
-		}
-		order = append([]string{id}, order...)
-	}
-	for _, t := range cfg.Templates {
-		if !visited[t.ID] {
-			visit(t.ID)
-		}
-	}
+	// old one again. postorder read backwards has parents before children.
+	dist := make([]int, len(cfg.Templates))
+	pred := make([]int, len(cfg.Templates))
 	for _, r := range cfg.Rules {
-		// dist is the most templates on any path from the rule to id,
-		// id included; pred rebuilds that path for the message.
-		dist := map[string]int{}
-		pred := map[string]string{}
+		if len(r.Templates) == 0 {
+			continue
+		}
+		// dist is the most templates on any path from the rule to a template,
+		// itself included; pred rebuilds that path for the message.
+		for i := range dist {
+			dist[i], pred[i] = 0, -1
+		}
 		for _, id := range r.Templates {
-			if known[id] {
-				dist[id] = 1
+			if i, known := index[id]; known {
+				dist[i] = 1
 			}
 		}
-		for _, u := range order {
+		for o := len(postorder) - 1; o >= 0; o-- {
+			u := postorder[o]
 			if dist[u] == 0 {
 				continue
 			}
-			for _, v := range edges(u) {
-				if dist[u]+1 > dist[v] {
-					dist[v] = dist[u] + 1
-					pred[v] = u
+			for _, v := range refs[u] {
+				if component[u] != component[v] && dist[u]+1 > dist[v] {
+					dist[v], pred[v] = dist[u]+1, u
 				}
 			}
 		}
-		for _, id := range order {
-			if dist[id] <= MaxTemplateDepth {
+		for o := len(postorder) - 1; o >= 0; o-- {
+			i := postorder[o]
+			if dist[i] <= MaxTemplateDepth {
 				continue
 			}
-			var names []string
-			for n := id; n != ""; n = pred[n] {
-				names = append([]string{name(n)}, names...)
+			names := make([]string, dist[i])
+			for n, at := i, len(names)-1; n >= 0; n, at = pred[n], at-1 {
+				names[at] = cfg.Templates[n].Name
 			}
+			id := cfg.Templates[i].ID
 			problems = append(problems, graphProblem{"depth:" + r.RuleID + ">" + id,
 				fmt.Errorf("rule %q: templates nested deeper than %d: %s", r.RuleID, MaxTemplateDepth, strings.Join(names, " → "))})
 		}
 	}
 	return problems
+}
+
+// templateIndexes maps each template id to its index in cfg.Templates, the
+// first one for an id used twice, as templateIndex answers.
+func templateIndexes(cfg *Config) map[string]int {
+	index := make(map[string]int, len(cfg.Templates))
+	for i, t := range cfg.Templates {
+		if !hasKey(index, t.ID) {
+			index[t.ID] = i
+		}
+	}
+	return index
+}
+
+// components numbers the strongly connected component of every node of a
+// graph given as adjacency lists (Tarjan), and returns the nodes in the
+// postorder of a depth-first walk taken in index order.
+func components(refs [][]int) (component, postorder []int) {
+	n := len(refs)
+	component = make([]int, n)
+	seen, low := make([]int, n), make([]int, n) // seen is the visit number, 0 before
+	var open []int
+	visits, done := 0, 0
+	var visit func(u int)
+	visit = func(u int) {
+		visits++
+		seen[u], low[u] = visits, visits
+		open = append(open, u)
+		for _, v := range refs[u] {
+			if seen[v] == 0 {
+				visit(v)
+				low[u] = min(low[u], low[v])
+			} else if component[v] == 0 { // still open
+				low[u] = min(low[u], seen[v])
+			}
+		}
+		postorder = append(postorder, u)
+		if low[u] != seen[u] {
+			return
+		}
+		done++
+		for {
+			v := open[len(open)-1]
+			open = open[:len(open)-1]
+			component[v] = done
+			if v == u {
+				return
+			}
+		}
+	}
+	for u := range refs {
+		if seen[u] == 0 {
+			visit(u)
+		}
+	}
+	return component, postorder
 }
 
 // shortestPath returns the ids from "from" to "to" (both included) along the

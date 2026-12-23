@@ -36,6 +36,7 @@ const maxOriginPaths = 16
 func Flatten(cfg *Config, rule RuleConfig) (RuleConfig, map[string]Origin, FlattenProblems) {
 	f := flattener{
 		cfg:     cfg,
+		index:   map[string]int{},
 		eff:     RuleConfig{RuleID: rule.RuleID, Incomplete: rule.Incomplete},
 		origins: map[string]Origin{},
 		seen:    map[string]bool{},
@@ -43,6 +44,9 @@ func Flatten(cfg *Config, rule RuleConfig) (RuleConfig, map[string]Origin, Flatt
 		onPath:  map[string]bool{},
 		unknown: map[string]bool{},
 		cycles:  map[string]bool{},
+	}
+	if len(rule.Templates) > 0 {
+		f.index = templateIndexes(cfg)
 	}
 	f.add(rule.FQDNs, rule.Providers, rule.Static)
 	for key := range f.origins {
@@ -54,7 +58,7 @@ func Flatten(cfg *Config, rule RuleConfig) (RuleConfig, map[string]Origin, Flatt
 	// Each template's sources name every path to it, in the order the
 	// templates were first reached.
 	for _, id := range f.order {
-		tpl := cfg.Templates[templateIndex(cfg, id)]
+		tpl := cfg.Templates[f.index[id]]
 		for _, key := range sourceKeys(tpl.FQDNs, tpl.Providers, tpl.Static) {
 			o := f.origins[key]
 			for _, p := range f.paths[id] {
@@ -70,6 +74,7 @@ func Flatten(cfg *Config, rule RuleConfig) (RuleConfig, map[string]Origin, Flatt
 
 type flattener struct {
 	cfg      *Config
+	index    map[string]int // template id -> its index in cfg.Templates
 	eff      RuleConfig
 	origins  map[string]Origin
 	problems FlattenProblems
@@ -83,8 +88,8 @@ type flattener struct {
 
 // visit walks template id reached along the names in path.
 func (f *flattener) visit(id string, path []string) {
-	i := templateIndex(f.cfg, id)
-	if i < 0 {
+	i, known := f.index[id]
+	if !known {
 		if !f.unknown[id] {
 			f.unknown[id] = true
 			f.problems.UnknownIDs = append(f.problems.UnknownIDs, id)
