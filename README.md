@@ -9,7 +9,7 @@ Built for the case where the people who must reach a service sit behind
 dynamic residential addresses — a DDNS name per site, and the whitelist keeps
 up on its own.
 
-![The plugin's panel in Zoraxy, on the Default rule's page. The sidebar lists the rules, the templates, the settings, and import and export; the page shows the rule's seven sources, the 29 addresses on its whitelist, and the two countries and the local network that Zoraxy also lets in. A template, Offices, is unfolded into its two FQDNs, one of them resolving to two addresses. Below it, a laptop with both an IPv4 and an IPv6 address, another whose DDNS has fallen back to a sentinel address, reported offline and left unauthorised, a third FQDN, Cloudflare's twenty-two published ranges collapsed to a count, and a static range with a note.](docs/panel.png)
+![The plugin's panel in Zoraxy, on the Default rule's page. The sidebar lists the rules, the templates, the settings, and import and export; the page shows the rule's seven sources, the 30 addresses on its whitelist, and the two countries and the local network that Zoraxy also lets in. A template, Offices, is unfolded into its two FQDNs, one resolving to two addresses, the other authorised with the whole IPv6 network around its address. Below it, a laptop with both an IPv4 and an IPv6 address, another whose DDNS has fallen back to a sentinel address, reported offline and left unauthorised, a third FQDN, Cloudflare's twenty-two published ranges collapsed to a count, and a static range with a note.](docs/panel.png)
 
 ## What it guarantees
 
