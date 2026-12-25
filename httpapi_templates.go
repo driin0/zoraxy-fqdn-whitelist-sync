@@ -74,6 +74,8 @@ type change struct {
 	Dups           *duplicatesReport // attach: the owner's sources the template already brings
 	Manual         []ManualEntry     // copy_manual: the entries a pick names, by stored form
 	Forget         *ForgetReport     // rule_forget: what the rule held
+	// Preview, when set, previews the change in place of Store.Preview(Op).
+	Preview func(results []ReconcileResult) (Preview, error)
 }
 
 // duplicatesReport is what an attach preview, and api/template/duplicates,
@@ -469,7 +471,11 @@ func (a *APIServer) changeOf(r *http.Request, op string) (change, error) {
 		if err != nil {
 			return c, err
 		}
-		c.Op = OpSetIPv6Network(t, r.FormValue("value"), on)
+		fqdn := r.FormValue("value")
+		c.Op = OpSetIPv6Network(t, fqdn, on)
+		c.Preview = func(results []ReconcileResult) (Preview, error) {
+			return a.Store.PreviewIPv6Network(t, fqdn, on, results, a.listForPreview)
+		}
 		c.Required = true
 		return c, nil
 	case "source_add", "source_remove":
@@ -955,7 +961,13 @@ func (a *APIServer) handlePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, results := a.Status.Snapshot()
-	p, err := a.Store.Preview(c.Op, results, a.listForPreview)
+	preview := c.Preview
+	if preview == nil {
+		preview = func(results []ReconcileResult) (Preview, error) {
+			return a.Store.Preview(c.Op, results, a.listForPreview)
+		}
+	}
+	p, err := preview(results)
 	if err != nil {
 		// The Op may have filled part of the report before failing: none of
 		// it is returned.

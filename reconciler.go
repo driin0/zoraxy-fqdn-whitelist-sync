@@ -310,6 +310,10 @@ type Reconciler struct {
 	// entries present on the whitelist when the rule's last cycle ended. A
 	// rule with no entry here has not run yet, so nothing can be a restore.
 	ownedAtEnd map[string]map[string]bool
+	// networksAtEnd holds, per rule id, its last ReconcileResult.Networks:
+	// which addresses were let in through a network another source is the
+	// marker of. Shared with the published result, so only read.
+	networksAtEnd map[string]map[string]map[string]string
 	// restored is the per-rule log behind ReconcileResult.Restored, oldest
 	// first.
 	restored map[string][]restoredRecord
@@ -350,16 +354,17 @@ type providerState struct {
 
 func NewReconciler(client ZoraxyClient, resolver Resolver, grace time.Duration) *Reconciler {
 	return &Reconciler{
-		Client:       client,
-		Resolver:     resolver,
-		Grace:        grace,
-		Logf:         func(format string, args ...any) { fmt.Printf(format, args...) },
-		now:          time.Now,
-		failingSince: map[string]time.Time{},
-		lastResolved: map[string][]string{},
-		providers:    map[string]*providerState{},
-		ownedAtEnd:   map[string]map[string]bool{},
-		restored:     map[string][]restoredRecord{},
+		Client:        client,
+		Resolver:      resolver,
+		Grace:         grace,
+		Logf:          func(format string, args ...any) { fmt.Printf(format, args...) },
+		now:           time.Now,
+		failingSince:  map[string]time.Time{},
+		lastResolved:  map[string][]string{},
+		providers:     map[string]*providerState{},
+		ownedAtEnd:    map[string]map[string]bool{},
+		networksAtEnd: map[string]map[string]map[string]string{},
+		restored:      map[string][]restoredRecord{},
 	}
 }
 
@@ -520,9 +525,9 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 				addr := toCIDR(ip)
 				last = append(last, addr)
 				entry, refused := wantedForm(addr, e.IPv6Network, r.Unroutable)
-				if refused {
+				if refused != "" {
 					result.Notes = append(result.Notes, fmt.Sprintf(
-						"%s: the IPv6 network of %s overlaps unroutable_cidrs, so only the address is authorised", fqdn, ip))
+						"%s: the IPv6 network of %s %s, so only the address is authorised", fqdn, ip, refused))
 				}
 				if entry != addr {
 					viaNetwork(fqdn, ip, entry)
@@ -537,7 +542,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			// no other half to protect.
 			if half && len(routable) > 0 {
 				missing := func(entries []string) []string { return entriesOfFamily(entries, partial.Family) }
-				held, forms := lastKnown(answer, e, r.Unroutable, managed, ownedBy[fqdn])
+				held, forms := lastKnown(answer, e, r.Unroutable, managed, ownedBy[fqdn], r.networksAtEnd[rule.RuleID][fqdn])
 				kept := keepableOwned(r.Unroutable, missing(held))
 				left, inGrace := r.graceLeft(fqdn, partial.Family)
 				if inGrace {
@@ -612,7 +617,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		// keep, so that a later cycle in which this FQDN does own entries still
 		// measures the outage from its first failure. left is the shortest of
 		// those that hold something.
-		last, forms := lastKnown(answer, e, r.Unroutable, managed, ownedBy[fqdn])
+		last, forms := lastKnown(answer, e, r.Unroutable, managed, ownedBy[fqdn], r.networksAtEnd[rule.RuleID][fqdn])
 		failing := []string{familyIPv4, familyIPv6}
 		if partial != nil {
 			// The other family did answer, with nothing.
@@ -899,6 +904,10 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// entry, and the failed add is already reported as an error.
 	// TestALegacyEntryIsKeptWhenItsReplacementCannotBeAdded holds this shut.
 	//
+	// The same holds between an FQDN's IPv6 address and the network around it,
+	// when its IPv6Network has just been switched: the old form stays until the
+	// new one is in place (awaited).
+	//
 	// An incomplete rule removes nothing — this cycle cannot know everything
 	// the rule wants — except owned entries overlapping unroutable_cidrs: the
 	// never-authorise list keeps working during a freeze.
@@ -910,6 +919,22 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 	// Every marked stored form of an address is handled, not only the one
 	// listed last: a wanted address keeps its canonical entry as stored and
 	// loses its legacy spellings; an unwanted one loses every form.
+	awaited := func(canonical string) bool {
+		if ownedAddressIsUnroutable(r.Unroutable, canonical) {
+			return false
+		}
+		owner, _, _ := parseMarker(canonicalComment[canonical])
+		for _, ip := range result.Resolved[owner] {
+			form, ok := result.Networks[owner][ip]
+			if !ok {
+				form = toCIDR(ip)
+			}
+			if otherForm(form, canonical) && !authorised[form] {
+				return true
+			}
+		}
+		return false
+	}
 	for canonical := range managed {
 		_, want := desired[canonical]
 		_, canon := canonicalComment[canonical]
@@ -925,6 +950,9 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			continue
 		case want:
 			drop = legacyOf[canonical]
+		case canon && awaited(canonical):
+			present[canonical] = true
+			continue
 		default:
 			drop = legacyOf[canonical]
 			if canon {
@@ -993,6 +1021,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		}
 	}
 	r.ownedAtEnd[rule.RuleID] = present
+	r.networksAtEnd[rule.RuleID] = result.Networks
 
 	sort.Strings(result.Added)
 	sort.Strings(result.Removed)
@@ -1110,7 +1139,7 @@ func (r *Reconciler) ask(answers map[string]fqdnAnswer, fqdn string) {
 // limited to managed, the entries the plugin owns there, or without one the
 // entries whose marker names it. forms gives the entry each is kept as (see
 // keptForm).
-func lastKnown(a fqdnAnswer, e FQDNEntry, u *UnroutableSet, managed map[string]string, marked []string) (last []string, forms map[string]string) {
+func lastKnown(a fqdnAnswer, e FQDNEntry, u *UnroutableSet, managed map[string]string, marked []string, via map[string]string) (last []string, forms map[string]string) {
 	from := a.last
 	if !a.hadLast {
 		from = marked
@@ -1119,7 +1148,7 @@ func lastKnown(a fqdnAnswer, e FQDNEntry, u *UnroutableSet, managed map[string]s
 	mine := func(c string) bool { return containsString(marked, c) }
 	forms = map[string]string{}
 	for _, addr := range from {
-		if form, ok := keptForm(addr, e.IPv6Network, u, owned, mine); ok {
+		if form, ok := keptForm(addr, e.IPv6Network, u, owned, mine, via); ok {
 			last = append(last, addr)
 			forms[addr] = form
 		}
@@ -1316,6 +1345,7 @@ func (r *Reconciler) All(cfg *Config, force bool) []ReconcileResult {
 	for id := range r.ownedAtEnd {
 		if !configuredRules[id] {
 			delete(r.ownedAtEnd, id)
+			delete(r.networksAtEnd, id)
 		}
 	}
 	for id := range r.restored {

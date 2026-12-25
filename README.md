@@ -225,7 +225,7 @@ The plugin writes `config.json` next to its binary on first start:
 | `unroutable_cidrs` | Ranges that must never be authorised. An explicit empty list disables the check. | RFC 5737, loopback, link-local, and other sentinels |
 | `provider_interval_seconds` | How often published provider ranges are refetched. Minimum 3600. | `43200` |
 | `rules[].rule_id` | Zoraxy access-rule ID. `default` is the global rule. | — |
-| `rules[].fqdns` | FQDNs whose resolved IPs sync into that rule, each `{"name": "…", "note": "…"}`; the note is optional. A bare string, the older form, is still read. See [Notes on FQDNs](#notes-on-fqdns). A name the panel would refuse, such as `nas` or one with an underscore, is still looked up when written here by hand; only a dotted name skips the resolver's search list. | — |
+| `rules[].fqdns` | FQDNs whose resolved IPs sync into that rule, each `{"name": "…", "note": "…", "ipv6_network": true}`; the note and `ipv6_network` are optional. A bare string, the older form, is still read. See [Notes on FQDNs](#notes-on-fqdns) and [The IPv6 network behind an FQDN](#the-ipv6-network-behind-an-fqdn). A name the panel would refuse, such as `nas` or one with an underscore, is still looked up when written here by hand; only a dotted name skips the resolver's search list. | — |
 | `rules[].providers` | Known provider ids whose ranges sync into that rule. Currently `cloudflare`. | none |
 | `rules[].static` | Static addresses authorised on that rule, each `{"cidr": "…", "note": "…"}`. See [Static addresses](#static-addresses). | none |
 | `rules[].templates` | Ids of the templates applied to that rule. | none |
@@ -272,12 +272,20 @@ affected.
   perhaps its neighbours at the hosting provider. It is off by default.
 - The size is always `/64`, one local network.
 - A network that overlaps the never-authorise list is refused: the address
-  alone is authorised, and the rule's page says so.
+  alone is authorised, and the rule's page says so. The same goes for an
+  address whose `/64` is not one site's, such as a link-local one or an IPv4
+  address translated by NAT64 (`64:ff9b::/96`). A NAT64 prefix of your own
+  network is not recognised: put it in `unroutable_cidrs`.
 - While DNS is failing, turning it on widens nothing: the network is added once
-  the name resolves again.
+  the name resolves again. Turning it off leaves the last known address. After a
+  restart of the plugin that address is not known until the name resolves
+  again, so turning it off then revokes the network and leaves nothing. The same
+  happens to a name that got in through a network shared with another source, if
+  that source is removed in the meantime.
 - **It follows the FQDN** when you copy, move, unpack, export and import it.
   Where a rule reaches the same FQDN more than once, directly or through
-  templates, one of them having the option is enough.
+  templates, one of them having the option is enough: turning it off in one
+  place leaves the network allowed, and the preview says so.
 
 ## Provider ranges
 
@@ -427,7 +435,8 @@ confirmation, previewed and bound to the revision like every other.
 - **Add to template** copies the selected sources into a template you pick,
   or into a new one you name. The owner keeps them. Every rule the template
   reaches gains their addresses, and the preview lists those rules; a source
-  the template already has is reported as already there, and when an FQDN or a
+  the template already has is reported as already there (an FQDN that gains its
+  [IPv6 network](#the-ipv6-network-behind-an-fqdn) is reported as added), and when an FQDN or a
   static is on both sides with different notes, the template's note is kept and the
   preview names the one dropped. A new template made this way is not attached
   anywhere.
@@ -534,8 +543,10 @@ there, and what was skipped, and nothing is saved until you confirm.
 | **Unpack everywhere and delete** | the template page's **⋯**, or a refused **Delete** | Unpacks the template into every rule and template that uses it, then deletes it. |
 
 - **Copying is a union.** Nothing is removed from the target: what it already
-  holds stays, and a source it already has is reported as already there. The
-  source rule is read, never changed.
+  holds stays, and a source it already has is reported as already there. An FQDN
+  it already has gains the [IPv6 network](#the-ipv6-network-behind-an-fqdn) if
+  it is on in the source, and is reported as added. The source rule is read,
+  never changed.
 - **Pick what to copy.** The preview of *Add sources from another rule* lists
   that rule's sources with a box each, all ticked; untick what you do not
   want, and the preview and the button (*Add 2 sources*) follow. A source the

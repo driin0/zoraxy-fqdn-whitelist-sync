@@ -480,10 +480,10 @@ function rowMenuChoice($dd, value) {
     }
     if (pick.run === "edit_note") { startNoteEdit(kind, id); return; }
     if (pick.run === "ipv6_network_on" || pick.run === "ipv6_network_off") {
-        const on = pick.run === "ipv6_network_on", owner = tableOwner(table);
+        const owner = tableOwner(table);
         if (!owner) return;
-        previewDanger("ipv6_network", $.extend({}, owner.param, { value: id, on: on ? "1" : "0" }), "./api/source/ipv6-network",
-            ipv6NetworkDialog(name, on, ownerOf(table, owner)));
+        const dlg = ipv6NetworkDialog(name, pick.run, ownerOf(table, owner), rid => ruleNameOf(rid) || rid);
+        previewDanger("ipv6_network", $.extend({}, owner.param, { value: id, on: dlg.on }), "./api/source/ipv6-network", dlg);
         return;
     }
     if (pick.run === "rename") { startRename(id); return; }
@@ -1349,7 +1349,7 @@ function previewDanger(op, params, endpoint, dlg, done, rerunning) {
     const seq = dialogSeq;
     apiPost("./api/preview", $.extend({ op: op }, params), function (preview) {
         if (seq !== dialogSeq) return; // answered late: another dialog was opened or closed
-        openDialog(dlg.title, renderPreview(preview, $.extend(previewNames(op, params), { intro: dlg.body, count: dlg.count })), dlg.verb, function () {
+        openDialog(dlg.title, renderPreview(preview, $.extend(previewNames(op, params), { intro: typeof dlg.body === "function" ? dlg.body(preview) : dlg.body, count: dlg.count })), dlg.verb, function () {
             confirmOrReview(endpoint, params, preview.revision, done, function () { previewDanger(op, params, endpoint, dlg, done, true); });
         }, null, true);
     }, "Preview failed", function (err) { if (rerunning && seq === dialogSeq) reviewFailed(err); });

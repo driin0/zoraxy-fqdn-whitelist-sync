@@ -196,11 +196,13 @@ function sourceStatus(src, res, available) {
 // The owner's own sources in the tables' order, each once: FQDNs, providers,
 // statics. A hand-edited file can name one twice; the server keeps and edits
 // the first, so the panel shows that one. [{kind, value, note}], an FQDN with
-// network: true when it authorises the whole IPv6 network.
+// network: true when it authorises the whole IPv6 network, in any entry naming
+// it (flatten.go joins them).
 function ownSources(owner) {
     const o = owner || {};
     const seen = new Set();
-    return (o.fqdns || []).map(f => Object.assign({ kind: "fqdn", value: f.name, note: f.note || "" }, f.ipv6_network ? { network: true } : {}))
+    const networks = new Set((o.fqdns || []).filter(f => f.ipv6_network).map(f => f.name));
+    return (o.fqdns || []).map(f => Object.assign({ kind: "fqdn", value: f.name, note: f.note || "" }, networks.has(f.name) ? { network: true } : {}))
         .concat((o.providers || []).map(p => ({ kind: "provider", value: p, note: "" })))
         .concat((o.static || []).map(s => ({ kind: "static", value: s.cidr, note: s.note || "" })))
         .filter(s => {
@@ -344,22 +346,42 @@ function detachDialog(name, owner) {
     return { title: "Detach " + name + where + "?", body: "", verb: "Detach", count: 1 };
 }
 
-// The dialog of that switch, for the FQDN name of owner ({name, kind}): what
-// it lets in, then the preview. Everything in body through esc().
-function ipv6NetworkDialog(name, on, owner) {
+// The dialog of that switch, for the FQDN name of owner ({name, kind}) and
+// the menu item picked (run): on is what the request sends, body(preview) what
+// it lets in, true for what the preview found (preview.go NetworkReport).
+// Everything in body through esc(). ruleName names a rule id.
+function ipv6NetworkDialog(name, run, owner, ruleName) {
     const o = owner || {};
+    const on = run === "ipv6_network_on";
     const where = o.name ? " on " + (o.kind === "template" ? "the template " : "") + o.name : "";
+    const bold = (ids, f) => ids.map(v => "<b>" + srcEsc(f ? f(v) : v) + "</b>").join(", ");
+    const report = p => Object.assign({ rules: [], kept: [], refused: [], allowed: false, failing: false }, (p && p.ipv6_network) || {});
     return on ? {
-        title: "Allow the whole IPv6 network of " + name + where + "?",
-        body: "<p>Every device on the same /64 network as <b>" + srcEsc(name) + "</b> gets in, not only the one the name points to. " +
-            "Use it for the router of a home or an office. Do not use it for a phone, a laptop or a server: " +
-            "it would let in the network they happen to be on, other people's devices included.</p>" +
-            "<p>IPv4 does not change. When the address changes, the network follows it.</p>",
-        verb: "Allow network", count: 1,
+        title: "Allow the whole IPv6 network of " + name + where + "?", on: "1", verb: "Allow network", count: 1,
+        body: p => {
+            const n = report(p);
+            const one = n.refused.length === 1;
+            const refused = n.refused.length === 0 ? "" :
+                "<p>The network around " + bold(n.refused) + " cannot be allowed: " +
+                "it overlaps the never-authorise list, or it is not the network of one site. Only the " + (one ? "address" : "addresses") + " " + (one ? "gets" : "get") + " in.</p>";
+            return (refused && !n.allowed ? "" :
+                "<p>Every device on the same /64 network as <b>" + srcEsc(name) + "</b> gets in, not only the one the name points to. " +
+                "Use it for the router of a home or an office. Do not use it for a phone, a laptop or a server: " +
+                "it would let in the network they happen to be on, other people's devices included.</p>") +
+                refused +
+                (n.failing ? "<p>DNS is failing for this name now: its network is added once the name resolves again.</p>" : "") +
+                "<p>IPv4 does not change. When the address changes, the network follows it.</p>";
+        },
     } : {
-        title: "Allow only the IPv6 address of " + name + where + "?",
-        body: "<p>Only the device <b>" + srcEsc(name) + "</b> points to gets in over IPv6. The other devices on its network no longer do, unless another source allows them.</p>",
-        verb: "Allow only the address", count: 1,
+        title: "Allow only the IPv6 address of " + name + where + "?", on: "0", verb: "Allow only the address", count: 1,
+        body: p => {
+            const n = report(p);
+            const all = n.kept.length > 0 && n.kept.length === n.rules.length;
+            const only = "<p>Only the device <b>" + srcEsc(name) + "</b> points to gets in over IPv6. The other devices on its network no longer do, unless another source allows them.</p>";
+            if (n.kept.length === 0) return only;
+            return (all ? "" : only) + "<p>The whole network stays allowed on " + bold(n.kept, ruleName) +
+                ": the same name has this option on elsewhere there, in the rule itself or in a template it uses. Turn it off there too.</p>";
+        },
     };
 }
 
@@ -400,12 +422,16 @@ function sourceRowHTML(src, name, st, sub, actions, opts) {
 // How far an FQDN reaches over IPv6: the whole network when it is set to, or
 // this address only when it has one, so a router's address is not taken for
 // the network behind it. A network it was not set to have comes from the same
-// name elsewhere on the rule. "" with no IPv6 address. Plain text.
+// name elsewhere on the rule; one it was set to have and does not show was
+// refused, or waits for DNS. "" with no IPv6 address and no option. Plain text.
 function ipv6Reach(network, addrs) {
-    if (network) return srcNetworkText();
     const v6 = (addrs || []).filter(a => a.indexOf(":") >= 0);
+    const nets = v6.filter(a => /\/64$/.test(a)).length;
+    if (network) {
+        return srcNetworkText() + (nets === v6.length ? "" : nets > 0 ? " set, not in place for every address" : " set, only the address in place");
+    }
     if (v6.length === 0) return "";
-    return v6.some(a => /\/64$/.test(a)) ? srcNetworkText() + ", set elsewhere" : "IPv6: this address only";
+    return nets > 0 ? srcNetworkText() + ", set elsewhere" : "IPv6: this address only";
 }
 
 // The line under a source's name: its kind and its note, or the note's

@@ -1862,7 +1862,7 @@ func TestRestoredTrackingIsDroppedForRulesNoLongerConfigured(t *testing.T) {
 	r.All(cfg, false)
 
 	r.All(&Config{Schema: CurrentSchema}, false)
-	if len(r.ownedAtEnd) != 0 || len(r.restored) != 0 {
+	if len(r.ownedAtEnd) != 0 || len(r.networksAtEnd) != 0 || len(r.restored) != 0 {
 		t.Errorf("tracking kept for a removed rule: owned %v restored %v", r.ownedAtEnd, r.restored)
 	}
 	// Re-added: a fresh start, nothing to compare with.

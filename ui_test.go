@@ -9405,7 +9405,7 @@ func TestOutcomeWiring(t *testing.T) {
 	app := appJS(t)
 	for name, wants := range map[string][]string{
 		"openRemove":     {"removeDialog(sources, ownerOf(table, owner))"},
-		"previewDanger":  {"intro: dlg.body", "count: dlg.count", "previewNames(op, params)"},
+		"previewDanger":  {`intro: typeof dlg.body === "function" ? dlg.body(preview) : dlg.body`, "count: dlg.count", "previewNames(op, params)"},
 		"openPreview":    {"intro: intro"},
 		"previewNames":   {"ownerRuleName:", "ownerTemplate:", `op !== "template_from_rule"`},
 		"openAbsorb":     {"absorbTitle(tplName, owner.name)"},
@@ -10289,9 +10289,9 @@ const html = S.renderSourcesTable(model, {});
 console.log("subs " + (html.match(/<div class="graceNote">[^]*?<\/div>/g) || []).join(" | "));
 console.log("items " + (html.match(/ipv6_network_(on|off)/g) || []).join(","));
 console.log("pick " + JSON.stringify(S.rowMenuPick("ipv6_network_on")) + JSON.stringify(S.rowMenuPick("ipv6_network_off")));
-const d = S.ipv6NetworkDialog("<i>x</i>", true, {name: "Sites", kind: "template"});
+const d = S.ipv6NetworkDialog("<i>x</i>", "ipv6_network_on", {name: "Sites", kind: "template"});
 console.log("title " + d.title);
-console.log("escaped " + (d.body.includes("&lt;i&gt;x") && !d.body.includes("<i>")));
+console.log("escaped " + (d.body().includes("&lt;i&gt;x") && !d.body().includes("<i>")));
 const tpls = [{id:"A", fqdns:[{name:"on.example.com"}]}, {id:"B", fqdns:[{name:"on.example.com", ipv6_network:true}]}];
 console.log("dups " + S.ownDuplicateCount(cfg, "A", tpls) + S.ownDuplicateCount(cfg, "B", tpls));`)
 	for _, want := range []string{
@@ -10321,6 +10321,76 @@ console.log("forget " + P.renderForget({forget: set}, {}).includes("a.example.co
 	list := "a.example.com[home · whole IPv6 network (/64)],b.example.com[]"
 	for _, want := range []string{"pick " + list, "copy " + list, "forget true"} {
 		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The dialog of the IPv6 switch says what the change does, not what the option
+// usually does: the preview's report decides.
+func TestIPv6NetworkDialogFollowsTheReport(t *testing.T) {
+	out := runNodeScript(t, `
+const P = require("./www/preview.js"), S = require("./www/sources.js");
+const show = (label, run, report, change) => {
+    const d = S.ipv6NetworkDialog("<i>x</i>", run, {name: "Home", kind: "rule"}, id => ({r1: "Home", r2: "<u>Lab</u>"})[id]);
+    const p = {rules: [], no_whitelist_change: true, ipv6_network: report};
+    const html = P.renderPreview(p, {op: "ipv6_network", ownerRuleName: "Home", intro: d.body(p), count: 1});
+    console.log(label + " on=" + d.on + " raw=" + (html.includes("<i>x") || html.includes("<u>")) + " " +
+        html.replace(/<[^>]+>/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " "));
+};
+const base = {rules: ["r1"], kept: [], refused: [], allowed: false, failing: false};
+show("OFF", "ipv6_network_off", base);
+show("KEPT", "ipv6_network_off", Object.assign({}, base, {kept: ["r1"]}));
+show("SOME", "ipv6_network_off", Object.assign({}, base, {rules: ["r1", "r2"], kept: ["r2"]}));
+show("ON", "ipv6_network_on", Object.assign({}, base, {allowed: true}));
+show("REFUSED", "ipv6_network_on", Object.assign({}, base, {refused: ["fe80::1"]}));
+show("PARTLY", "ipv6_network_on", Object.assign({}, base, {allowed: true, refused: ["fe80::1"]}));
+show("FAILING", "ipv6_network_on", Object.assign({}, base, {allowed: true, failing: true}));
+const reach = (n, a) => S.ipv6Reach(n, a) || "-";
+console.log("REACH " + [reach(true, []), reach(true, ["2a00::/64"]), reach(true, ["10.0.0.1", "2a00::1"]), reach(true, ["2a00::/64", "fe80::1"]), reach(false, ["10.0.0.1"])].join(" | "));
+console.log("TWICE " + JSON.stringify(S.sourcesTableModel({fqdns: [{name: "a.b"}, {name: "a.b", ipv6_network: true}]}, null, [], []).rows.map(r => r.network)));`)
+	const everyone, alone, stays, future = "Every device on the same /64", "Only the device <i>x</i> points to", "The whole network stays allowed on", "from now on"
+	for label, c := range map[string]struct{ has, lacks []string }{
+		"OFF on=0 raw=false":     {[]string{alone, future}, []string{stays}},
+		"KEPT on=0 raw=false":    {[]string{stays + " Home : the same name has this option on elsewhere"}, []string{alone, future}},
+		"SOME on=0 raw=false":    {[]string{alone, stays + " <u>Lab</u> :"}, nil},
+		"ON on=1 raw=false":      {[]string{everyone, future}, []string{"cannot be allowed", "DNS is failing"}},
+		"REFUSED on=1 raw=false": {[]string{"The network around fe80::1 cannot be allowed", "Only the address gets in"}, []string{everyone, future}},
+		"PARTLY on=1 raw=false":  {[]string{everyone, "The network around fe80::1 cannot be allowed"}, nil},
+		"FAILING on=1 raw=false": {[]string{"added once the name resolves again"}, nil},
+	} {
+		line := lineWith(out, label)
+		if line == "" {
+			t.Errorf("no line %q:\n%s", label, out)
+		}
+		for _, w := range c.has {
+			if !strings.Contains(line, w) {
+				t.Errorf("%s lacks %q:\n%s", label, w, line)
+			}
+		}
+		for _, w := range c.lacks {
+			if strings.Contains(line, w) {
+				t.Errorf("%s says %q:\n%s", label, w, line)
+			}
+		}
+	}
+	const whole = "whole IPv6 network (/64)"
+	if want := "REACH " + strings.Join([]string{whole, whole, whole + " set, only the address in place", whole + " set, not in place for every address", "-"}, " | "); !strings.Contains(out, want+"\n") {
+		t.Errorf("want %q:\n%s", want, out)
+	}
+	if !strings.Contains(out, "TWICE [true]") {
+		t.Errorf("a name written twice:\n%s", out)
+	}
+}
+
+// The template page says it too.
+func TestTemplatePageSaysHowFarAnFQDNReachesOverIPv6(t *testing.T) {
+	out := runTemplatePageScript(t, `
+const tpl = {id: "t", name: "T", fqdns: [{name: "a.example.com", note: "<b>n</b>", ipv6_network: true}, {name: "b.example.com"}]};
+const res = [{RuleID: "r", Resolved: {"a.example.com": ["2a00:1:2:3::1"], "b.example.com": ["2a00:9:9:9::1"]}, Networks: {"a.example.com": {"2a00:1:2:3::1": "2a00:1:2:3::/64"}}}];
+console.log("PAGE " + P.renderTemplateSourcesTable(P.templatePageModel(tpl, [tpl], [], res), {}));`)
+	for _, want := range []string{`<div class="graceNote">&lt;b&gt;n&lt;/b&gt; · whole IPv6 network (/64)</div>`, `<div class="graceNote">IPv6: this address only</div>`, "2a00:1:2:3::/64"} {
+		if !strings.Contains(out, want) {
 			t.Errorf("lacks %q:\n%s", want, out)
 		}
 	}

@@ -116,6 +116,9 @@ func (f ExportFile) Sanitise(unroutable *UnroutableSet) (out ExportFile, skipped
 					shortened = append(shortened, fq)
 				}
 				set.FQDNs = append(set.FQDNs, FQDNEntry{Name: fq, Note: note, IPv6Network: e.IPv6Network})
+			} else if e.IPv6Network {
+				// Named twice: joined, as Flatten does with a config's.
+				set.FQDNs[fqdnIndex(set.FQDNs, fq)].IPv6Network = true
 			}
 		}
 		for _, p := range providers {

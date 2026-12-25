@@ -35,7 +35,7 @@ func stored(c *fakeClient, rule string) []string {
 func wantStored(t *testing.T, c *fakeClient, want ...string) {
 	t.Helper()
 	sort.Strings(want)
-	if got := stored(c, "r1"); !reflect.DeepEqual(got, want) {
+	if got := stored(c, "r1"); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("whitelist = %v, want %v", got, want)
 	}
 }
@@ -294,6 +294,13 @@ func TestIPv6NetworkEndpoint(t *testing.T) {
 	if got := a.Store.Snapshot().Rules[0].FQDNs; !reflect.DeepEqual(got, want) {
 		t.Errorf("stored %+v, want %+v", got, want)
 	}
+	if got := post(a.Store.Revision(), "router.example.com", "0"); got != http.StatusOK {
+		t.Fatalf("turning it off = %d", got)
+	}
+	want[0].IPv6Network = false
+	if got := a.Store.Snapshot().Rules[0].FQDNs; !reflect.DeepEqual(got, want) {
+		t.Errorf("stored %+v, want %+v", got, want)
+	}
 }
 
 // What the preview announces is what the next cycle does, with DNS answering
@@ -338,5 +345,250 @@ func TestPreviewOfTheIPv6NetworkMatchesTheCycle(t *testing.T) {
 				t.Fatalf("seed %d, %s\npreview +%v -%v\ncycle   +%v -%v\nholds %v", seed, log, added, removed, results[0].Added, results[0].Removed, stored(client, "r1"))
 			}
 		}
+	}
+}
+
+// The /64 around a translated IPv4 address, a link-local one or a Teredo one
+// is nobody's site: the address alone is let in.
+func TestIPv6NetworkIsOnlyASites(t *testing.T) {
+	for addr, want := range map[string]string{
+		"2a00:1:2:3::1":            "2a00:1:2:3::/64",
+		"fd12:3456:789a:1::1":      "fd12:3456:789a:1::/64",
+		"64:ff9b::c000:907":        "64:ff9b::c000:907/128",
+		"64:ff9b:1::c000:907":      "64:ff9b:1::c000:907/128",
+		"fe80::21c:42ff:fe00:8":    "fe80::21c:42ff:fe00:8/128",
+		"ff02::1":                  "ff02::1/128",
+		"2001:0:4136:e378:8000::1": "2001:0:4136:e378:8000::1/128",
+		"2001:4860:4860::8888":     "2001:4860:4860::/64",
+	} {
+		r, client, res := netReconciler(t)
+		res.m["router.example.com"] = []string{addr}
+		got := r.Rule(netRule(true))
+		wantStored(t, client, want)
+		if alone := strings.HasSuffix(want, "/128"); alone != (len(got.Notes) == 1 && strings.Contains(got.Notes[0], "is not the network of one site")) {
+			t.Errorf("%s: notes = %v", addr, got.Notes)
+		}
+	}
+}
+
+// Switching the form keeps the old entry until the new one is in place, also
+// while DNS fails.
+func TestIPv6NetworkSwitchKeepsTheOldFormWhenTheAddFails(t *testing.T) {
+	forms := map[bool]string{false: routerV6 + "/128", true: routerNet}
+	for _, on := range []bool{false, true} {
+		for _, failing := range []bool{false, true} {
+			if on && failing {
+				continue // turning it on adds nothing while DNS fails
+			}
+			r, client, res := netReconciler(t)
+			res.m["router.example.com"] = []string{routerV6}
+			r.Rule(netRule(!on))
+			res.fail["router.example.com"] = failing
+			client.addErr = fmt.Errorf("zoraxy: 502")
+			for i := 0; i < 2; i++ {
+				if got := r.Rule(netRule(on)); len(got.Removed) != 0 || len(got.Errors) == 0 {
+					t.Errorf("on %v, failing %v: removed %v, errors %v", on, failing, got.Removed, got.Errors)
+				}
+				wantStored(t, client, forms[!on])
+			}
+			client.addErr = nil
+			r.Rule(netRule(on))
+			wantStored(t, client, forms[on])
+		}
+	}
+	// An address that moved elsewhere is no other form: the old network goes.
+	r, client, res := netReconciler(t)
+	res.m["router.example.com"] = []string{routerV6}
+	r.Rule(netRule(true))
+	res.m["router.example.com"] = []string{"2a00:9:9:9::1"}
+	client.addErr = fmt.Errorf("zoraxy: 502")
+	r.Rule(netRule(true))
+	wantStored(t, client)
+}
+
+// Two names of one site share the network, which is marked for one of them.
+// Whatever is switched off or removed while DNS fails, the other keeps its own
+// address; a name that never had the network gains nothing from it.
+func TestIPv6NetworkSharedUnderGrace(t *testing.T) {
+	const a, b, c = "2a00:1:2:3::a", "2a00:1:2:3::b", "2a00:1:2:3::c"
+	rule := func(static bool, names ...FQDNEntry) RuleConfig {
+		rc := RuleConfig{RuleID: "r1", FQDNs: names}
+		if static {
+			rc.Static = []StaticEntry{{CIDR: routerNet}}
+		}
+		return rc
+	}
+	name := func(n string, on bool) FQDNEntry { return FQDNEntry{Name: n + ".example.com", IPv6Network: on} }
+	setup := func(static bool) (*Reconciler, *fakeClient) {
+		r, client, res := netReconciler(t)
+		for n, ip := range map[string]string{"a": a, "b": b, "c": c} {
+			res.m[n+".example.com"] = []string{ip}
+		}
+		if static {
+			r.Rule(rule(true)) // the static first: the network is marked for it
+		}
+		r.Rule(rule(static, name("a", true), name("b", true)))
+		r.Resolver.Resolve("c.example.com")
+		r.lastResolved["c.example.com"] = []string{c + "/128"} // known from another rule
+		for _, n := range []string{"a", "b", "c"} {
+			res.fail[n+".example.com"] = true
+		}
+		return r, client
+	}
+
+	r, client := setup(false)
+	r.Rule(rule(false, name("a", false), name("b", true)))
+	wantStored(t, client, a+"/128", routerNet)
+	r.Rule(rule(false, name("a", false), name("b", false)))
+	wantStored(t, client, a+"/128", b+"/128")
+
+	r, client = setup(false)
+	r.Rule(rule(false, name("a", true), name("b", false)))
+	r.Rule(rule(false, name("b", false)))
+	wantStored(t, client, b+"/128")
+
+	r, client = setup(true)
+	r.Rule(rule(false, name("a", false), name("b", true)))
+	wantStored(t, client, a+"/128", routerNet)
+
+	r, client = setup(true)
+	r.Rule(rule(true, name("a", true), name("c", false)))
+	wantStored(t, client, routerNet)
+}
+
+// While DNS fails after a restart, an address marked for the name is its only
+// record: a network brought by another source does not replace it.
+func TestIPv6NetworkOfAnotherSourceDoesNotReplaceTheMarkedAddress(t *testing.T) {
+	r, client, res := netReconciler(t)
+	res.m["router.example.com"] = []string{routerV6}
+	r.Rule(netRule(false))
+	r = NewReconciler(client, res, time.Hour)
+	r.Logf = nil
+	res.fail["router.example.com"] = true
+	with := netRule(true)
+	with.Static = []StaticEntry{{CIDR: routerNet}}
+	r.Rule(with)
+	wantStored(t, client, routerV6+"/128", routerNet)
+	r.Rule(netRule(true))
+	wantStored(t, client, routerV6+"/128")
+}
+
+// The network's marker follows the source that wants it, as an address's does.
+func TestIPv6NetworkIsRelabelled(t *testing.T) {
+	r, client, _ := netReconciler(t)
+	with := netRule(true)
+	with.Static = []StaticEntry{{CIDR: routerNet}}
+	r.Rule(with)
+	owner := func() string {
+		for _, e := range client.entries["r1"] {
+			if e.IP == routerNet {
+				o, _, _ := parseMarker(e.Comment)
+				return o
+			}
+		}
+		return ""
+	}
+	if owner() != "router.example.com" {
+		t.Fatalf("marked for %q", owner())
+	}
+	with.FQDNs[0].IPv6Network = false
+	if got := r.Rule(with); !reflect.DeepEqual(got.Relabelled, []string{routerNet}) || owner() != ReservedOwner {
+		t.Errorf("relabelled %v, marked for %q", got.Relabelled, owner())
+	}
+	with.FQDNs[0].IPv6Network, with.Static = true, nil
+	if got := r.Rule(with); !reflect.DeepEqual(got.Relabelled, []string{routerNet}) || owner() != "router.example.com" {
+		t.Errorf("relabelled %v, marked for %q", got.Relabelled, owner())
+	}
+}
+
+// A list written by hand can name an FQDN twice: one switch, all its entries.
+func TestIPv6NetworkOfANameWrittenTwice(t *testing.T) {
+	twice := []FQDNEntry{{Name: "router.example.com", Note: "home"}, {Name: "router.example.com", IPv6Network: true}}
+	cfg := &Config{Schema: CurrentSchema, Rules: []RuleConfig{{RuleID: "r1", FQDNs: cloneFQDNs(twice)}}}
+	if err := OpSetIPv6Network(Target{Rule: "r1"}, "router.example.com", false)(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if eff, _, _ := Flatten(cfg, cfg.Rules[0]); eff.FQDNs[0].IPv6Network {
+		t.Error("still on after it was turned off")
+	}
+	file, err := ParseImport([]byte(`{"format":"fqdn-whitelist-sync-export","version":1,"scope":"all","templates":[],
+		"rules":[{"rule_id":"r1","fqdns":[{"name":"router.example.com","note":"home"},{"name":"router.example.com","ipv6_network":true}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean, _, _ := file.Sanitise(nil)
+	if got := clean.Rules[0].FQDNs; !reflect.DeepEqual(got, []FQDNEntry{{Name: "router.example.com", Note: "home", IPv6Network: true}}) {
+		t.Errorf("imported %+v", got)
+	}
+}
+
+type clientEntries struct{ *fakeClient }
+
+func (clientEntries) ListWhitelistCountry(string) ([]WhitelistEntry, error) { return nil, nil }
+
+// What the addresses gained and lost do not say, the report does.
+func TestPreviewReportsTheIPv6Network(t *testing.T) {
+	const name, tpl = "router.example.com", "t_aaaaaaaaaa"
+	run := func(cfg string, unroutable []string, ips []string, fail bool, tg Target, on bool) *NetworkReport {
+		t.Helper()
+		s := loadStore(t, cfg)
+		r, client, res := netReconciler(t, unroutable...)
+		res.m[name] = ips
+		r.All(s.Snapshot(), false)
+		res.fail[name] = fail
+		results := r.All(s.Snapshot(), false)
+		p, err := s.PreviewIPv6Network(tg, name, on, results, client.ListWhitelistIP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain, err := s.Preview(OpSetIPv6Network(tg, name, on), results, client.ListWhitelistIP)
+		if err != nil || !reflect.DeepEqual(plain.Rules, p.Rules) || plain.Revision != p.Revision || plain.IPv6Network != nil {
+			t.Errorf("the change itself is previewed differently: %+v, %+v, %v", plain, p, err)
+		}
+		// And the panel gets it.
+		a := &APIServer{Store: s, Status: &StatusStore{}, Entries: clientEntries{client}}
+		a.Status.Set(results, time.Now())
+		w := postForm(a, a.handlePreview, url.Values{"op": {"ipv6_network"}, "rule_id": {tg.Rule}, "template_id": {tg.Template},
+			"value": {name}, "on": {map[bool]string{true: "1", false: "0"}[on]}})
+		var sent Preview
+		if err := json.Unmarshal(w.Body.Bytes(), &sent); err != nil || !reflect.DeepEqual(sent.IPv6Network, p.IPv6Network) {
+			t.Errorf("api/preview = %d %s", w.Code, w.Body)
+		}
+		return p.IPv6Network
+	}
+	both := `{"schema":4,"unroutable_cidrs":[],"templates":[{"id":"` + tpl + `","name":"Sites","fqdns":[{"name":"` + name + `","ipv6_network":true}]}],
+		"rules":[{"rule_id":"r1","templates":["` + tpl + `"],"fqdns":[{"name":"` + name + `","ipv6_network":true}]},{"rule_id":"r2","templates":["` + tpl + `"]},{"rule_id":"r3"}]}`
+	one := `{"schema":4,"unroutable_cidrs":["2a00:1:2:3::bad/128"],"rules":[{"rule_id":"r1","fqdns":[{"name":"` + name + `"}]}]}`
+	bad := []string{"2a00:1:2:3::bad/128"}
+	for what, c := range map[string]struct{ got, want *NetworkReport }{
+		"kept by the template": {run(both, nil, []string{routerV6}, false, Target{Rule: "r1"}, false),
+			&NetworkReport{Rules: []string{"r1"}, Kept: []string{"r1"}, Refused: []string{}}},
+		"kept on one rule of two": {run(both, nil, []string{routerV6}, false, Target{Template: tpl}, false),
+			&NetworkReport{Rules: []string{"r1", "r2"}, Kept: []string{"r1"}, Refused: []string{}}},
+		"refused": {run(one, bad, []string{routerV4, routerV6}, false, Target{Rule: "r1"}, true),
+			&NetworkReport{Rules: []string{"r1"}, Kept: []string{}, Refused: []string{routerV6}}},
+		"one refused, one allowed": {run(one, bad, []string{routerV6, "2a00:9:9:9::1"}, false, Target{Rule: "r1"}, true),
+			&NetworkReport{Rules: []string{"r1"}, Kept: []string{}, Refused: []string{routerV6}, Allowed: true}},
+		"DNS failing": {run(one, nil, []string{"2a00:9:9:9::1"}, true, Target{Rule: "r1"}, true),
+			&NetworkReport{Rules: []string{"r1"}, Kept: []string{}, Refused: []string{}, Allowed: true, Failing: true}},
+	} {
+		if !reflect.DeepEqual(c.got, c.want) {
+			t.Errorf("%s: %+v, want %+v", what, c.got, c.want)
+		}
+	}
+}
+
+// After a restart with DNS failing, a preview knows a network only by its
+// marker: turned off it goes, kept on it stays.
+func TestPreviewOfANetworkKnownByItsMarkerAlone(t *testing.T) {
+	s := loadStore(t, `{"schema":4,"unroutable_cidrs":[],"rules":[{"rule_id":"r1","fqdns":[{"name":"router.example.com","ipv6_network":true}]}]}`)
+	_, client, _ := netReconciler(t)
+	client.AddWhitelistIP("r1", routerNet, "fqdn-sync:router.example.com")
+	p, err := s.Preview(OpSetIPv6Network(Target{Rule: "r1"}, "router.example.com", false), nil, client.ListWhitelistIP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Rules) != 1 || len(p.Rules[0].Added) != 0 || !reflect.DeepEqual(p.Rules[0].Removed, []string{routerNet}) || len(p.Rules[0].Unpredictable) != 1 {
+		t.Errorf("preview = %+v", p.Rules)
 	}
 }

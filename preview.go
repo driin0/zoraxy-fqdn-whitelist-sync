@@ -173,6 +173,8 @@ type Preview struct {
 	FileHash   string        `json:"file_hash,omitempty"`
 	ParamsHash string        `json:"params_hash,omitempty"`
 	Forget     *ForgetReport `json:"forget,omitempty"`
+	// IPv6Network is set on the preview of an ipv6_network change only.
+	IPv6Network *NetworkReport `json:"ipv6_network,omitempty"`
 }
 
 // errRuleGone is what Preview's list answers for a rule Zoraxy no longer has.
@@ -193,6 +195,13 @@ var errRuleGone = errors.New("the access rule is not in Zoraxy any more")
 // Zoraxy can match holds yet; Removed is the owned entries the change makes
 // removable, including those a lifted freeze was holding.
 func (s *ConfigStore) Preview(op Op, results []ReconcileResult, list func(ruleID string) ([]WhitelistEntry, error)) (Preview, error) {
+	return s.previewWith(op, results, list, nil)
+}
+
+// previewWith is Preview, with inspect (when given) called on the config after
+// the change, the last results and its never-authorise list.
+func (s *ConfigStore) previewWith(op Op, results []ReconcileResult, list func(ruleID string) ([]WhitelistEntry, error),
+	inspect func(after *Config, last lastSeen, u *UnroutableSet)) (Preview, error) {
 	s.mu.RLock()
 	if s.cfg.TooNew() {
 		s.mu.RUnlock()
@@ -216,6 +225,9 @@ func (s *ConfigStore) Preview(op Op, results []ReconcileResult, list func(ruleID
 	}
 	unroutableChanged := strings.Join(before.UnroutableCIDRs, ",") != strings.Join(after.UnroutableCIDRs, ",")
 	last := lastSeenFrom(results, s.now())
+	if inspect != nil {
+		inspect(after, last, uAfter)
+	}
 	graceChanged := before.GraceSeconds != after.GraceSeconds
 	resolversChanged := strings.Join(before.DNSServers, ",") != strings.Join(after.DNSServers, ",")
 
@@ -432,6 +444,10 @@ func (l lastSeen) predict(eff RuleConfig, z listed, u *UnroutableSet, frozen boo
 		}
 		owned := func(c string) bool { return len(z.owned[c]) > 0 }
 		marked := func(c string) bool { return containsString(z.ownedBy[fqdn], c) }
+		var via map[string]string
+		if own := l.own[eff.RuleID]; own != nil {
+			via = own.Networks[fqdn]
+		}
 		ips, ok, graced := l.resolution(eff.RuleID, fqdn, covered[fqdn])
 		if !ok {
 			// No answer independent of this rule's entries: what the cycle
@@ -458,7 +474,7 @@ func (l lastSeen) predict(eff RuleConfig, z listed, u *UnroutableSet, frozen boo
 				continue
 			}
 			if held {
-				form, keeps := keptForm(entry, e.IPv6Network, u, owned, marked)
+				form, keeps := keptForm(entry, e.IPv6Network, u, owned, marked, via)
 				if !keeps {
 					continue
 				}

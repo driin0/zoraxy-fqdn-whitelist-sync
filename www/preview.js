@@ -81,8 +81,15 @@ function sameClause(p, o) {
     const removing = REMOVING_OPS.indexOf(o.op) >= 0;
     const many = (o.count || 1) > 1;
     // The name may have no IPv6 address now, or another source may already
-    // want the same: either way it shows when an address changes.
-    if (o.op === "ipv6_network") return "It applies to every IPv6 address the name resolves to from now on.";
+    // want the same: either way it shows when an address changes. Where the
+    // option changes nothing at all, the dialog's text says why.
+    if (o.op === "ipv6_network") {
+        const n = (p && p.ipv6_network) || {};
+        const kept = (n.kept || []).length;
+        if (kept > 0 && kept === (n.rules || []).length) return "";
+        if ((n.refused || []).length > 0 && !n.allowed) return "";
+        return "It applies to every IPv6 address the name resolves to from now on.";
+    }
     if (rules.length === 0) {
         // The preview lists only the rules whose sources change: a change on
         // a rule (o.ownerRuleName) that lists none leaves that rule as it is.
