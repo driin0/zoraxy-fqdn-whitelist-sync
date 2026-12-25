@@ -90,18 +90,17 @@ func wantedForm(entry string, network bool, u *UnroutableSet) (form, refused str
 // keptForm is the form in which grace keeps entry, an address the FQDN last
 // resolved to, or an entry whose marker names it when no address is known.
 // Grace authorises nothing that was not authorised already:
-//   - the form wanted now, when the plugin owns it;
-//   - the address alone, when only that is owned (the option was just turned
-//     on), or when the address is marked for this FQDN and the network for
-//     another source: the address is then the FQDN's only record, and the
-//     network goes with the other source;
+//   - the network, when the FQDN held it until now: it is marked for it, or
+//     for another source it shared the network with (via);
+//   - the address alone, when that is owned and the network is not the
+//     FQDN's (the option was just turned on, or the network is there for
+//     another source and goes with it);
 //   - the address inside a network the FQDN held until now (the option was
-//     just turned off): one marked for it, or for another source it shared
-//     the network with (via).
+//     just turned off).
 //
 // owned and marked answer for this rule's whitelist: owned by the plugin, and
 // marked for this FQDN. via is the FQDN's part of the rule's last
-// ReconcileResult.Networks.
+// ReconcileResult.via.
 func keptForm(entry string, network bool, u *UnroutableSet, owned, marked func(string) bool, via map[string]string) (string, bool) {
 	if !isSingleAddress(entry) {
 		// A network known from its marker alone: which address in it was the
@@ -109,7 +108,7 @@ func keptForm(entry string, network bool, u *UnroutableSet, owned, marked func(s
 		return entry, network && owned(entry)
 	}
 	form, _ := wantedForm(entry, network, u)
-	if owned(form) && (marked(form) || !marked(entry)) {
+	if form != entry && owned(form) && (marked(form) || heldVia(via, entry)) {
 		return form, true
 	}
 	if owned(entry) {
@@ -168,8 +167,8 @@ func OpSetIPv6Network(t Target, fqdn string, on bool) Op {
 // where the same FQDN has it from another source, so its network stays.
 // Refused are the addresses whose network is not authorised (networkRefusal),
 // and Allowed says that some address has one that is. Failing says that some
-// of those rules hold the FQDN through its grace window: nothing is widened
-// until it resolves.
+// of those rules hold the FQDN through its grace window with no IPv6 answer:
+// nothing is widened until it resolves.
 type NetworkReport struct {
 	Rules   []string `json:"rules"`
 	Kept    []string `json:"kept"`
@@ -196,10 +195,15 @@ func (s *ConfigStore) PreviewIPv6Network(t Target, fqdn string, on bool, results
 				continue
 			}
 			ips, _, graced := last.resolution(rule.RuleID, fqdn, true)
-			n.Failing = n.Failing || graced
+			answered := false // over IPv6, while the IPv4 lookup may be failing
 			for _, ip := range ips {
 				entry := toCIDR(ip)
-				if _, v6 := networkOf(entry); !v6 || ownedAddressIsUnroutable(u, entry) {
+				if _, v6 := networkOf(entry); !v6 {
+					continue
+				}
+				held, _ := last.graceOf(rule.RuleID, fqdn, entry)
+				answered = answered || !held
+				if ownedAddressIsUnroutable(u, entry) {
 					continue
 				}
 				if networkRefusal(entry, u) != "" {
@@ -208,6 +212,7 @@ func (s *ConfigStore) PreviewIPv6Network(t Target, fqdn string, on bool, results
 					n.Allowed = true
 				}
 			}
+			n.Failing = n.Failing || graced && !answered
 		}
 		n.Refused = append(n.Refused, sortedKeys(refused)...)
 	})

@@ -35,7 +35,8 @@ type fakeClient struct {
 	added   []string
 	removed []string
 	listErr error
-	addErr  error // injected: makes every AddWhitelistIP fail
+	addErr  error           // injected: makes every AddWhitelistIP fail
+	refused map[string]bool // injected: makes AddWhitelistIP fail for these keys
 }
 
 func (c *fakeClient) ListWhitelistIP(ruleID string) ([]WhitelistEntry, error) {
@@ -52,6 +53,9 @@ func (c *fakeClient) AddWhitelistIP(ruleID, ip, comment string) error {
 	defer c.mu.Unlock()
 	if c.addErr != nil {
 		return c.addErr
+	}
+	if c.refused[ip] {
+		return fmt.Errorf("refused")
 	}
 	c.added = append(c.added, ip)
 	for i := range c.entries[ruleID] {

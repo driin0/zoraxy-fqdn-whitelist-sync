@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"maps"
 	"net"
 	"sort"
 	"strings"
@@ -68,6 +69,11 @@ type ReconcileResult struct {
 	// the panel can explain a freeze no static row accounts for, such as an
 	// unknown template. A string, so publishing by reference stays safe.
 	IncompleteReason string
+	// via is what the next cycle, and a preview of it, take for this one's
+	// Networks: those, plus the addresses switched out of their network whose
+	// own entry could not be added. They are still let in through the network,
+	// and a failing FQDN must not lose track of them.
+	via map[string]map[string]string
 	// wants is who wanted what on this cycle, for relabelTarget; unexported,
 	// so it stays out of the status JSON.
 	wants Wants
@@ -310,9 +316,9 @@ type Reconciler struct {
 	// entries present on the whitelist when the rule's last cycle ended. A
 	// rule with no entry here has not run yet, so nothing can be a restore.
 	ownedAtEnd map[string]map[string]bool
-	// networksAtEnd holds, per rule id, its last ReconcileResult.Networks:
-	// which addresses were let in through a network another source is the
-	// marker of. Shared with the published result, so only read.
+	// networksAtEnd holds, per rule id, its last ReconcileResult.via: which
+	// addresses were let in through a network another source may be the marker
+	// of. Shared with the published result, so only read.
 	networksAtEnd map[string]map[string]map[string]string
 	// restored is the per-rule log behind ReconcileResult.Restored, oldest
 	// first.
@@ -923,14 +929,18 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		if ownedAddressIsUnroutable(r.Unroutable, canonical) {
 			return false
 		}
-		owner, _, _ := parseMarker(canonicalComment[canonical])
-		for _, ip := range result.Resolved[owner] {
-			form, ok := result.Networks[owner][ip]
-			if !ok {
-				form = toCIDR(ip)
-			}
-			if otherForm(form, canonical) && !authorised[form] {
-				return true
+		// Any FQDN of the rule, not the marker's alone: a marker names the
+		// first source that wanted the entry, which may be the one that just
+		// left while another is being switched.
+		for fqdn, ips := range result.Resolved {
+			for _, ip := range ips {
+				form, ok := result.Networks[fqdn][ip]
+				if !ok {
+					form = toCIDR(ip)
+				}
+				if otherForm(form, canonical) && !authorised[form] {
+					return true
+				}
 			}
 		}
 		return false
@@ -1021,7 +1031,8 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		}
 	}
 	r.ownedAtEnd[rule.RuleID] = present
-	r.networksAtEnd[rule.RuleID] = result.Networks
+	result.via = viaAtEnd(result, r.networksAtEnd[rule.RuleID], authorised)
+	r.networksAtEnd[rule.RuleID] = result.via
 
 	sort.Strings(result.Added)
 	sort.Strings(result.Removed)
@@ -1154,6 +1165,29 @@ func lastKnown(a fqdnAnswer, e FQDNEntry, u *UnroutableSet, managed map[string]s
 		}
 	}
 	return last, forms
+}
+
+// viaAtEnd is ReconcileResult.via: res.Networks and, from previous (the via of
+// the cycle before), the addresses res still has whose own entry is not in
+// authorised. res.Networks is published, so it is copied and not written.
+func viaAtEnd(res ReconcileResult, previous map[string]map[string]string, authorised map[string]bool) map[string]map[string]string {
+	via := map[string]map[string]string{}
+	for fqdn, networks := range res.Networks {
+		via[fqdn] = maps.Clone(networks)
+	}
+	for fqdn, ips := range res.Resolved {
+		for _, ip := range ips {
+			entry := toCIDR(ip)
+			if _, in := res.Networks[fqdn][ip]; in || authorised[entry] || !heldVia(previous[fqdn], entry) {
+				continue
+			}
+			if via[fqdn] == nil {
+				via[fqdn] = map[string]string{}
+			}
+			via[fqdn][entry], _ = networkOf(entry)
+		}
+	}
+	return via
 }
 
 // familyClock keys failingSince for one address family of an FQDN.

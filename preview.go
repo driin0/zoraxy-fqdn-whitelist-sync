@@ -446,7 +446,7 @@ func (l lastSeen) predict(eff RuleConfig, z listed, u *UnroutableSet, frozen boo
 		marked := func(c string) bool { return containsString(z.ownedBy[fqdn], c) }
 		var via map[string]string
 		if own := l.own[eff.RuleID]; own != nil {
-			via = own.Networks[fqdn]
+			via = own.via[fqdn]
 		}
 		ips, ok, graced := l.resolution(eff.RuleID, fqdn, covered[fqdn])
 		if !ok {

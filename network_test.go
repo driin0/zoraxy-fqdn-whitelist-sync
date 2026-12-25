@@ -502,6 +502,164 @@ func TestIPv6NetworkIsRelabelled(t *testing.T) {
 }
 
 // A list written by hand can name an FQDN twice: one switch, all its entries.
+// The entry in place can be marked for another source of the rule than the one
+// being switched: one that leaves on the same cycle, or one whose state is
+// unknown, so the marker did not move. It stays until the new form is in.
+func TestIPv6NetworkSwitchKeepsAnEntryMarkedForAnotherSource(t *testing.T) {
+	const a, b = "2a00:1:2:3::a", "2a00:1:2:3::b"
+	name := func(n string, on bool) FQDNEntry { return FQDNEntry{Name: n + ".example.com", IPv6Network: on} }
+	rule := func(names ...FQDNEntry) RuleConfig { return RuleConfig{RuleID: "r1", FQDNs: names} }
+	for what, c := range map[string]struct {
+		next  RuleConfig
+		fails []string
+		mid   []string
+	}{
+		"its source removed":       {rule(name("b", false)), nil, []string{routerNet}},
+		"both switched off":        {rule(name("a", false), name("b", false)), nil, []string{routerNet, a + "/128"}},
+		"its source fails":         {rule(name("a", false), name("b", false)), []string{"a"}, []string{routerNet, a + "/128"}},
+		"the switched one fails":   {rule(name("a", false), name("b", false)), []string{"b"}, []string{routerNet, a + "/128"}},
+		"its source gone, failing": {rule(name("b", false)), []string{"b"}, []string{routerNet}},
+	} {
+		r, client, res := netReconciler(t)
+		res.m["a.example.com"], res.m["b.example.com"] = []string{a}, []string{b}
+		r.Rule(rule(name("a", true), name("b", true)))
+		for _, n := range c.fails {
+			res.fail[n+".example.com"] = true
+		}
+		client.refused = map[string]bool{b + "/128": true}
+		for i := 0; i < 3; i++ {
+			r.Rule(c.next)
+			if got := stored(client, "r1"); !reflect.DeepEqual(got, c.mid) {
+				t.Errorf("%s, cycle %d: whitelist = %v, want %v", what, i+1, got, c.mid)
+			}
+		}
+		client.refused = nil
+		r.Rule(c.next)
+		if got := stored(client, "r1"); !containsString(got, b+"/128") || containsString(got, routerNet) {
+			t.Errorf("%s: once the add works the whitelist = %v", what, got)
+		}
+	}
+
+	// Turned on: the address is still marked for a name that moved away over
+	// IPv6 while its IPv4 lookup fails.
+	r, client, _ := netReconciler(t)
+	res := familyResolver{"c.example.com": {routerV4, a}, "router.example.com": {a}}
+	r.Resolver = res
+	r.Rule(rule(name("c", false), name("router", false)))
+	res["c.example.com"] = []string{"2a00:9:9:9::1"} // and no IPv4 answer
+	r.Rule(rule(name("c", false), name("router", false)))
+	client.refused = map[string]bool{routerNet: true}
+	r.Rule(rule(name("c", false), name("router", true)))
+	wantStored(t, client, routerV4+"/32", "2a00:9:9:9::1/128", a+"/128")
+	client.refused = nil
+	r.Rule(rule(name("c", false), name("router", true)))
+	wantStored(t, client, routerV4+"/32", "2a00:9:9:9::1/128", routerNet)
+}
+
+// familyResolver answers each name with its addresses; a family with none is a
+// failed lookup when the other one has some.
+type familyResolver map[string][]string
+
+func (f familyResolver) Resolve(fqdn string) ([]string, error) {
+	ips := f[fqdn]
+	for _, family := range []string{familyIPv4, familyIPv6} {
+		if fqdn != "router.example.com" && len(entriesOfFamily(ips, family)) == 0 {
+			return ips, &PartialError{Family: family, Err: fmt.Errorf("timeout")}
+		}
+	}
+	return ips, nil
+}
+
+// The entry kept because the new one was refused may go with the source it is
+// marked for. While DNS fails the FQDN keeps its address through all of it, and
+// a preview knows it.
+func TestIPv6NetworkSharedIsRememberedAcrossAFailedAdd(t *testing.T) {
+	const b = "2a00:1:2:3::b"
+	for _, half := range []bool{false, true} {
+		s := loadStore(t, `{"schema":4,"unroutable_cidrs":[],"dns_failure_grace_seconds":3600,"rules":[{"rule_id":"r1","static":[{"cidr":"`+routerNet+`"}],"fqdns":[{"name":"b.example.com","ipv6_network":true}]}]}`)
+		r, client, _ := netReconciler(t)
+		client.AddWhitelistIP("r1", routerNet, MarkerPrefix+ReservedOwner)
+		res := familyResolver{"b.example.com": {routerV4, b}}
+		full := &fakeResolver{m: map[string][]string{"b.example.com": {b}}, fail: map[string]bool{}}
+		r.Resolver = full
+		if half {
+			r.Resolver = res
+		}
+		r.All(s.Snapshot(), false)
+		full.fail["b.example.com"], res["b.example.com"] = true, []string{routerV4}
+		client.refused = map[string]bool{b + "/128": true}
+		if err := s.Apply(OpSetIPv6Network(Target{Rule: "r1"}, "b.example.com", false), ""); err != nil {
+			t.Fatal(err)
+		}
+		r.All(s.Snapshot(), false)
+		results := r.All(s.Snapshot(), false)
+		if results[0].Grace["b.example.com"] == "" || containsString(stored(client, "r1"), b+"/128") {
+			t.Fatalf("half %v: grace %v, whitelist %v", half, results[0].Grace, stored(client, "r1"))
+		}
+		remove := OpRemoveSources(Target{Rule: "r1"}, SourceRefs{Statics: []string{routerNet}})
+		// Turned on again as the static goes, the network is the FQDN's.
+		p, err := s.Preview(func(next *Config) error {
+			if err := remove(next); err != nil {
+				return err
+			}
+			return OpSetIPv6Network(Target{Rule: "r1"}, "b.example.com", true)(next)
+		}, results, client.ListWhitelistIP)
+		if err != nil || len(p.Rules) != 1 || len(p.Rules[0].Removed) != 0 || !containsString(p.Rules[0].HeldByGrace, routerNet) {
+			t.Errorf("half %v: previewed %+v, %v", half, p.Rules, err)
+		}
+		if err := s.Apply(remove, ""); err != nil {
+			t.Fatal(err)
+		}
+		client.refused = nil
+		if got := r.All(s.Snapshot(), false)[0]; !reflect.DeepEqual(got.Added, []string{b + "/128"}) {
+			t.Errorf("half %v: added %v", half, got.Added)
+		}
+	}
+}
+
+// Turned on while DNS fails, the option takes over no network another source
+// brought: it goes with that source, as with the option off.
+func TestIPv6NetworkTurnedOnUnderGraceTakesOverNoNetwork(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		for _, on := range []bool{false, true} {
+			r, client, res := netReconciler(t)
+			res.m["router.example.com"] = []string{routerV6}
+			want := []string{routerV6 + "/128"}
+			if manual {
+				client.AddWhitelistIP("r1", routerV6+"/128", "by hand")
+			} else {
+				r.lastResolved["router.example.com"] = []string{routerV6 + "/128"} // known from another rule
+				want = nil
+			}
+			with := netRule(false)
+			with.Static = []StaticEntry{{CIDR: routerNet}}
+			if manual {
+				r.Rule(with)
+			} else {
+				r.Rule(RuleConfig{RuleID: "r1", Static: with.Static})
+			}
+			res.fail["router.example.com"] = true
+			with.FQDNs[0].IPv6Network = on
+			r.Rule(with)
+			wantStored(t, client, append([]string{routerNet}, want...)...)
+			r.Rule(netRule(on))
+			wantStored(t, client, want...)
+		}
+	}
+}
+
+// A network that now overlaps unroutable_cidrs goes even if the address cannot
+// be added in its place.
+func TestIPv6NetworkTurnedUnroutableGoesThoughTheAddFails(t *testing.T) {
+	r, client, res := netReconciler(t)
+	res.m["router.example.com"] = []string{routerV6}
+	r.Rule(netRule(true))
+	r.Unroutable, _ = NewUnroutableSet([]string{"2a00:1:2:3::bad/128"})
+	client.addErr = fmt.Errorf("zoraxy: 502")
+	r.Rule(netRule(true))
+	wantStored(t, client)
+}
+
 func TestIPv6NetworkOfANameWrittenTwice(t *testing.T) {
 	twice := []FQDNEntry{{Name: "router.example.com", Note: "home"}, {Name: "router.example.com", IPv6Network: true}}
 	cfg := &Config{Schema: CurrentSchema, Rules: []RuleConfig{{RuleID: "r1", FQDNs: cloneFQDNs(twice)}}}
@@ -522,6 +680,37 @@ func TestIPv6NetworkOfANameWrittenTwice(t *testing.T) {
 	}
 }
 
+// Moved to a template, or removed because a template brings it, a name written
+// twice stays what the two entries made it.
+func TestMovesJoinANameWrittenTwice(t *testing.T) {
+	const tpl = "t_aaaaaaaaaa"
+	refs := SourceRefs{FQDNs: []string{"router.example.com"}}
+	config := func(inTemplate string) *Config {
+		cfg := &Config{Schema: CurrentSchema, Templates: []TemplateConfig{{ID: tpl, Name: "Sites"}},
+			Rules: []RuleConfig{{RuleID: "r1", Templates: []string{tpl}, FQDNs: []FQDNEntry{{Name: "router.example.com", Note: "home"}, {Name: "router.example.com", IPv6Network: true}}}}}
+		if inTemplate != "" {
+			cfg.Templates[0].FQDNs = []FQDNEntry{{Name: "router.example.com", Note: "home", IPv6Network: inTemplate == "on"}}
+		}
+		return cfg
+	}
+	for _, move := range []bool{true, false} {
+		cfg := config("")
+		op, _ := OpSourcesToTemplate(Target{Rule: "r1"}, refs, tpl, "", move, &CopyReport{})
+		if err := op(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Templates[0].FQDNs; !reflect.DeepEqual(got, []FQDNEntry{{Name: "router.example.com", Note: "home", IPv6Network: true}}) {
+			t.Errorf("move %v: the template has %+v", move, got)
+		}
+	}
+	if same, _ := Duplicates(config("off"), Target{Rule: "r1"}, tpl); len(same) != 0 {
+		t.Errorf("duplicates %+v, and removing them would narrow the rule", same)
+	}
+	if same, _ := Duplicates(config("on"), Target{Rule: "r1"}, tpl); len(same) != 1 {
+		t.Errorf("duplicates %+v, want the name once", same)
+	}
+}
+
 type clientEntries struct{ *fakeClient }
 
 func (clientEntries) ListWhitelistCountry(string) ([]WhitelistEntry, error) { return nil, nil }
@@ -529,6 +718,7 @@ func (clientEntries) ListWhitelistCountry(string) ([]WhitelistEntry, error) { re
 // What the addresses gained and lost do not say, the report does.
 func TestPreviewReportsTheIPv6Network(t *testing.T) {
 	const name, tpl = "router.example.com", "t_aaaaaaaaaa"
+	var lookup Resolver // for the last cycle, when set
 	run := func(cfg string, unroutable []string, ips []string, fail bool, tg Target, on bool) *NetworkReport {
 		t.Helper()
 		s := loadStore(t, cfg)
@@ -536,6 +726,9 @@ func TestPreviewReportsTheIPv6Network(t *testing.T) {
 		res.m[name] = ips
 		r.All(s.Snapshot(), false)
 		res.fail[name] = fail
+		if lookup != nil {
+			r.Resolver = lookup
+		}
 		results := r.All(s.Snapshot(), false)
 		p, err := s.PreviewIPv6Network(tg, name, on, results, client.ListWhitelistIP)
 		if err != nil {
@@ -576,6 +769,44 @@ func TestPreviewReportsTheIPv6Network(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", what, c.got, c.want)
 		}
 	}
+
+	// One family failing: only IPv6 has a network to wait for. An address the
+	// never-authorise list covers is offline, not refused.
+	for what, c := range map[string]struct {
+		lookup halfAnswer
+		ips    []string
+		want   *NetworkReport
+	}{
+		"IPv4 failing":          {halfAnswer{familyIPv4, routerV6}, []string{routerV4, routerV6}, &NetworkReport{Allowed: true}},
+		"IPv4 failing, refused": {halfAnswer{familyIPv4, "2a00:1:2:3::2"}, []string{routerV4, "2a00:1:2:3::2"}, &NetworkReport{Refused: []string{"2a00:1:2:3::2"}}},
+		"IPv6 failing":          {halfAnswer{familyIPv6, routerV4}, []string{routerV4, routerV6}, &NetworkReport{Allowed: true, Failing: true}},
+	} {
+		lookup = c.lookup
+		c.want.Rules, c.want.Kept = []string{"r1"}, []string{}
+		if c.want.Refused == nil {
+			c.want.Refused = []string{}
+		}
+		var blocked []string
+		cfg := `{"schema":4,"unroutable_cidrs":[],"rules":[{"rule_id":"r1","fqdns":[{"name":"` + name + `"}]}]}`
+		if len(c.want.Refused) > 0 {
+			blocked, cfg = bad, one
+		}
+		if got := run(cfg, blocked, c.ips, false, Target{Rule: "r1"}, true); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %+v, want %+v", what, got, c.want)
+		}
+	}
+	lookup = nil
+	if got := run(one, bad, []string{"2a00:1:2:3::bad"}, false, Target{Rule: "r1"}, true); len(got.Refused) != 0 || got.Allowed {
+		t.Errorf("offline: %+v", got)
+	}
+}
+
+// halfAnswer is a lookup whose failing family got no answer, and the address
+// the other one gave.
+type halfAnswer struct{ failing, ip string }
+
+func (h halfAnswer) Resolve(string) ([]string, error) {
+	return []string{h.ip}, &PartialError{Family: h.failing, Err: fmt.Errorf("timeout")}
 }
 
 // After a restart with DNS failing, a preview knows a network only by its

@@ -61,7 +61,8 @@ func pickOwn(cfg *Config, owner Target, refs SourceRefs) (SourceSet, error) {
 	}
 	// Looked up by key: a selection of thousands is scanned once, not once per
 	// source.
-	fqdnAt := indexBy(own.FQDNs, fqdnKey)
+	fqdns := joinFQDNs(own.FQDNs)
+	fqdnAt := indexBy(fqdns, fqdnKey)
 	staticAt := indexBy(own.Static, func(e StaticEntry) string { return staticKey(e.CIDR) })
 	var out SourceSet
 	picked := map[string]bool{}
@@ -72,7 +73,7 @@ func pickOwn(cfg *Config, owner Target, refs SourceRefs) (SourceSet, error) {
 		}
 		if !picked["fqdn:"+f] {
 			picked["fqdn:"+f] = true
-			out.FQDNs = append(out.FQDNs, own.FQDNs[i])
+			out.FQDNs = append(out.FQDNs, fqdns[i])
 		}
 	}
 	for _, p := range refs.Providers {
@@ -98,6 +99,22 @@ func pickOwn(cfg *Config, owner Target, refs SourceRefs) (SourceSet, error) {
 }
 
 func fqdnKey(e FQDNEntry) string { return e.Name }
+
+// joinFQDNs is list with each name once, as Flatten has it: a list written by
+// hand can hold a name twice, and one entry with IPv6Network is enough.
+func joinFQDNs(list []FQDNEntry) []FQDNEntry {
+	out := make([]FQDNEntry, 0, len(list))
+	joined := make(map[string]int, len(list))
+	for _, e := range list {
+		if i, ok := joined[e.Name]; ok {
+			out[i].IPv6Network = out[i].IPv6Network || e.IPv6Network
+			continue
+		}
+		joined[e.Name] = len(out)
+		out = append(out, e)
+	}
+	return out
+}
 
 // indexBy maps each entry's key to where list first holds it.
 func indexBy[T any](list []T, key func(T) string) map[string]int {
@@ -256,7 +273,7 @@ func Duplicates(cfg *Config, owner Target, id string) (same []SourceRef, noteDif
 		statics[staticOriginKey(e.CIDR)] = e.Note
 	}
 	fqdnAt := indexBy(brought.FQDNs, fqdnKey)
-	for _, f := range own.FQDNs {
+	for _, f := range joinFQDNs(own.FQDNs) {
 		i, ok := fqdnAt[f.Name]
 		if !ok || (f.IPv6Network && !brought.FQDNs[i].IPv6Network) {
 			continue
