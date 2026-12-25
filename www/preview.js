@@ -32,6 +32,7 @@ const PENDING_TEXT = "already due, not caused by this change — the next cycle 
 // is, it is because another source still wants the addresses.
 const REMOVING_OPS = ["sources_remove", "source_remove", "detach", "absorb", "template_delete"];
 
+const prevRemark = f => ((typeof module !== "undefined" && module.exports) ? require("./html.js").fqdnRemark : fqdnRemark)(f);
 const prevPlural = (n, one, many) => ((typeof module !== "undefined" && module.exports) ? require("./html.js").plural : plural)(n, one, many);
 
 // --- the outcome --------------------------------------------------------------
@@ -79,6 +80,9 @@ function sameClause(p, o) {
     const rules = (p && p.rules) || [];
     const removing = REMOVING_OPS.indexOf(o.op) >= 0;
     const many = (o.count || 1) > 1;
+    // The name may have no IPv6 address now, or another source may already
+    // want the same: either way it shows when an address changes.
+    if (o.op === "ipv6_network") return "It applies to every IPv6 address the name resolves to from now on.";
     if (rules.length === 0) {
         // The preview lists only the rules whose sources change: a change on
         // a rule (o.ownerRuleName) that lists none leaves that rule as it is.
@@ -300,7 +304,7 @@ function copySetItems(set, opts) {
     const o = opts || {};
     const name = (fn, id) => (fn && fn(id)) || id;
     return (s.templates || []).map(id => ({ kind: "Template", text: name(o.templateName, id), note: "" }))
-        .concat((s.fqdns || []).map(f => ({ kind: "FQDN", text: f.name, note: f.note || "" })))
+        .concat((s.fqdns || []).map(f => ({ kind: "FQDN", text: f.name, note: prevRemark(f) })))
         .concat((s.providers || []).map(id => ({ kind: "Provider", text: name(o.providerName, id), note: "" })))
         .concat((s.static || []).map(st => ({ kind: "Static", text: st.cidr, note: st.note || "" })));
 }
@@ -512,7 +516,7 @@ function renderForget(p, opts) {
     const f = (p && p.forget) || {};
     const name = (fn, id) => (fn && fn(id)) || id;
     const groups = [
-        [f.fqdns || [], "FQDN", "FQDNs", f => f.name + (f.note ? " · " + f.note : "")],
+        [f.fqdns || [], "FQDN", "FQDNs", f => [f.name, prevRemark(f)].filter(t => t).join(" · ")],
         [f.providers || [], "provider", "providers", v => name(o.providerName, v)],
         [f.static || [], "static", "statics", s => s.cidr + (s.note ? " · " + s.note : "")],
         [f.templates || [], "template detached", "templates detached", v => name(o.templateName, v)],

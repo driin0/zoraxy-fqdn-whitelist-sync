@@ -425,10 +425,13 @@ type prediction struct {
 func (l lastSeen) predict(eff RuleConfig, z listed, u *UnroutableSet, frozen bool, covered map[string]bool) prediction {
 	p := prediction{desired: map[string]bool{}, statics: map[string]bool{}, graced: map[string]bool{}, frozen: frozen}
 	fromOthers := map[string]bool{} // desired forms some source wants outside grace
-	for _, fqdn := range fqdnNames(eff.FQDNs) {
+	for _, e := range eff.FQDNs {
+		fqdn := e.Name
 		if isReservedFQDN(fqdn) {
 			continue
 		}
+		owned := func(c string) bool { return len(z.owned[c]) > 0 }
+		marked := func(c string) bool { return containsString(z.ownedBy[fqdn], c) }
 		ips, ok, graced := l.resolution(eff.RuleID, fqdn, covered[fqdn])
 		if !ok {
 			// No answer independent of this rule's entries: what the cycle
@@ -453,6 +456,19 @@ func (l lastSeen) predict(eff RuleConfig, z listed, u *UnroutableSet, frozen boo
 			}
 			if over {
 				continue
+			}
+			if held {
+				form, keeps := keptForm(entry, e.IPv6Network, u, owned, marked)
+				if !keeps {
+					continue
+				}
+				entry = form
+			} else if !e.IPv6Network && !isSingleAddress(entry) {
+				// Known from the marker of a network alone: which address in
+				// it the FQDN has is for the next cycle to say.
+				continue
+			} else {
+				entry, _ = wantedForm(entry, e.IPv6Network, u)
 			}
 			p.desired[entry] = true
 			if held {
@@ -588,9 +604,21 @@ func ruleOf(cfg *Config, id string) RuleConfig {
 // whatever their order or where they come from. A note is not a
 // source: it never reaches Zoraxy.
 func sameSources(a, b RuleConfig) bool {
-	return sameSet(fqdnNames(a.FQDNs), fqdnNames(b.FQDNs)) &&
+	return sameSet(fqdnKeys(a.FQDNs), fqdnKeys(b.FQDNs)) &&
 		sameSet(a.Providers, b.Providers) &&
 		sameSet(staticKeys(a.Static), staticKeys(b.Static))
+}
+
+func fqdnKeys(fqdns []FQDNEntry) []string {
+	keys := make([]string, 0, len(fqdns))
+	for _, e := range fqdns {
+		key := e.Name
+		if e.IPv6Network {
+			key += "\x00network"
+		}
+		keys = append(keys, key)
+	}
+	return keys
 }
 
 func staticKeys(statics []StaticEntry) []string {

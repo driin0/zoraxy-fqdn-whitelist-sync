@@ -2544,7 +2544,7 @@ picks.forEach(p => console.log("pick " + p + " " + JSON.stringify(S.rowMenuPick(
 	// Remove and Detach ask in the dialog (TestRowMenuConfirmationsAreDialogs);
 	// a single Remove goes through the multi-row removal, previewed.
 	for _, want := range []string{
-		"fqdn=add_to_template,move_to_template,edit_note,remove", "provider=add_to_template,move_to_template,remove",
+		"fqdn=add_to_template,move_to_template,edit_note,ipv6_network_on,remove", "provider=add_to_template,move_to_template,remove",
 		"static=add_to_template,move_to_template,edit_note,remove", "template=open,detach,unpack", "missing=detach",
 		`pick remove {"dialog":"remove"}`, `pick detach {"dialog":"detach"}`, `pick open {"run":"open"}`,
 		`pick confirm {"close":true}`, `pick bogus {"close":true}`,
@@ -6264,7 +6264,7 @@ const html = S.renderSourcesTable(S.sourcesTableModel(cfg, null, templates, [], 
 const rows = html.split("<tr ").filter(r => r.indexOf("srcChild") >= 0);
 console.log("childRows " + rows.length + " childMenus " + rows.filter(r => r.indexOf("rowMenu") >= 0).length);
 console.log("ownEdit " + (html.match(/data-value="edit_note"/g) || []).length);`)
-	for _, want := range []string{"fqdn=add_to_template,move_to_template,edit_note,remove", "provider=add_to_template,move_to_template,remove",
+	for _, want := range []string{"fqdn=add_to_template,move_to_template,edit_note,ipv6_network_on,remove", "provider=add_to_template,move_to_template,remove",
 		"static=add_to_template,move_to_template,edit_note,remove", "template=open,detach,unpack",
 		"templatePage=rename,export,unpack_all,delete", "label Edit note",
 		`pick {"run":"edit_note"}{"run":"edit_note"}`, "childMenus 0", "ownEdit 1"} {
@@ -7245,9 +7245,9 @@ console.log("table " + S.renderSourcesTable(model, {expandedTemplates: new Set([
 const lone = S.sourcesTableModel({rule_id: "q", fqdns: [{name:"own.example.com"}]}, null, templates, [], 0);
 console.log("lone " + S.renderSourcesTable(lone, {}));`)
 	for _, want := range []string{
-		"fqdn=add_to_template,move_to_template,edit_note,remove", "provider=add_to_template,move_to_template,remove",
+		"fqdn=add_to_template,move_to_template,edit_note,ipv6_network_on,remove", "provider=add_to_template,move_to_template,remove",
 		"static=add_to_template,move_to_template,edit_note,remove",
-		"nomove=add_to_template,move_to_template[no template to move into],edit_note,remove",
+		"nomove=add_to_template,move_to_template[no template to move into],edit_note,ipv6_network_on,remove",
 		"tpl=open,detach,unpack", "tplabs=open,detach,unpack,absorb", "missing=detach",
 		"dups 1 0",
 		`flags [["A",true,null],["B",false,null],["dup.example.com",false,true],["own.example.com",false,true]]`,
@@ -9913,7 +9913,7 @@ func TestLongNotesWrap(t *testing.T) {
 func TestRepeatedSourceIsOneRow(t *testing.T) {
 	out := runTemplatePageScript(t, `
 const src = {fqdns:[{name:"a.example.com", note:"first"}, {name:"a.example.com", note:"second"}],
-  static:[{cidr:"10.0.0.1/32", note:"one"}, {cidr:"10.0.0.1/32", note:"two"}]};
+  static:[{cidr:"10.0.0.1/32", note:"one"}, {cidr:"10.0.0.1/32", note:"later"}]};
 const cfg = Object.assign({rule_id:"r"}, src), tpl = Object.assign({id:"t", name:"T"}, src);
 const o = {noteEditing: "fqdn:a.example.com"};
 console.log("RULE " + S.renderSourcesTable(S.sourcesTableModel(cfg, null, [], []), o));
@@ -9922,7 +9922,7 @@ console.log("SEL " + S.sourceSelRows(cfg).length + " " + S.selectedSources(new S
 	for _, l := range []string{"RULE ", "PAGE "} {
 		h := lineWith(out, l)
 		if strings.Count(h, `class="noteInput"`) != 1 || strings.Count(h, "srcRow") != 2 || !strings.Contains(h, `value="first"`) ||
-			strings.Contains(h, "second") || strings.Contains(h, "two") {
+			strings.Contains(h, "second") || strings.Contains(h, "later") {
 			t.Errorf("%s: want one row per source, with the first note:\n%s", l, h)
 		}
 	}
@@ -10271,5 +10271,57 @@ console.log("legend " + N.renderDotLegend());`)
 	}
 	if !strings.Contains(lines["legend"], "sitemap icon navLocal") {
 		t.Error("the legend does not explain the network icon")
+	}
+}
+
+// An FQDN's row says how far it reaches over IPv6: a router's own address must
+// not be taken for the network behind it.
+func TestSourceRowsSayHowFarAnFQDNReachesOverIPv6(t *testing.T) {
+	out := runSourcesScript(t, `
+const res = {
+    Resolved: {"on.example.com": ["198.51.100.7", "2a00:1:2:3::1", "2a00:1:2:3::2"], "off.example.com": ["2a00:1:2:3::1"], "v4.example.com": ["198.51.100.8"], "else.example.com": ["2a00:1:2:3::1"]},
+    Networks: {"on.example.com": {"2a00:1:2:3::1": "2a00:1:2:3::/64", "2a00:1:2:3::2": "2a00:1:2:3::/64"}, "else.example.com": {"2a00:1:2:3::1": "2a00:1:2:3::/64"}},
+};
+const cfg = {fqdns: [{name:"on.example.com", note:"<b>Home</b>", ipv6_network:true}, {name:"off.example.com"}, {name:"v4.example.com"}, {name:"else.example.com"}]};
+const model = S.sourcesTableModel(cfg, res, [], []);
+console.log("shown " + model.rows.map(r => r.status.addrs.join(" ")).join(" | "));
+const html = S.renderSourcesTable(model, {});
+console.log("subs " + (html.match(/<div class="graceNote">[^]*?<\/div>/g) || []).join(" | "));
+console.log("items " + (html.match(/ipv6_network_(on|off)/g) || []).join(","));
+console.log("pick " + JSON.stringify(S.rowMenuPick("ipv6_network_on")) + JSON.stringify(S.rowMenuPick("ipv6_network_off")));
+const d = S.ipv6NetworkDialog("<i>x</i>", true, {name: "Sites", kind: "template"});
+console.log("title " + d.title);
+console.log("escaped " + (d.body.includes("&lt;i&gt;x") && !d.body.includes("<i>")));
+const tpls = [{id:"A", fqdns:[{name:"on.example.com"}]}, {id:"B", fqdns:[{name:"on.example.com", ipv6_network:true}]}];
+console.log("dups " + S.ownDuplicateCount(cfg, "A", tpls) + S.ownDuplicateCount(cfg, "B", tpls));`)
+	for _, want := range []string{
+		"shown 198.51.100.7 2a00:1:2:3::/64 | 2a00:1:2:3::1 | 198.51.100.8 | 2a00:1:2:3::/64",
+		`subs <div class="graceNote">FQDN · &lt;b&gt;Home&lt;/b&gt; · whole IPv6 network (/64)</div> | ` +
+			`<div class="graceNote">FQDN · IPv6: this address only</div> | ` +
+			`<div class="graceNote">FQDN · whole IPv6 network (/64), set elsewhere</div>`,
+		"items ipv6_network_off,ipv6_network_on,ipv6_network_on,ipv6_network_on",
+		`pick {"run":"ipv6_network_on"}{"run":"ipv6_network_off"}`,
+		"title Allow the whole IPv6 network of <i>x</i> on the template Sites?",
+		"escaped true", "dups 01",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// Every list of sources a dialog draws names the option.
+func TestListsOfSourcesNameTheIPv6Network(t *testing.T) {
+	out := runNodeScript(t, `
+const C = require("./www/copy.js"), P = require("./www/preview.js");
+const set = {fqdns: [{name:"a.example.com", note:"home", ipv6_network:true}, {name:"b.example.com"}]};
+console.log("pick " + C.pickItems({added: set}).map(i => i.text + "[" + i.note + "]").join(","));
+console.log("copy " + P.copySetItems(set, {}).map(i => i.text + "[" + i.note + "]").join(","));
+console.log("forget " + P.renderForget({forget: set}, {}).includes("a.example.com · home · whole IPv6 network (/64), b.example.com"));`)
+	list := "a.example.com[home · whole IPv6 network (/64)],b.example.com[]"
+	for _, want := range []string{"pick " + list, "copy " + list, "forget true"} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
 	}
 }

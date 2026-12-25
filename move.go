@@ -236,7 +236,9 @@ func OpRemoveSources(owner Target, refs SourceRefs) Op {
 
 // Duplicates lists the owner's own sources that template id already brings,
 // directly or through nested templates: the same FQDN, the same provider, the
-// same canonical static, in the owner's order. noteDiffers holds the FQDNs
+// same canonical static, in the owner's order. An FQDN the owner authorises
+// the IPv6 network of, and the template only the address, is not one:
+// removing it here would narrow the rule. noteDiffers holds the FQDNs
 // and statics among them whose notes differ. Both are empty, never nil.
 func Duplicates(cfg *Config, owner Target, id string) (same []SourceRef, noteDiffers []NoteDiff) {
 	same, noteDiffers = []SourceRef{}, []NoteDiff{}
@@ -256,7 +258,7 @@ func Duplicates(cfg *Config, owner Target, id string) (same []SourceRef, noteDif
 	fqdnAt := indexBy(brought.FQDNs, fqdnKey)
 	for _, f := range own.FQDNs {
 		i, ok := fqdnAt[f.Name]
-		if !ok {
+		if !ok || (f.IPv6Network && !brought.FQDNs[i].IPv6Network) {
 			continue
 		}
 		same = append(same, SourceRef{Kind: "fqdn", Value: f.Name})

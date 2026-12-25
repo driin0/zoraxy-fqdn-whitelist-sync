@@ -29,6 +29,7 @@ const srcReachedBy = (o, t, self) => (srcDeps ? srcDeps.templatesReachedBy : tem
 
 const srcPlural = (n, one, many) => (srcDeps ? srcDeps.plural : plural)(n, one, many);
 const srcCell = (state, text) => (srcDeps ? srcDeps.stateCell : stateCell)(state, text);
+const srcNetworkText = () => (srcDeps ? srcDeps.IPV6_NETWORK_TEXT : IPV6_NETWORK_TEXT);
 const srcErrors = r => (srcDeps ? srcDeps.errorDetails : errorDetails)(r);
 
 // --- addresses --------------------------------------------------------------
@@ -96,7 +97,10 @@ function fqdnStatus(fqdn, res) {
     if (!res || res.ListFailed) {
         return Object.assign({ state: "pending", note: "", addrs: [] }, srcCell("pending"));
     }
-    const ips = (res.Resolved || {})[fqdn] || [];
+    // An address let in through its network is shown as the network, once.
+    const networks = (res.Networks || {})[fqdn] || {};
+    const ips = Array.from(new Set(((res.Resolved || {})[fqdn] || []).map(ip =>
+        Object.prototype.hasOwnProperty.call(networks, ip) ? networks[ip] : ip)));
     const graceLeft = (res.Grace || {})[fqdn];
     const offline = (res.Offline || {})[fqdn] || [];
     if (graceLeft) {
@@ -191,11 +195,12 @@ function sourceStatus(src, res, available) {
 
 // The owner's own sources in the tables' order, each once: FQDNs, providers,
 // statics. A hand-edited file can name one twice; the server keeps and edits
-// the first, so the panel shows that one. [{kind, value, note}].
+// the first, so the panel shows that one. [{kind, value, note}], an FQDN with
+// network: true when it authorises the whole IPv6 network.
 function ownSources(owner) {
     const o = owner || {};
     const seen = new Set();
-    return (o.fqdns || []).map(f => ({ kind: "fqdn", value: f.name, note: f.note || "" }))
+    return (o.fqdns || []).map(f => Object.assign({ kind: "fqdn", value: f.name, note: f.note || "" }, f.ipv6_network ? { network: true } : {}))
         .concat((o.providers || []).map(p => ({ kind: "provider", value: p, note: "" })))
         .concat((o.static || []).map(s => ({ kind: "static", value: s.cidr, note: s.note || "" })))
         .filter(s => {
@@ -259,11 +264,10 @@ function sourcesTableModel(cfg, res, templates, available) {
         return row;
     });
     const canMove = srcReachedBy(c, templates, null).length > 0;
-    const own = (kind, value, note) => {
-        const status = sourceStatus({ kind: kind, value: value, note: note }, res, available);
-        rows.push({ kind: kind, value: value, note: note || "", name: kind === "provider" ? status.name : value, status: status, state: status.state, canMove: canMove });
-    };
-    ownSources(c).forEach(s => own(s.kind, s.value, s.note));
+    ownSources(c).forEach(s => {
+        const status = sourceStatus(s, res, available);
+        rows.push(Object.assign({}, s, { name: s.kind === "provider" ? status.name : s.value, status: status, state: status.state, canMove: canMove }));
+    });
     return { rows: rows };
 }
 
@@ -271,7 +275,9 @@ function sourcesTableModel(cfg, res, templates, available) {
 
 // What a row's ⋯ offers. An own source (the rule's, or a template's on its
 // page: a source a rule reaches through a template has no ⋯ at all): Add to
-// template and Move to template, then Edit note for a static, then Remove.
+// template and Move to template, then Edit note for an FQDN or a static, for
+// an FQDN the switch between its IPv6 address and the network around it
+// (opts.network: which one it has now), then Remove.
 // Move is disabled, saying why, when the owner reaches no template
 // (opts.canMove false). A template (on a rule and on a parent template's page
 // alike): Open, Detach and Unpack here, and Remove duplicates when it brings
@@ -296,6 +302,10 @@ function rowActions(kind, missing, opts) {
     if (o.canMove === false) { move.disabled = true; move.reason = NO_MOVE_TARGET; }
     const acts = [{ value: "add_to_template", label: "Add to template…" }, move];
     if (kind === "fqdn" || kind === "static") acts.push({ value: "edit_note", label: "Edit note" });
+    if (kind === "fqdn") {
+        acts.push(o.network ? { value: "ipv6_network_off", label: "Allow only its IPv6 address…" }
+            : { value: "ipv6_network_on", label: "Allow its whole IPv6 network…" });
+    }
     acts.push({ value: "remove", label: "Remove" });
     return acts;
 }
@@ -316,7 +326,7 @@ function rowMenuItemsHTML(actions) {
 // a menu); {run: action} for every other item, each of which
 // opens its own dialog or needs none; {close: true} for anything else.
 const ROW_RUN_AT_ONCE = ["open", "rename", "delete", "unpack", "unpack_all", "copy_sources", "copy_manual", "template_from_rule",
-    "export", "export_rule", "edit_note", "add_to_template", "move_to_template", "absorb"];
+    "export", "export_rule", "edit_note", "add_to_template", "move_to_template", "absorb", "ipv6_network_on", "ipv6_network_off"];
 
 function rowMenuPick(value) {
     if (value === "remove" || value === "detach") return { dialog: value };
@@ -334,6 +344,25 @@ function detachDialog(name, owner) {
     return { title: "Detach " + name + where + "?", body: "", verb: "Detach", count: 1 };
 }
 
+// The dialog of that switch, for the FQDN name of owner ({name, kind}): what
+// it lets in, then the preview. Everything in body through esc().
+function ipv6NetworkDialog(name, on, owner) {
+    const o = owner || {};
+    const where = o.name ? " on " + (o.kind === "template" ? "the template " : "") + o.name : "";
+    return on ? {
+        title: "Allow the whole IPv6 network of " + name + where + "?",
+        body: "<p>Every device on the same /64 network as <b>" + srcEsc(name) + "</b> gets in, not only the one the name points to. " +
+            "Use it for the router of a home or an office. Do not use it for a phone, a laptop or a server: " +
+            "it would let in the network they happen to be on, other people's devices included.</p>" +
+            "<p>IPv4 does not change. When the address changes, the network follows it.</p>",
+        verb: "Allow network", count: 1,
+    } : {
+        title: "Allow only the IPv6 address of " + name + where + "?",
+        body: "<p>Only the device <b>" + srcEsc(name) + "</b> points to gets in over IPv6. The other devices on its network no longer do, unless another source allows them.</p>",
+        verb: "Allow only the address", count: 1,
+    };
+}
+
 // The ⋯ of a row: a Semantic dropdown, reachable with Tab and operated with
 // the arrow keys and Enter once app.js initialises it. Its label names the row.
 // row is {kind, value, name, missing}.
@@ -345,7 +374,7 @@ function rowMenuHTML(row) {
         ' data-kind="' + srcEsc(row.kind) + '" data-value="' + srcEsc(row.value) + '" data-name="' + srcEsc(row.name) + '"' +
         (row.missing ? ' data-missing="true"' : "") + ">" +
         '<i class="ellipsis horizontal icon"></i>' +
-        '<div class="left menu">' + rowMenuItemsHTML(rowActions(row.kind, row.missing, { absorbable: row.absorbable, canMove: row.canMove })) + "</div></div>";
+        '<div class="left menu">' + rowMenuItemsHTML(rowActions(row.kind, row.missing, { absorbable: row.absorbable, canMove: row.canMove, network: row.network })) + "</div></div>";
 }
 
 // --- rendering ----------------------------------------------------------------------
@@ -368,15 +397,28 @@ function sourceRowHTML(src, name, st, sub, actions, opts) {
         '<td class="rowActions">' + (actions || "") + "</td></tr>";
 }
 
-// The line under a source's name: its kind and its note, or the note's editor.
-// An FQDN without a note has none (its name says what it is), nor has a
-// provider, which takes no note.
-function sourceSub(kind, value, note, editing) {
+// How far an FQDN reaches over IPv6: the whole network when it is set to, or
+// this address only when it has one, so a router's address is not taken for
+// the network behind it. A network it was not set to have comes from the same
+// name elsewhere on the rule. "" with no IPv6 address. Plain text.
+function ipv6Reach(network, addrs) {
+    if (network) return srcNetworkText();
+    const v6 = (addrs || []).filter(a => a.indexOf(":") >= 0);
+    if (v6.length === 0) return "";
+    return v6.some(a => /\/64$/.test(a)) ? srcNetworkText() + ", set elsewhere" : "IPv6: this address only";
+}
+
+// The line under a source's name: its kind and its note, or the note's
+// editor, and an FQDN's reach over IPv6. An FQDN with neither has none (its
+// name says what it is), nor has a provider, which takes no note. src is
+// {kind, value, note, network}, addrs the addresses its row shows.
+function sourceSub(src, addrs, editing) {
+    const kind = src.kind;
     if (kind !== "fqdn" && kind !== "static") return "";
     const label = kind === "fqdn" ? "FQDN" : "Static";
-    if (editing) return label + noteEditorHTML(kind, value, note);
-    if (note) return label + " · " + srcEsc(note);
-    return kind === "static" ? label : "";
+    if (editing) return label + noteEditorHTML(kind, src.value, src.note);
+    const parts = [src.note, kind === "fqdn" ? ipv6Reach(src.network, addrs) : ""].filter(t => t).map(srcEsc);
+    return parts.length > 0 || kind === "static" ? [label].concat(parts).join(" · ") : "";
 }
 
 // --- editing a source's note ------------------------------------------------------
@@ -459,7 +501,7 @@ function templateRowHTML(row, opts) {
     if (open) {
         html += row.sources.map(r => {
             const parts = [];
-            const sub = sourceSub(r.src.kind, r.src.value, r.src.note);
+            const sub = sourceSub(r.src, r.status.addrs);
             if (sub) parts.push(sub);
             if (r.viaName) parts.push("via " + srcEsc(r.viaName));
             const name = r.src.kind === "provider" ? r.status.name : r.src.value;
@@ -520,8 +562,11 @@ function selectedSources(keys, owner, available) {
 function ownDuplicateCount(owner, id, templates) {
     const o = owner || {};
     const key = (kind, value) => kind + "\u0000" + (kind === "static" ? srcCanonical(value) : value);
-    const brought = new Set(srcReachable([id], templates).map(s => key(s.kind, s.value)));
-    const own = (o.fqdns || []).map(f => key("fqdn", f.name))
+    const reached = srcReachable([id], templates);
+    const brought = new Set(reached.map(s => key(s.kind, s.value)));
+    const networks = new Set(reached.filter(s => s.network).map(s => s.value));
+    // An FQDN set to its IPv6 network here and not there is not the same source.
+    const own = (o.fqdns || []).filter(f => !f.ipv6_network || networks.has(f.name)).map(f => key("fqdn", f.name))
         .concat((o.providers || []).map(p => key("provider", p)))
         .concat((o.static || []).map(st => key("static", st.cidr)));
     return own.filter(k => brought.has(k)).length;
@@ -545,7 +590,7 @@ function renderSourcesTable(model, opts) {
     return rows.map(row => {
         if (row.kind === "template") return templateRowHTML(row, o);
         const key = sourceSelKey(row.kind, row.value);
-        const sub = sourceSub(row.kind, row.value, row.note, o.noteEditing === key);
+        const sub = sourceSub(row, row.status.addrs, o.noteEditing === key);
         return sourceRowHTML(row, row.name, row.status, sub, rowMenuHTML(row),
             { expanded: o.expanded, selCell: srcSelCell("rule", key, true, selected.has(key), sourceSelName(row.kind, row.name)) });
     }).join("");
@@ -554,7 +599,7 @@ function renderSourcesTable(model, opts) {
 // A static address's own row, as the table draws it, unselected.
 function renderStaticRow(s, res) {
     const st = staticRowStatus(s, res);
-    return sourceRowHTML({ kind: "static", value: s.cidr }, s.cidr, st, sourceSub("static", s.cidr, s.note),
+    return sourceRowHTML({ kind: "static", value: s.cidr }, s.cidr, st, sourceSub({ kind: "static", value: s.cidr, note: s.note }),
         rowMenuHTML({ kind: "static", value: s.cidr, name: s.cidr }), { selCell: srcSelCell("rule", sourceSelKey("static", s.cidr), true, false, s.cidr) });
 }
 
@@ -565,7 +610,7 @@ if (typeof module !== "undefined" && module.exports) {
         templateRowModel, sourcesTableModel, renderSourcesTable, renderStaticRow,
         sourceSelKey, sourceSelName, sourceSelRows, sourcesSelActions,
         selectedSources, ownDuplicateCount, NO_MOVE_TARGET,
-        rowActions, noteEditorHTML, noteEditorKey, noteEditingAfterRoute, tableBusy, rowMenuItemsHTML, rowMenuPick, detachDialog, rowMenuHTML,
+        rowActions, noteEditorHTML, noteEditorKey, noteEditingAfterRoute, tableBusy, rowMenuItemsHTML, rowMenuPick, detachDialog, ipv6NetworkDialog, ipv6Reach, rowMenuHTML,
         SOURCE_ICON, SOURCE_NOUN,
     };
 }

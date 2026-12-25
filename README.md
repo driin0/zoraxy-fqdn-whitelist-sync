@@ -254,6 +254,31 @@ Sources table shows it under the name (`FQDN · notebook, accounting`).
 - An FQDN a template brings shows the note it has there; edit it on the
   template's page.
 
+## The IPv6 network behind an FQDN
+
+Over IPv4 the devices of a home or an office share the router's address, so
+authorising the router's hostname lets them all in. Over IPv6 each device has
+an address of its own, and the router's authorises the router alone. The
+Sources table says so under the FQDN: `IPv6: this address only`.
+
+**Allow its whole IPv6 network…**, in the FQDN's ⋯ menu, authorises the `/64`
+around each IPv6 address the name resolves to, in place of the address. The
+panel previews the change before saving it. When the address moves to another
+network the entry follows it, which a static address would not do. IPv4 is not
+affected.
+
+- **Use it for the router of a site you control.** On a phone or a laptop it
+  would let in whatever network the device happens to be on, and on a server
+  perhaps its neighbours at the hosting provider. It is off by default.
+- The size is always `/64`, one local network.
+- A network that overlaps the never-authorise list is refused: the address
+  alone is authorised, and the rule's page says so.
+- While DNS is failing, turning it on widens nothing: the network is added once
+  the name resolves again.
+- **It follows the FQDN** when you copy, move, unpack, export and import it.
+  Where a rule reaches the same FQDN more than once, directly or through
+  templates, one of them having the option is enough.
+
 ## Provider ranges
 
 Besides FQDNs, a rule can sync the published IP ranges of known CDN

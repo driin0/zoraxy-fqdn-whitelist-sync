@@ -119,7 +119,9 @@ func ownSources(cfg *Config, t Target) (SourceSet, error) {
 // OpCopySources merges src into to by union, in src order, and fills report
 // when the Op runs (reset first, so a preview and a save each get their own).
 // Nothing is removed from the target. An FQDN already there, or a static
-// under any spelling, keeps the target's note; a differing source note is reported. A
+// under any spelling, keeps the target's note; a differing source note is
+// reported. An FQDN there without IPv6Network gains it from a source that has
+// it, and is then reported as added. A
 // static that does not normalise, or overlaps unroutable_cidrs, is skipped
 // with its reason rather than failing the copy.
 func OpCopySources(src SourceSet, to Target, report *CopyReport) Op {
@@ -178,6 +180,13 @@ func copySourcesBare(src SourceSet, to Target, report *CopyReport, verbatim bool
 				if kept := (*refs.FQDNs)[i].Note; kept != f.Note {
 					report.NoteConflicts = append(report.NoteConflicts,
 						NoteConflict{Kind: "fqdn", Value: f.Name, Kept: kept, Discarded: f.Note})
+				}
+				if f.IPv6Network && !(*refs.FQDNs)[i].IPv6Network {
+					// The source asks for more than the target's entry does:
+					// union, or a move or an unpack would narrow the rule.
+					(*refs.FQDNs)[i].IPv6Network = true
+					report.Added.FQDNs = append(report.Added.FQDNs, f)
+					continue
 				}
 				report.AlreadyPresent.FQDNs = append(report.AlreadyPresent.FQDNs, f)
 				continue

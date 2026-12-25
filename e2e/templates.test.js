@@ -280,3 +280,30 @@ test("an office IP moved from a static to an FQDN survives a DNS timeout within 
     assert.deepStrictEqual(await comments(RULE, "10.64.0.9/32"), [],
         "the entry survived the outage with grace off");
 });
+
+// The router of a site: its name points to its own IPv6 address, and with the
+// option on the rule lets in the whole /64 around it, wherever it moves.
+test("an FQDN can authorise its whole IPv6 network, and the network follows it", opts, async () => {
+    const ROUTER = "router.example.test";
+    const id = await createTemplate("Sites");
+    answers[ROUTER] = ["10.65.0.1", "2a00:1:2:3:0:0:0:1"];
+    await templateSource("add", id, "fqdn", ROUTER);
+    await attach({ rule_id: rule2 }, id);
+    await k.cycle();
+    const mine = async () => (await zx.whitelist(rule2)).filter(e => e.Comment === "fqdn-sync:" + ROUTER).map(e => e.IP).sort();
+    assert.deepStrictEqual(await mine(), ["10.65.0.1/32", "2a00:1:2:3::1/128"]);
+
+    const set = on => k.previewAndApply("/api/source/ipv6-network", "ipv6_network", { template_id: id, value: ROUTER, on });
+    const d = diffFor((await set("1")).preview, rule2);
+    assert.deepStrictEqual([d.added, d.removed], [["2a00:1:2:3::/64"], ["2a00:1:2:3::1/128"]]);
+    await k.cycle();
+    assert.deepStrictEqual(await mine(), ["10.65.0.1/32", "2a00:1:2:3::/64"]);
+
+    answers[ROUTER] = ["10.65.0.1", "2a00:9:9:9:0:0:0:1"];
+    await k.cycle();
+    assert.deepStrictEqual(await mine(), ["10.65.0.1/32", "2a00:9:9:9::/64"]);
+
+    await set("0");
+    await k.cycle();
+    assert.deepStrictEqual(await mine(), ["10.65.0.1/32", "2a00:9:9:9::1/128"]);
+});

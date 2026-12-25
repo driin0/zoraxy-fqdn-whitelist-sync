@@ -288,7 +288,8 @@ func copyTarget(r *http.Request) (string, Target, error) {
 // changeOf builds the Op named by op ("attach", "detach", "source_add",
 // "source_remove", "template_delete", "copy_sources", "copy_manual",
 // "template_from_rule", "unpack", "unpack_all", "adopt_manual",
-// "sources_to_template", "sources_remove", "absorb", "rule_forget") from the request's
+// "sources_to_template", "sources_remove", "absorb", "ipv6_network",
+// "rule_forget") from the request's
 // parameters. The ops built from manual entries list them live: a listing
 // failure is a listFailure.
 func (a *APIServer) changeOf(r *http.Request, op string) (change, error) {
@@ -457,6 +458,18 @@ func (a *APIServer) changeOf(r *http.Request, op string) (change, error) {
 		} else {
 			c.Op = OpDetachTemplate(t, r.FormValue("id"))
 		}
+		c.Required = true
+		return c, nil
+	case "ipv6_network":
+		t, err := targetOf(r)
+		if err != nil {
+			return c, err
+		}
+		on, err := parseOn(r.FormValue("on"))
+		if err != nil {
+			return c, err
+		}
+		c.Op = OpSetIPv6Network(t, r.FormValue("value"), on)
 		c.Required = true
 		return c, nil
 	case "source_add", "source_remove":
@@ -925,11 +938,11 @@ func (a *APIServer) handlePreview(w http.ResponseWriter, r *http.Request) {
 	switch op {
 	case "attach", "detach", "source_add", "source_remove", "template_delete",
 		"copy_sources", "copy_manual", "template_from_rule", "unpack", "unpack_all", "adopt_manual",
-		"sources_to_template", "sources_remove", "absorb", "rule_forget":
+		"sources_to_template", "sources_remove", "absorb", "ipv6_network", "rule_forget":
 	default:
 		writeErr(w, http.StatusBadRequest, "op must be attach, detach, source_add, source_remove, template_delete, "+
 			"copy_sources, copy_manual, template_from_rule, unpack, unpack_all, adopt_manual, "+
-			"sources_to_template, sources_remove, absorb or rule_forget")
+			"sources_to_template, sources_remove, absorb, ipv6_network or rule_forget")
 		return
 	}
 	c, err := a.changeOf(r, op)
@@ -971,6 +984,7 @@ func (a *APIServer) registerTemplates(uiPath string) {
 	http.HandleFunc(uiPath+"/api/source/add", postOnly(a.handleSourceChange("source_add")))
 	http.HandleFunc(uiPath+"/api/source/remove", postOnly(a.handleSourceChange("source_remove")))
 	http.HandleFunc(uiPath+"/api/source/note", postOnly(a.handleSourceNote))
+	http.HandleFunc(uiPath+"/api/source/ipv6-network", postOnly(a.handleAttach("ipv6_network")))
 	http.HandleFunc(uiPath+"/api/copy/sources", postOnly(a.handleAttach("copy_sources")))
 	http.HandleFunc(uiPath+"/api/copy/manual", postOnly(a.handleCopyManual))
 	http.HandleFunc(uiPath+"/api/template/from-rule", postOnly(a.handleTemplateFromRule))

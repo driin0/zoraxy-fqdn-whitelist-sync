@@ -20,6 +20,7 @@ const cpSel = cpNode ? require("./selects.js") : null;
 const cpTpl = cpNode ? require("./templates.js") : null;
 const cpPrev = cpNode ? require("./preview.js") : null;
 const cpEsc = s => (cpDeps ? cpDeps.esc : esc)(s);
+const cpRemark = f => (cpDeps ? cpDeps.fqdnRemark : fqdnRemark)(f);
 const cpSelectHTML = o => (cpSel ? cpSel.selectHTML : selectHTML)(o);
 const cpReachedBy = (o, t, self) => (cpTpl ? cpTpl.templatesReachedBy : templatesReachedBy)(o, t, self);
 const cpSetItems = (set, o) => (cpPrev ? cpPrev.copySetItems : copySetItems)(set, o);
@@ -441,7 +442,7 @@ function pickItems(report, opts) {
     const listOf = (set, kind) => {
         const s = set || {};
         if (kind === "template") return (s.templates || []).map(v => ({ value: v, text: name(o.templateName, v), note: "" }));
-        if (kind === "fqdn") return (s.fqdns || []).map(f => ({ value: f.name, text: f.name, note: f.note || "" }));
+        if (kind === "fqdn") return (s.fqdns || []).map(f => ({ value: f.name, text: f.name, note: cpRemark(f) }));
         if (kind === "provider") return (s.providers || []).map(v => ({ value: v, text: name(o.providerName, v), note: "" }));
         return (s.static || []).map(e => ({ value: e.cidr, text: e.cidr, note: e.note || "" }));
     };

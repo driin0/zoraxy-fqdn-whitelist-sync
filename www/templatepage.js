@@ -26,6 +26,7 @@ const tpReachable = (ids, t) => (tpDeps ? tpDeps.reachableSources : reachableSou
 const tpReaches = (id, r, t) => (tpDeps ? tpDeps.templateReaches : templateReaches)(id, r, t);
 const tpTemplateName = (id, t) => (tpDeps ? tpDeps.templateName : templateName)(id, t);
 const tpProviderName = (id, a) => (tpDeps ? tpDeps.providerName : providerName)(id, a);
+const tpIpv6Reach = (n, a) => (tpDeps ? tpDeps.ipv6Reach : ipv6Reach)(n, a);
 const tpSourceStatus = (s, r, a) => (tpDeps ? tpDeps.sourceStatus : sourceStatus)(s, r, a, undefined);
 const tpAddressList = (k, i, n, e) => (tpDeps ? tpDeps.addressListHTML : addressListHTML)(k, i, n, e);
 const tpRowMenu = r => (tpDeps ? tpDeps.rowMenuHTML : rowMenuHTML)(r);
@@ -191,13 +192,11 @@ function templatePageModel(tpl, templates, available, results) {
         };
     });
     const canMove = tpReachedBy(t, templates, t.id).length > 0;
-    const own = (kind, value, note) => rows.push({
-        kind: kind, value: value, note: note || "",
-        name: kind === "provider" ? tpProviderName(value, available) : value,
-        addrs: sourcesAddresses([{ kind: kind, value: value, note: note }], results, available),
+    tpOwnSources(t).forEach(s => rows.push(Object.assign({}, s, {
+        name: s.kind === "provider" ? tpProviderName(s.value, available) : s.value,
+        addrs: sourcesAddresses([s], results, available),
         canMove: canMove,
-    });
-    tpOwnSources(t).forEach(s => own(s.kind, s.value, s.note));
+    })));
     return { id: t.id, rows: rows };
 }
 
@@ -222,11 +221,13 @@ function renderTemplateSourcesTable(model, opts) {
                 kind: "<td>Template · " + (row.missing ? "not found" : tpPlural(row.sources, "source", "sources")) + "</td>",
             });
         }
-        // The Kind column says which it is: the line under it is the note alone.
+        // The Kind column says which it is: the line under it is the
+        // note and how far an FQDN reaches over IPv6.
         const key = tpSelKey(row.kind, row.value);
         const editing = o.noteEditing === key;
+        const line = [row.note, row.kind === "fqdn" ? tpIpv6Reach(row.network, row.addrs) : ""].filter(t => t).join(" · ");
         const sub = editing ? '<div class="graceNote">' + tpNoteEditor(row.kind, row.value, row.note) + "</div>"
-            : row.note ? '<div class="graceNote">' + tpEsc(row.note) + "</div>" : "";
+            : line ? '<div class="graceNote">' + tpEsc(line) + "</div>" : "";
         return '<tr class="srcRow">' + tpSelCell("template", key, true, selected.has(key), tpSelName(row.kind, row.name)) +
             '<td><i class="' + tpIcon(row.kind) + ' icon"></i> ' + tpEsc(row.name) + sub + "</td>" +
             "<td>" + TP_KIND[row.kind] + "</td>" +

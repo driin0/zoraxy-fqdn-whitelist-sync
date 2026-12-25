@@ -115,7 +115,7 @@ func (f ExportFile) Sanitise(unroutable *UnroutableSet) (out ExportFile, skipped
 				if cut {
 					shortened = append(shortened, fq)
 				}
-				set.FQDNs = append(set.FQDNs, FQDNEntry{Name: fq, Note: note})
+				set.FQDNs = append(set.FQDNs, FQDNEntry{Name: fq, Note: note, IPv6Network: e.IPv6Network})
 			}
 		}
 		for _, p := range providers {
@@ -259,7 +259,7 @@ func deriveTemplateID(seed string, n int) string {
 }
 
 // sameTemplateContent compares name and the four source lists as sets; FQDNs
-// by name plus note, statics by staticKey plus note.
+// by name, note and IPv6Network, statics by staticKey plus note.
 func sameTemplateContent(a, b TemplateConfig) bool {
 	if a.Name != b.Name {
 		return false

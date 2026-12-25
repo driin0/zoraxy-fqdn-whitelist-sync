@@ -32,8 +32,10 @@ function reachableTemplates(ids, templates) {
 // The sources reachable from the template ids, through any depth of nesting,
 // each once: [{kind, value, note, via}], FQDNs first, then providers, then
 // static addresses, each kind in the order the walk meets its templates. via
-// is the id of the first template that brings the source. A cycle or a
-// dangling reference ends the walk, as in reachableTemplates.
+// is the id of the first template that brings the source. An FQDN that any of
+// them authorises the IPv6 network of carries network: true, as the server
+// joins them (flatten.go). A cycle or a dangling reference ends the walk, as
+// in reachableTemplates.
 function reachableSources(ids, templates) {
     const order = [];
     const seen = new Set();
@@ -56,6 +58,9 @@ function reachableSources(ids, templates) {
         out.push({ kind: kind, value: value, note: note || "", via: via });
     };
     order.forEach(t => (t.fqdns || []).forEach(f => add("fqdn", f.name, f.note, t.id)));
+    const networks = new Set();
+    order.forEach(t => (t.fqdns || []).forEach(f => { if (f.ipv6_network) networks.add(f.name); }));
+    out.forEach(s => { if (networks.has(s.value)) s.network = true; });
     order.forEach(t => (t.providers || []).forEach(p => add("provider", p, "", t.id)));
     order.forEach(t => (t.static || []).forEach(s => add("static", s.cidr, s.note, t.id)));
     return out;

@@ -13,6 +13,10 @@ import (
 type FQDNEntry struct {
 	Name string `json:"name"`
 	Note string `json:"note,omitempty"`
+	// IPv6Network authorises the whole /64 around each IPv6 address the name
+	// resolves to, instead of the address alone: for the router of a site,
+	// whose devices each have an address of their own. See network.go.
+	IPv6Network bool `json:"ipv6_network,omitempty"`
 }
 
 // UnmarshalJSON also reads the bare string that configs before schema 4, and
@@ -41,8 +45,7 @@ func (e *FQDNEntry) UnmarshalJSON(data []byte) error {
 		&json.UnmarshalTypeError{Value: "other value", Type: reflect.TypeFor[FQDNEntry]()})
 }
 
-// fqdnNames are the names in list, in order. What resolves, owns entries and
-// decides who gets in is the name alone.
+// fqdnNames are the names in list, in order: what resolves and owns entries.
 func fqdnNames(list []FQDNEntry) []string {
 	names := make([]string, 0, len(list))
 	for _, e := range list {

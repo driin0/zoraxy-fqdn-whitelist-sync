@@ -28,7 +28,8 @@ const maxOriginPaths = 16
 
 // Flatten returns rule's effective rule: its own sources and those of every
 // template reachable from it, deduplicated — FQDNs by name, providers by value,
-// statics by canonical form, the first note winning, the rule first and
+// statics by canonical form, the first note winning and an FQDN's IPv6Network
+// set when any of them sets it, the rule first and
 // then templates depth-first in reference order. A template reached twice
 // contributes once. The result carries no Templates, so Rule() never sees
 // them. Keys of origins are "fqdn:"+name, "provider:"+id and
@@ -131,6 +132,8 @@ func (f *flattener) add(fqdns []FQDNEntry, providers []string, statics []StaticE
 		if _, ok := f.origins["fqdn:"+e.Name]; !ok {
 			f.origins["fqdn:"+e.Name] = Origin{}
 			f.eff.FQDNs = append(f.eff.FQDNs, e)
+		} else if e.IPv6Network {
+			f.eff.FQDNs[fqdnIndex(f.eff.FQDNs, e.Name)].IPv6Network = true
 		}
 	}
 	for _, id := range providers {

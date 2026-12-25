@@ -479,6 +479,13 @@ function rowMenuChoice($dd, value) {
         return;
     }
     if (pick.run === "edit_note") { startNoteEdit(kind, id); return; }
+    if (pick.run === "ipv6_network_on" || pick.run === "ipv6_network_off") {
+        const on = pick.run === "ipv6_network_on", owner = tableOwner(table);
+        if (!owner) return;
+        previewDanger("ipv6_network", $.extend({}, owner.param, { value: id, on: on ? "1" : "0" }), "./api/source/ipv6-network",
+            ipv6NetworkDialog(name, on, ownerOf(table, owner)));
+        return;
+    }
     if (pick.run === "rename") { startRename(id); return; }
     if (pick.run === "delete") { deleteTemplate(); return; }
     if (pick.run === "unpack_all") { unpackEverywhere(id); return; }

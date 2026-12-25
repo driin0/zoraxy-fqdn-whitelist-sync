@@ -32,6 +32,14 @@ function keyComposing(ev) {
 
 function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
 
+// What a list of sources says beside an FQDN: its note, and that it lets in
+// the whole IPv6 network around its address (ipv6_network). Plain text.
+const IPV6_NETWORK_TEXT = "whole IPv6 network (/64)";
+
+function fqdnRemark(f) {
+    return [f.note, f.ipv6_network ? IPV6_NETWORK_TEXT : ""].filter(t => t).join(" · ");
+}
+
 // How each word of the status vocabulary (nav.js STATE_LEVEL) looks in a
 // Status cell: the class that colours it, its icon, and what it says.
 const STATE_CELL = {
@@ -56,5 +64,5 @@ function stateCell(state, text) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-    module.exports = { esc, noteText, keyComposing, plural, STATE_CELL, stateCell };
+    module.exports = { esc, IPV6_NETWORK_TEXT, fqdnRemark, noteText, keyComposing, plural, STATE_CELL, stateCell };
 }

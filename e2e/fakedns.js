@@ -3,9 +3,10 @@
 /* A DNS server small enough to read in one sitting, so the plugin's FQDNs
  * resolve to addresses the test chose without touching the machine's resolver.
  *
- * UDP only, A records only. A name in `answers` gets its address for an A query
- * and an empty NOERROR for any other type (Go's resolver asks for AAAA beside
- * A, and an NXDOMAIN there would read as "this name does not exist"). Any other
+ * UDP only, A and AAAA records. A name in `answers` gets its addresses of the
+ * type asked, and an empty NOERROR when it has none (Go's resolver asks for
+ * AAAA beside A, and an NXDOMAIN there would read as "this name does not
+ * exist"). An IPv6 address is given in full, its eight groups. Any other
  * name is NXDOMAIN, which the plugin treats as authoritative: no grace.
  *
  * `answers` is read on every query, never copied, so a test can change what a
@@ -17,6 +18,7 @@
 const dgram = require("node:dgram");
 
 const TYPE_A = 1;
+const TYPE_AAAA = 28;
 const CLASS_IN = 1;
 const RCODE_NXDOMAIN = 3;
 const SILENT = Symbol("silent");
@@ -49,7 +51,8 @@ function respond(msg, answers) {
     if (!q) return null;
     const known = Object.prototype.hasOwnProperty.call(answers, q.name);
     if (known && answers[q.name] === SILENT) return null;
-    const records = known && q.qtype === TYPE_A ? [].concat(answers[q.name]) : [];
+    const records = known && (q.qtype === TYPE_A || q.qtype === TYPE_AAAA)
+        ? [].concat(answers[q.name]).filter(ip => ip.includes(":") === (q.qtype === TYPE_AAAA)) : [];
 
     const header = Buffer.alloc(12);
     msg.copy(header, 0, 0, 2);                       // ID
@@ -62,13 +65,15 @@ function respond(msg, answers) {
     header.writeUInt16BE(records.length, 6);         // ANCOUNT
 
     const rrs = records.map(ip => {
-        const rr = Buffer.alloc(16);
+        const v6 = ip.includes(":");
+        const rr = Buffer.alloc(v6 ? 28 : 16);
         rr.writeUInt16BE(0xc00c, 0);                 // pointer to the question name
-        rr.writeUInt16BE(TYPE_A, 2);
+        rr.writeUInt16BE(q.qtype, 2);
         rr.writeUInt16BE(CLASS_IN, 4);
         rr.writeUInt32BE(1, 6);                      // TTL
-        rr.writeUInt16BE(4, 10);
-        ip.split(".").forEach((o, i) => { rr[12 + i] = Number(o); });
+        rr.writeUInt16BE(v6 ? 16 : 4, 10);
+        if (v6) ip.split(":").forEach((g, i) => rr.writeUInt16BE(parseInt(g, 16), 12 + 2 * i));
+        else ip.split(".").forEach((o, i) => { rr[12 + i] = Number(o); });
         return rr;
     });
     return Buffer.concat([header, msg.subarray(12, q.end), ...rrs]);

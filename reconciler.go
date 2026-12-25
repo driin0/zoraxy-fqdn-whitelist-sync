@@ -26,8 +26,12 @@ type ReconcileResult struct {
 	// unreachable, so it is neither a success nor a failure and gets a state
 	// of its own — rendering it as ok would be a lie the operator acts on.
 	Offline map[string][]string
-	Added   []string
-	Removed []string
+	// Networks holds, per FQDN, the addresses in Resolved that are authorised
+	// through the network around them (FQDNEntry.IPv6Network), each with that
+	// network.
+	Networks map[string]map[string]string
+	Added    []string
+	Removed  []string
 	// Relabelled holds the stored keys whose marker was rewritten this cycle
 	// to name the source that wants them now (see relabelTarget). Stored
 	// keys, not addresses: it could hold several per address.
@@ -368,6 +372,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		Resolved:  map[string][]string{},
 		Grace:     map[string]string{},
 		Offline:   map[string][]string{},
+		Networks:  map[string]map[string]string{},
 		Providers: []ProviderStatus{},
 		Statics:   []StaticStatus{},
 		Desired:   map[string]string{},
@@ -464,7 +469,14 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 			wants.FirstKnown[entry] = source
 		}
 	}
-	for _, fqdn := range fqdnNames(rule.FQDNs) {
+	viaNetwork := func(fqdn, addr, form string) {
+		if result.Networks[fqdn] == nil {
+			result.Networks[fqdn] = map[string]string{}
+		}
+		result.Networks[fqdn][addr] = form
+	}
+	for _, e := range rule.FQDNs {
+		fqdn := e.Name
 		if isReservedFQDN(fqdn) {
 			reason := fmt.Sprintf("%q is reserved and cannot be an fqdn", fqdn)
 			result.addError(ErrorDetail{Kind: "fqdn", Owner: fqdn, Reason: reason, Text: "resolve " + fqdn + ": " + reason})
@@ -497,27 +509,36 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 				routable = append(routable, ip)
 			}
 			result.Resolved[fqdn] = routable
-			last := make([]string, 0, len(routable))
-			for _, ip := range routable {
-				entry := toCIDR(ip)
-				last = append(last, entry)
-				if _, exists := desired[entry]; !exists {
-					desired[entry] = fqdn
-				}
-			}
 			// An all-offline answer is recorded too, as nothing: the DDNS
 			// reported the device unreachable, and a later failure must not
 			// revive the markers' older answer.
+			// last holds the addresses, whatever form this rule wants them in:
+			// another rule may want the other one.
+			last := make([]string, 0, len(routable))
 			known := map[string]bool{}
-			for _, entry := range last {
+			for _, ip := range routable {
+				addr := toCIDR(ip)
+				last = append(last, addr)
+				entry, refused := wantedForm(addr, e.IPv6Network, r.Unroutable)
+				if refused {
+					result.Notes = append(result.Notes, fmt.Sprintf(
+						"%s: the IPv6 network of %s overlaps unroutable_cidrs, so only the address is authorised", fqdn, ip))
+				}
+				if entry != addr {
+					viaNetwork(fqdn, ip, entry)
+				}
 				known[entry] = true
 				wantedKnown(entry, fqdn)
+				if _, exists := desired[entry]; !exists {
+					desired[entry] = fqdn
+				}
 			}
 			// The device reported offline by one family is offline: there is
 			// no other half to protect.
 			if half && len(routable) > 0 {
 				missing := func(entries []string) []string { return entriesOfFamily(entries, partial.Family) }
-				kept := keepableOwned(r.Unroutable, missing(lastKnown(answer, managed, ownedBy[fqdn])))
+				held, forms := lastKnown(answer, e, r.Unroutable, managed, ownedBy[fqdn])
+				kept := keepableOwned(r.Unroutable, missing(held))
 				left, inGrace := r.graceLeft(fqdn, partial.Family)
 				if inGrace {
 					// Unlimited by what this rule owns: another rule may
@@ -526,7 +547,11 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 				}
 				r.lastResolved[fqdn] = last
 				if inGrace && len(kept) > 0 {
-					for _, entry := range kept {
+					for _, addr := range kept {
+						entry := forms[addr]
+						if entry != addr {
+							viaNetwork(fqdn, addr, entry)
+						}
 						if _, exists := desired[entry]; !exists {
 							desired[entry] = fqdn
 						}
@@ -587,7 +612,7 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		// keep, so that a later cycle in which this FQDN does own entries still
 		// measures the outage from its first failure. left is the shortest of
 		// those that hold something.
-		last := lastKnown(answer, managed, ownedBy[fqdn])
+		last, forms := lastKnown(answer, e, r.Unroutable, managed, ownedBy[fqdn])
 		failing := []string{familyIPv4, familyIPv6}
 		if partial != nil {
 			// The other family did answer, with nothing.
@@ -622,9 +647,13 @@ func (r *Reconciler) Rule(rule RuleConfig) ReconcileResult {
 		// is nothing to protect, and claiming otherwise would assert the
 		// opposite of what happened.
 		if len(kept) > 0 {
-			for _, ip := range kept {
-				if _, exists := desired[ip]; !exists {
-					desired[ip] = fqdn
+			for _, addr := range kept {
+				entry := forms[addr]
+				if entry != addr {
+					viaNetwork(fqdn, addr, entry)
+				}
+				if _, exists := desired[entry]; !exists {
+					desired[entry] = fqdn
 				}
 			}
 			// Report the kept IPs and the remaining window as a state of their
@@ -1079,18 +1108,23 @@ func (r *Reconciler) ask(answers map[string]fqdnAnswer, fqdn string) {
 
 // lastKnown is what a failing FQDN last wanted on a rule: its last resolution
 // limited to managed, the entries the plugin owns there, or without one the
-// entries whose marker names it.
-func lastKnown(a fqdnAnswer, managed map[string]string, marked []string) []string {
+// entries whose marker names it. forms gives the entry each is kept as (see
+// keptForm).
+func lastKnown(a fqdnAnswer, e FQDNEntry, u *UnroutableSet, managed map[string]string, marked []string) (last []string, forms map[string]string) {
+	from := a.last
 	if !a.hadLast {
-		return marked
+		from = marked
 	}
-	var last []string
-	for _, entry := range a.last {
-		if _, owned := managed[entry]; owned {
-			last = append(last, entry)
+	owned := func(c string) bool { _, ok := managed[c]; return ok }
+	mine := func(c string) bool { return containsString(marked, c) }
+	forms = map[string]string{}
+	for _, addr := range from {
+		if form, ok := keptForm(addr, e.IPv6Network, u, owned, mine); ok {
+			last = append(last, addr)
+			forms[addr] = form
 		}
 	}
-	return last
+	return last, forms
 }
 
 // familyClock keys failingSince for one address family of an FQDN.

@@ -1108,4 +1108,48 @@ describe("the panel's wiring, in a browser", opts, () => {
         const row = p.$(`#navRules [data-focus="nav:#rule/${BRANCH}"]`);
         await eventually("the rule list was not read again", async () => await row.locator(".navMeta").textContent() === "5" && await row.locator(".fr.flag").count() === 1);
     }));
+
+    // --- the IPv6 network of an FQDN -----------------------------------------
+
+    for (const width of [400, 1200]) {
+        for (const dark of [false, true]) {
+            it(`${width}px ${dark ? "dark" : "light"}: an FQDN's IPv6 network is asked for, previewed and shown`, () => on(`#rule/${OFFICE}/sources`, { width, dark }, async p => {
+                const name = "vpn.panel.test", addr = "2a00:1:2:3::1", net = "2a00:1:2:3::/64";
+                const rule = p.stub.state.rules.find(r => r.rule_id === OFFICE), res = p.stub.state.results.find(r => r.RuleID === OFFICE);
+                res.Resolved[name].push(addr);
+                p.stub.answer("/api/preview", q => ({ revision: "rev-1", no_whitelist_change: false, rules: [{ ...p.stub.fx.previews.sources_remove.rules[0],
+                    added: [q.on === "1" ? net : addr + "/128"], removed: [q.on === "1" ? addr + "/128" : net], entries_after: 8 }] }));
+                p.stub.answer("/api/source/ipv6-network", q => {
+                    rule.fqdns[0].ipv6_network = q.on === "1";
+                    res.Networks = q.on === "1" ? { [name]: { [addr]: net } } : {};
+                    return { ok: true };
+                });
+                const row = p.$("#fqdnTable .srcRow").filter({ hasText: name });
+                const says = (what, shown) => eventually("the row does not say " + what, async () => {
+                    const t = await row.textContent();
+                    return t.includes(what) && t.includes(shown);
+                });
+                await p.poll();
+                await says("Milan VPN · IPv6: this address only", addr);
+
+                await p.menu("fqdn:" + name, "ipv6_network_on");
+                await eventually("no dialog", p.dialogOpen);
+                assert.match(await p.$("#dialogTitle").textContent(), /^Allow the whole IPv6 network of vpn\.panel\.test on Head office\?$/);
+                const body = await p.$("#dialogBody").textContent();
+                assert.ok(body.includes("Every device on the same /64 network") && body.includes(net) && body.includes(addr + "/128"), body);
+                if (process.env.SHOTS) await p.page.screenshot({ path: `${process.env.SHOTS}/net-dialog-${width}-${dark ? "dark" : "light"}.png` });
+                await p.$("#dialogConfirmBtn").click();
+                await says("Milan VPN · whole IPv6 network (/64)", net);
+                assert.deepStrictEqual(p.stub.sent("/api/source/ipv6-network"), [{ rule_id: OFFICE, value: name, on: "1", revision: "rev-1" }]);
+                const over = await p.f.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+                assert.strictEqual(over, 0, `${over}px wider than its frame`);
+                if (process.env.SHOTS) await p.page.screenshot({ path: `${process.env.SHOTS}/net-row-${width}-${dark ? "dark" : "light"}.png` });
+
+                await p.menu("fqdn:" + name, "ipv6_network_off");
+                await eventually("no dialog", p.dialogOpen);
+                await p.$("#dialogConfirmBtn").click();
+                await says("IPv6: this address only", addr);
+            }));
+        }
+    }
 });
